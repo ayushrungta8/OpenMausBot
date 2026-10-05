@@ -89,7 +89,12 @@ data class OptionCard(
      */
     val answeredText: String? = null,
 ) {
-    val isPending: Boolean get() = requestId != null && answered == null && dismissed != true
+    /**
+     * The card as it was last seen. Whether this phone may answer it now is
+     * [CompanionState.canAct] too, which is false for a cached copy.
+     */
+    val isPending: Boolean get() =
+        requestId != null && answered == null && dismissed != true
     val isPermission: Boolean get() = tool != null
 
     /**
