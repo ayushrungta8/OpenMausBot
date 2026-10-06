@@ -129,6 +129,7 @@ internal fun UpdatesSheet(onOpen: (Chat) -> Unit, onDismiss: () -> Unit) {
 @Composable
 private fun UpdateRow(update: ChatUpdate, face: MausState, onOpen: () -> Unit) {
     val session = LocalCompanion.current.session
+    val canAct = rememberCanAct()
     val scope = rememberCoroutineScope()
     val haptics = rememberHaptics()
     var answering by remember(update.id) { mutableStateOf(false) }
@@ -175,7 +176,9 @@ private fun UpdateRow(update: ChatUpdate, face: MausState, onOpen: () -> Unit) {
             }
 
             if (update.kind == UpdateKind.NEEDS_YOU && card != null && card.isPending) {
-                if (card.skillRequest != null || card.questionRequest != null) {
+                if (!canAct) {
+                    ReconnectToAnswer(modifier = Modifier.padding(top = 6.dp))
+                } else if (card.skillRequest != null || card.questionRequest != null) {
                     Text(
                         if (card.skillRequest != null) "Open chat to review the skill" else "Open chat to answer",
                         fontSize = 12.sp,

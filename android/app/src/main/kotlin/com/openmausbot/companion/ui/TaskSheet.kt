@@ -198,7 +198,7 @@ fun TaskSheet(
                         icon = Icons.Filled.Add,
                         contentDescription = "New thread",
                         size = 38.dp,
-                        enabled = !saving && TaskRules.canCreate(current),
+                        enabled = state.canAct && !saving && TaskRules.canCreate(current),
                         onClick = {
                             saving = true
                             error = null
@@ -278,6 +278,7 @@ fun TaskSheet(
                                 onDelete = { error = null; pendingDelete = task },
                                 onArchive = (current as? Chat.BotChat)?.let { archiveHandler },
                                 onPin = pinHandler,
+                                writable = state.canAct,
                             )
                         }
                     }
@@ -319,6 +320,7 @@ fun TaskSheet(
                                 onDelete = { error = null; pendingDelete = task },
                                 onArchive = (current as? Chat.BotChat)?.let { archiveHandler },
                                 onPin = pinHandler,
+                                writable = state.canAct,
                             )
                         }
                     }
@@ -506,10 +508,12 @@ private fun TaskRow(
     onDelete: () -> Unit,
     onArchive: ((BotTask) -> Unit)? = null,
     onPin: (BotTask) -> Unit,
+    /** False while the phone shows its saved copy: the thread can still be read, not changed. */
+    writable: Boolean = true,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val title = TaskRules.title(task)
-    val canDelete = enabled && TaskRules.canDelete(task, chat)
+    val canDelete = enabled && writable && TaskRules.canDelete(task, chat)
     fun runAction(action: () -> Unit) {
         menuOpen = false
         action()
@@ -525,7 +529,7 @@ private fun TaskRow(
             selected = TaskRules.isCurrent(task, chat),
             modifier = Modifier.weight(1f)
                 .heightIn(min = MIN_TOUCH_TARGET)
-                .clickable(enabled = enabled && TaskRules.canSwitch(task, chat), onClick = onSwitch)
+                .clickable(enabled = enabled && (writable || chat is Chat.BotChat) && TaskRules.canSwitch(task, chat), onClick = onSwitch)
                 .padding(vertical = 9.dp),
             now = now,
             queued = queued,
@@ -538,7 +542,7 @@ private fun TaskRow(
                 contentDescription = "Actions for $title",
                 size = 38.dp,
                 tint = secondaryTint,
-                enabled = enabled,
+                enabled = enabled && writable,
                 onClick = { menuOpen = true },
             )
             CompanionDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {

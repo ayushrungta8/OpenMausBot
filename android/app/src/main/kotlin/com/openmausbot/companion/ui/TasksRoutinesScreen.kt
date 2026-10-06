@@ -167,7 +167,9 @@ internal fun TasksRoutinesScreen(onBack: (() -> Unit)?, onOpenChat: (Chat) -> Un
         }
     }
 
-    LaunchedEffect(Unit) { reload() }
+    // The saved copy's routines until the computer is back, then its own.
+    val canAct = rememberCanAct()
+    LaunchedEffect(canAct) { reload() }
 
     val displayedSnapshot = snapshot
     val routines = remember(displayedSnapshot) { RoutineRules.sorted(displayedSnapshot?.routines.orEmpty()) }
@@ -189,7 +191,8 @@ internal fun TasksRoutinesScreen(onBack: (() -> Unit)?, onOpenChat: (Chat) -> Un
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f),
             )
-            ChromeButton(
+            // Nothing is created, run or changed from the saved copy.
+            if (canAct) ChromeButton(
                 icon = Icons.Filled.Add,
                 contentDescription = "New routine",
                 onClick = { editor = RoutineEditorTarget.new() },
@@ -197,6 +200,7 @@ internal fun TasksRoutinesScreen(onBack: (() -> Unit)?, onOpenChat: (Chat) -> Un
                 glyph = 18.dp,
             )
         }
+        if (!canAct) ReconnectToChange()
         HorizontalDivider()
 
         PullToRefreshBox(
@@ -250,6 +254,7 @@ internal fun TasksRoutinesScreen(onBack: (() -> Unit)?, onOpenChat: (Chat) -> Un
                         routine = routine,
                         bot = state.bot(routine.botId),
                         actionsEnabled = pending == null,
+                        canAct = canAct,
                         progress = pending?.takeIf {
                             it.routineId == routine.id && it.action != RoutineAction.DELETE
                         }?.label,
@@ -489,6 +494,7 @@ private fun RoutineRow(
     routine: Routine,
     bot: Bot?,
     actionsEnabled: Boolean,
+    canAct: Boolean,
     progress: String?,
     error: String?,
     onEdit: () -> Unit,
@@ -569,7 +575,7 @@ private fun RoutineRow(
             }
         }
 
-        Box {
+        if (canAct) Box {
             ChromeButton(
                 icon = Icons.Filled.MoreVert,
                 contentDescription = "Actions for ${routine.name}",

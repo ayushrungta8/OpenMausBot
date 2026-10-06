@@ -690,7 +690,7 @@ private fun LoadedChat(
             ChatActionId.SETTINGS -> if (bot != null) showingProfile = true
             ChatActionId.SHARE_MARKDOWN -> share(scope, environment, threadId, ShareFormat.MARKDOWN)
             ChatActionId.SHARE_JSON -> share(scope, environment, threadId, ShareFormat.JSON)
-            ChatActionId.INTERRUPT -> if (bot != null) scope.launch { session.interrupt(bot) }
+            ChatActionId.INTERRUPT -> if (bot != null && state.canAct) scope.launch { session.interrupt(bot) }
         }
         Unit
     }
@@ -969,7 +969,13 @@ private fun LoadedChat(
             )
             Spacer(Modifier.weight(1f))
 
-            Composer(
+            // Nothing is sent, stopped or dictated from the saved copy: no
+            // field, no Stop, no +, just why.
+            if (!state.canAct) OfflineComposer(
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .widthIn(max = CHAT_CONTENT_MAX_WIDTH),
+            ) else Composer(
                 modifier = Modifier
                     .align(Alignment.CenterHorizontally)
                     .widthIn(max = CHAT_CONTENT_MAX_WIDTH)

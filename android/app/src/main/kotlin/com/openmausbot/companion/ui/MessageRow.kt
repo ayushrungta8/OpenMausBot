@@ -199,7 +199,7 @@ fun MessageRow(
                             color = tint,
                             modifier = Modifier
                                 .border(1.dp, tint.copy(alpha = 0.5f), CircleShape)
-                                .clickable {
+                                .clickable(enabled = state.canAct) {
                                     haptics.play(TactileAction.TOGGLE_REACTION)
                                     scope.launch {
                                         session.react(message, chat.threadId, group.emoji)
@@ -228,7 +228,7 @@ fun MessageRow(
                         },
                         modifier = Modifier
                             .size(20.dp)
-                            .clickable(enabled = versionIndex > 0 && !busy) {
+                            .clickable(enabled = versionIndex > 0 && !busy && state.canAct) {
                                 scope.launch {
                                     session.switchVersion(versions[versionIndex - 1], bot)
                                 }
@@ -250,7 +250,7 @@ fun MessageRow(
                         },
                         modifier = Modifier
                             .size(20.dp)
-                            .clickable(enabled = versionIndex + 1 < versions.size && !busy) {
+                            .clickable(enabled = versionIndex + 1 < versions.size && !busy && state.canAct) {
                                 scope.launch {
                                     session.switchVersion(versions[versionIndex + 1], bot)
                                 }
@@ -261,7 +261,8 @@ fun MessageRow(
         }
 
         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-            if (!isPendingEdit) Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+            // Reacting and editing change the computer's copy: not from the saved one.
+            if (!isPendingEdit && state.canAct) Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
                 Reactions.CHOICES.forEach { emoji ->
                     Text(
                         text = emoji,
@@ -300,7 +301,7 @@ fun MessageRow(
             // Attachment messages cannot be reconstructed by a text-only edit.
             // The policy also keeps their private transport paths out of the UI.
             val editableText = MessageActions.editableText(message)
-            if (editableText != null && bot != null && !isPendingEdit) {
+            if (editableText != null && bot != null && !isPendingEdit && state.canAct) {
                 HorizontalDivider()
                 DropdownMenuItem(
                     text = { Text("Edit and retry") },

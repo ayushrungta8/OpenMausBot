@@ -23,6 +23,9 @@ class OpenMausFirebaseService : FirebaseMessagingService() {
                     app.session.status.value != Session.Status.Unauthorized
                 ) {
                     app.notifications.deliver(push.frame, push.sequence)
+                    if (push.frame.kind == "done") {
+                        ReplySyncJob.schedule(app, push.pairing, push.frame.threadId)
+                    }
                 }
             }
         }

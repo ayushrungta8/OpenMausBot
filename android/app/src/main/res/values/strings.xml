@@ -11,4 +11,8 @@
     <string name="notification_channel_always_on_desc">Shown while OpenMausBot stays connected in the background</string>
     <string name="always_on_notification_title">MausBot is staying connected</string>
     <string name="always_on_notification_text">Notifications will reach you even with the app closed</string>
+    <string name="mobile_offline_banner">Not connected · last updated %1$s</string>
+    <string name="mobile_offline_reconnect_to_send">Reconnect to send</string>
+    <string name="mobile_offline_reconnect_to_answer">Reconnect to answer</string>
+    <string name="mobile_offline_reconnect_to_change">Reconnect to make changes</string>
 </resources>

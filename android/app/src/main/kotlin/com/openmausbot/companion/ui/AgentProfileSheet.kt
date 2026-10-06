@@ -137,11 +137,13 @@ internal fun AgentProfileSheet(
     var voices by remember { mutableStateOf<List<Voice>>(emptyList()) }
     var config by remember { mutableStateOf<ConfigStatus?>(null) }
     var busy by remember { mutableStateOf(false) }
+    // The saved copy can be read here, not changed (MOCA-296).
+    val locked = busy || !state.canAct
     var switchingEngine by remember { mutableStateOf(false) }
     var pendingWrite by remember { mutableStateOf<BotSettingsWrite?>(null) }
     var modelFeedback by remember { mutableStateOf<BotSettingsFeedback?>(null) }
     var profileFeedback by remember { mutableStateOf<BotSettingsFeedback?>(null) }
-    val controlsEnabled = !busy && pendingWrite == null
+    val controlsEnabled = !locked && pendingWrite == null
     val profileDirty = form != ProfileRules.applyLoadedConfig(baseline, config)
 
     fun editProfile(next: ProfileForm) {

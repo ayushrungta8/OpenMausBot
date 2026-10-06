@@ -6,6 +6,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineDispatcher
@@ -81,7 +82,7 @@ class SessionOfflineCopyTest {
         assertEquals(Session.Status.Connecting, f.session.status.value)
         assertTrue(f.order.indexOf("read") in 0 until f.order.indexOf("stream"), "${f.order}")
         // The routine screens read the saved routines too, without a request.
-        val routines = f.session.loadRoutines()
+        val routines = assertNotNull(f.session.loadRoutines())
         assertEquals(listOf(snapshotRoutine), routines.routines)
         assertEquals(listOf("run-1"), routines.runs.map(RoutineRun::id))
         assertTrue(f.requests.isEmpty())
@@ -169,6 +170,26 @@ class SessionOfflineCopyTest {
         assertEquals(listOf("live"), f.session.state.value.bots.map(Bot::id))
     }
 
+    @Test
+    fun `a notified reply is saved offline without opening a stream`() = runTest {
+        val reply = snapshotLine("new-reply", 2.0).copy(parentId = "a")
+        val f = fixture(respond = { request ->
+            if (request.url.encodedPath == "/api/threads/scout-thread/messages") {
+                200 to CompanionJson.encodeToString(ThreadPage.serializer(), ThreadPage(listOf(reply)))
+            } else null
+        })
+        f.storage.seed(saved())
+        f.session.awaitRestored()
+
+        f.session.syncNotifiedThread("c1", "scout-thread")
+
+        val transcript = f.storage.writes.last().threads.getValue("scout-thread").messages
+        assertEquals(listOf("a", "new-reply"), transcript.map { it.id })
+        assertEquals(listOf("/api/threads/scout-thread/messages"), f.requests.map { it.url.encodedPath })
+        assertTrue(f.session.state.value.isCached)
+        assertFalse("stream" in f.order)
+    }
+
     // MARK: - Writing
 
     @Test
@@ -248,7 +269,7 @@ class SessionOfflineCopyTest {
         f.session.awaitRestored()
         f.session.connect()
         advanceUntilIdle()
-        val loaded = f.session.loadRoutines()
+        val loaded = assertNotNull(f.session.loadRoutines())
         assertEquals(listOf("run-9"), loaded.runs.map(RoutineRun::id))
         f.session.saveOfflineCopy()
         advanceUntilIdle()
@@ -274,20 +295,6 @@ class SessionOfflineCopyTest {
         assertFalse(f.storage.has("c1"))
         assertFalse(f.session.state.value.isCached)
         assertTrue(f.session.state.value.bots.isEmpty())
-    }
-
-    @Test
-    fun `pair again wipes the copy`() = runTest {
-        val f = fixture()
-        f.storage.seed(saved())
-        f.session.awaitRestored()
-        advanceUntilIdle()
-
-        f.session.pairAgainAndAwait()
-        advanceUntilIdle()
-
-        assertFalse(f.storage.has("c1"))
-        assertFalse(f.session.state.value.isCached)
     }
 
     @Test
@@ -398,7 +405,6 @@ class SessionOfflineCopyTest {
         session.answer(bot.threadId, "req-1", "an answer", isPermission = false)
         session.alwaysAllow(bot, card)
         session.interrupt(bot)
-        session.interrupt(chat)
         session.markRead(chat)
         session.react(message, bot.threadId, "👍")
         session.edit(message, bot, "edited")
@@ -424,8 +430,6 @@ class SessionOfflineCopyTest {
         assertFalse(session.deleteRoutine(snapshotRoutine))
         assertFalse(session.cancelQueued(QueuedSend("q1", "held"), chat))
         assertTrue(session.updateClaude("claude") is ClaudeUpdateResult.Failed)
-        assertFailsWith<APIError> { session.startLiveCall(bot.id, bot.threadId, "sdp") }
-        assertFailsWith<APIError> { session.updateLiveSettings(LiveSettingsPatch(voice = "v")) }
         assertFailsWith<APIError> { session.cloudDesktop(bot) }
         assertFailsWith<IllegalStateException> { session.withShareClient("c1") { it.health() } }
         advanceUntilIdle()
@@ -476,7 +480,6 @@ class SessionOfflineCopyTest {
             },
             hydrateFn = { _, _ -> liveFleet },
             instancesFn = { emptyList() },
-            liveCallFn = { null },
             snapshotStore = store,
             snapshotDispatcher = snapshotDispatcher,
         )

@@ -204,7 +204,6 @@ data class StateSnapshot(
         val dm: Boolean? = null,
         val section: String? = null,
         val busyBotId: String? = null,
-        val working: Boolean? = null,
         val tasks: List<CachedTask>? = null,
     ) {
         constructor(room: Room) : this(
@@ -219,7 +218,6 @@ data class StateSnapshot(
             dm = room.dm,
             section = room.section,
             busyBotId = room.busyBotId,
-            working = room.working,
             tasks = room.tasks?.map(::CachedTask),
         )
 
@@ -236,7 +234,6 @@ data class StateSnapshot(
                 dm = dm,
                 section = section,
                 busyBotId = busyBotId,
-                working = working,
                 tasks = tasks?.map(CachedTask::task),
             )
     }
@@ -341,7 +338,6 @@ data class StateSnapshot(
         val tool: ToolActivity? = null,
         val threadRef: ThreadRef? = null,
         val compaction: Compaction? = null,
-        val routineRun: RoutineRunCard? = null,
         val parentId: String? = null,
         val from: Sender? = null,
         val reactions: List<Reaction>? = null,
@@ -354,7 +350,6 @@ data class StateSnapshot(
         val queueId: String? = null,
         val turnId: String? = null,
         val turnTerminal: Boolean? = null,
-        val via: String? = null,
     ) {
         constructor(message: Message) : this(
             id = message.id,
@@ -366,7 +361,6 @@ data class StateSnapshot(
             tool = message.tool,
             threadRef = message.threadRef,
             compaction = message.compaction,
-            routineRun = message.routineRun,
             parentId = message.parentId,
             from = message.from,
             reactions = message.reactions,
@@ -381,7 +375,6 @@ data class StateSnapshot(
             queueId = message.queueId,
             turnId = message.turnId,
             turnTerminal = message.turnTerminal,
-            via = message.via,
         )
 
         val message: Message
@@ -395,7 +388,6 @@ data class StateSnapshot(
                 tool = tool,
                 threadRef = threadRef,
                 compaction = compaction,
-                routineRun = routineRun,
                 parentId = parentId,
                 from = from,
                 reactions = reactions,
@@ -407,7 +399,6 @@ data class StateSnapshot(
                 queueId = queueId,
                 turnId = turnId,
                 turnTerminal = turnTerminal,
-                via = via,
             )
     }
 

@@ -942,6 +942,45 @@ class Session(
         )
     }
 
+    private val backgroundSync = Mutex()
+
+    suspend fun syncNotifiedThread(connectionId: String, threadId: String) = backgroundSync.withLock {
+        val store = snapshotStore ?: return@withLock
+        awaitRestored()
+        val saved = _connection.value?.takeIf { it.id == connectionId } ?: return@withLock
+        if (_status.value == Status.Live || _status.value == Status.Unauthorized) return@withLock
+        val activeClient = client ?: return@withLock
+        val cached = store.load(saved)
+        val base = if (cached != null) {
+            withContext(snapshotDispatcher) { CompanionState(cached).copy(cachedAt = null) }
+        } else {
+            CompanionState().hydrate(hydrateFn(activeClient, 1))
+        }
+        val page = activeClient.messages(threadId, limit = 50)
+        val updated = gate.withLock commit@{
+            if (client !== activeClient || _connection.value != saved ||
+                _status.value == Status.Live || _status.value == Status.Unauthorized
+            ) return@commit null
+            synchronized(cacheLock) {
+                liveEpoch.incrementAndGet()
+                store.save(
+                    state = base.merge(page, threadId),
+                    connectionId = saved.id,
+                    serverEnvironmentId = saved.serverEnvironmentId,
+                    routines = cached?.routines.orEmpty(),
+                    routineRuns = cached?.routineRuns.orEmpty(),
+                )
+            }
+            store.load(saved)
+        } ?: return@withLock
+        val restored = withContext(snapshotDispatcher) { CompanionState(updated) }
+        synchronized(cacheLock) {
+            if (_connection.value == saved && _status.value != Status.Live &&
+                _status.value != Status.Unauthorized && _state.value.cursor == null
+            ) _state.value = restored
+        }
+    }
+
     /**
      * A save after a burst of stream frames: at most one every
      * [OFFLINE_SAVE_INTERVAL_MILLIS], as one pending delayed job — never one

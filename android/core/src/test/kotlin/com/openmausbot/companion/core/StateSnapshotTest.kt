@@ -187,22 +187,20 @@ class StateSnapshotTest {
             at = 42.5,
             text = "Here is the page",
             card = OptionCard(title = "Run it?", subtitle = "shell", options = listOf("Allow", "Deny"), requestId = "req-1", tool = "Bash"),
-            tool = ToolActivity(name = "browser", ok = true, output = "done"),
+            tool = ToolActivity(name = "browser", ok = true, spoken = "done"),
             threadRef = ThreadRef("scout", "t2", "Flights"),
             compaction = Compaction(summary = "Earlier", tokensBefore = 1200),
-            routineRun = RoutineRunCard(runId = "run-1", routineName = "Brief", status = "completed"),
             parentId = "m0",
             from = Sender("scout", "Scout", "#fff"),
             reactions = listOf(Reaction("👍", "me")),
             comm = CommChip("g1", "b2", "Echo", "#000"),
             png = Base64.getEncoder().encodeToString(ByteArray(64) { it.toByte() }),
             mime = "image/png",
-            attachments = listOf(MessageImageAttachment(kind = "file", path = "/api/attachments/a.pdf", mime = "application/pdf", name = "a.pdf")),
+            attachments = listOf(MessageImageAttachment(kind = "file", path = "/api/attachments/a.pdf", mime = "application/pdf")),
             steered = true,
             queueId = "q1",
             turnId = "turn-1",
             turnTerminal = true,
-            via = "call",
         )
 
         val restored = StateSnapshot.CachedMessage(full).message
@@ -225,7 +223,6 @@ class StateSnapshotTest {
             pendingQueued = mapOf("scout-thread" to listOf(QueuedSend("q1", "later"))),
             pendingEdits = mapOf("scout-thread" to PendingEdit("a-2", "edited")),
             notifications = listOf(NotificationFrame("approval", "scout", "Scout", "scout-thread", "Approve?", "Run")),
-            liveCall = LiveCallState("call-1", "scout", "scout-thread", "ios", startedAt = 1.0, status = LiveCallStatus.LIVE),
         )
 
         val cached = CompanionState(live.snapshot())
@@ -239,7 +236,6 @@ class StateSnapshotTest {
         assertTrue(cached.pendingQueued.isEmpty())
         assertTrue(cached.pendingEdits.isEmpty())
         assertTrue(cached.notifications.isEmpty())
-        assertNull(cached.liveCall)
         assertEquals(listOf("a-1", "a-2", "a-3"), cached.visibleTranscript("scout-thread").map(Message::id))
         assertFalse(live.isCached)
     }
@@ -502,7 +498,7 @@ class StateSnapshotTest {
             text = "Here is the report",
             parentId = "shot",
             attachments = listOf(
-                MessageImageAttachment(kind = "file", path = "data:application/pdf;base64,$attachmentBytes", mime = "application/pdf", name = "report.pdf"),
+                MessageImageAttachment(kind = "file", path = "data:application/pdf;base64,$attachmentBytes", mime = "application/pdf"),
             ),
         )
         val live = CompanionState(
@@ -517,7 +513,6 @@ class StateSnapshotTest {
             pendingQueued = mapOf("scout-thread" to listOf(QueuedSend("queue-$token", "held $token"))),
             pendingEdits = mapOf("scout-thread" to PendingEdit("a-2", "edit $token")),
             notifications = listOf(NotificationFrame("approval", "scout", "Scout", "scout-thread", "Approve", "body $token")),
-            liveCall = LiveCallState("call-$token", "scout", "scout-thread", "ios", voice = "voice-$token", startedAt = 1.0, status = LiveCallStatus.LIVE),
         )
 
         val snapshot = assertNotNull(live.offlineSnapshot("mac-1", "env-1", savedAt = 5))
@@ -536,7 +531,7 @@ class StateSnapshotTest {
         assertEquals(true, saved.getValue("shot").hasImage)
         assertEquals("image/png", saved.getValue("shot").mime)
         val attachment = saved.getValue("file").attachments.orEmpty().single()
-        assertEquals(MessageImageAttachment(kind = "file", path = null, mime = "application/pdf", name = "report.pdf"), attachment)
+        assertEquals(MessageImageAttachment(kind = "file", path = null, mime = "application/pdf"), attachment)
     }
 
     @Test
@@ -586,7 +581,6 @@ class StateSnapshotTest {
         val room = snapshotRoom("team").copy(
             dm = false,
             busyBotId = "scout",
-            working = true,
             tasks = listOf(task),
             messages = snapshotChain("r", 2),
             hasMore = false,
@@ -603,7 +597,7 @@ class StateSnapshotTest {
         // wire field fails here until it is added to the cached type or, if
         // it is heavy, secret or live, to this list.
         val leftOut = mapOf(
-            "Message" to setOf("png"),
+            "Message" to setOf("png", "widget"),
             "Bot" to setOf("messages", "hasMore"),
             "Room" to setOf("messages", "hasMore"),
             "BotTask" to emptySet(),
@@ -711,22 +705,18 @@ class StateSnapshotTest {
             "com.openmausbot.companion.core.ThreadCloser" to setOf("at", "botId", "name"),
             "com.openmausbot.companion.core.BotProject" to setOf("emoji", "id", "name"),
             "com.openmausbot.companion.core.GroupResponder" to setOf("botId", "kind"),
-            "com.openmausbot.companion.core.OptionCard" to setOf("allowKey", "answered", "answeredText", "dismissed", "expired", "held", "heldCode", "options", "outboundRequest", "questionRequest", "requestId", "requestType", "skillRequest", "subtitle", "teamMemoryRequest", "title", "tool"),
+            "com.openmausbot.companion.core.OptionCard" to setOf("allowKey", "answered", "answeredText", "dismissed", "held", "options", "questionRequest", "requestId", "skillRequest", "subtitle", "title", "tool"),
             "com.openmausbot.companion.core.SkillRequestCardData" to setOf("action", "botId", "createdAt", "gist", "name", "preview", "requestId", "sha256", "source", "stagedId", "threadId", "version", "warnings"),
             "com.openmausbot.companion.core.QuestionRequestCardData" to setOf("origin", "questions", "version"),
             "com.openmausbot.companion.core.AskQuestion" to setOf("header", "multiSelect", "options", "question"),
             "com.openmausbot.companion.core.AskQuestionOption" to setOf("description", "label"),
-            "com.openmausbot.companion.core.OutboundRequest" to setOf("app", "calls", "tool"),
-            "com.openmausbot.companion.core.OutboundCall" to setOf("app", "label"),
-            "com.openmausbot.companion.core.TeamMemoryRequest" to setOf("entryId", "kind", "section"),
-            "com.openmausbot.companion.core.ToolActivity" to setOf("claudeUpdate", "name", "ok", "output", "setup", "spoken"),
+            "com.openmausbot.companion.core.ToolActivity" to setOf("claudeUpdate", "name", "ok", "setup", "spoken"),
             "com.openmausbot.companion.core.ThreadRef" to setOf("botId", "threadId", "title"),
             "com.openmausbot.companion.core.Compaction" to setOf("summary", "tokensBefore"),
-            "com.openmausbot.companion.core.RoutineRunCard" to setOf("deferredAt", "error", "executionThreadId", "goalStatus", "routineId", "routineName", "runId", "scheduledFor", "status", "summary"),
             "com.openmausbot.companion.core.Sender" to setOf("botId", "color", "name"),
             "com.openmausbot.companion.core.Reaction" to setOf("by", "emoji"),
             "com.openmausbot.companion.core.CommChip" to setOf("groupId", "withBotId", "withColor", "withName"),
-            "com.openmausbot.companion.core.MessageImageAttachment" to setOf("durationMs", "kind", "mime", "name", "path"),
+            "com.openmausbot.companion.core.MessageImageAttachment" to setOf("durationMs", "kind", "mime", "path"),
             "com.openmausbot.companion.core.Routine" to setOf("botId", "createdAt", "durationMinutes", "enabled", "id", "name", "nextRunAt", "prompt", "runOn", "schedule", "timeoutMinutes", "updatedAt"),
             "com.openmausbot.companion.core.RoutineSchedule" to setOf("anchorAt", "at", "everyMinutes", "time", "type", "weekdays"),
             "com.openmausbot.companion.core.RoutineRun" to setOf("botId", "createdAt", "durationMinutes", "error", "finishedAt", "id", "manual", "output", "prompt", "routineId", "routineName", "runOn", "scheduledFor", "seenAt", "startedAt", "status", "threadId", "timeoutMinutes", "triggerSource"),

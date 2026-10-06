@@ -60,6 +60,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -351,6 +353,7 @@ internal fun RosterScreen(
                 canCreateSection = remember(state) { SectionRules.selectable(state).isNotEmpty() },
             )
             RosterConnectionIssue(status)
+            OfflineCopyBanner()
             RosterSearchBar(
                 needsYou = needsYou,
                 bar = bar,
@@ -596,7 +599,7 @@ internal fun RosterScreen(
         )
     }
 
-    if (showingNewGroup) {
+    if (showingNewGroup && state.canAct) {
         NewGroupSheet(
             onCreated = { room ->
                 showingNewGroup = false
@@ -606,7 +609,7 @@ internal fun RosterScreen(
         )
     }
 
-    if (showingNewSection) {
+    if (showingNewSection && state.canAct) {
         NewSectionSheet(onDismiss = { showingNewSection = false })
     }
 
