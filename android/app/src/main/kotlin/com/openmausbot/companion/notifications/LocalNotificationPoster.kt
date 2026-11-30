@@ -51,6 +51,13 @@ class LocalNotificationPoster(
             .setSmallIcon(R.drawable.ic_maus_mark)
             .setContentTitle(title)
             .setContentText(body)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(
+                NotificationCompat.Builder(appContext, channelId)
+                    .setSmallIcon(R.drawable.ic_maus_mark)
+                    .setContentTitle(title)
+                    .build(),
+            )
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setContentIntent(pending)
             .setAutoCancel(true)
