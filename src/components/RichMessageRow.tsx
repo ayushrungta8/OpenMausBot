@@ -1,6 +1,7 @@
 import { AppWindow, Crosshair } from "lucide-react";
 import type { Message } from "@/state/store";
 import { t } from "@/lib/i18n";
+import { AndroidVerificationCard } from "./AndroidVerificationCard";
 import { AppMessage } from "./app/AppMessage";
 import { BugReportNote } from "./BugReportNote";
 import { BurstCard } from "./BurstCard";
@@ -14,6 +15,7 @@ import { WidgetMessage } from "./widget/WidgetMessage";
 export function richRowKind(message: Message): Message["kind"] {
   // MausBot's follow-up is text the model reads, drawn under its intro's card row (OptionsCardRow).
   if (message.helperFollowup) return "options";
+  if (message.androidVerification) return "widget";
   if (message.setupSuggestion || message.settingsCard || message.emailDraft || (message.kind === "goal.run" && message.goalRun) || (message.kind === "burst" && message.burst)) return "widget";
   if (message.kind === "widget" && !message.widget) return "text";
   if (message.kind === "app" && !message.app) return "text";
@@ -26,6 +28,8 @@ export function RichMessageRow({ botId, botName, threadId, message, room }: { bo
     <MessageBoundary fallbackText={message.text ?? ""}>
       {message.emailDraft
         ? <EmailDraftCard threadId={threadId} message={message} viewOnly={room} />
+        : message.androidVerification
+        ? threadId && !room ? <AndroidVerificationCard botId={botId} threadId={threadId} message={message} /> : message.text
         : message.settingsCard
         ? <SettingsCard message={message} />
         : message.setupSuggestion

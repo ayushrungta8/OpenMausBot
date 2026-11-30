@@ -1,7 +1,8 @@
 /** The client-visible wire model for tasks, bots, messages and rooms. A field
  * here is one the server emits in every response and SSE frame that carries
  * the shape. */
-import type { PresenceFrame } from "./team-presence.ts"; import type { BoardItemFrame } from "./board.ts"; import type { HandoffCardFields } from "./sign-in-request.ts";
+import type { PresenceFrame } from "./team-presence.ts"; import type { BoardItemFrame } from "./board.ts"; import type { HandoffCardFields, SignInRequestCardData } from "./sign-in-request.ts";
+export type { SignInRequestCardData } from "./sign-in-request.ts";
 import type { DataBroadcast } from "./data-surface.ts";
 import type { ApprovalMode } from "./approval-mode.ts";
 import type { ToolScope } from "./tool-scope.ts"; import type { ToolGroup } from "./tool-groups.ts";
@@ -480,6 +481,11 @@ export interface WireMessage extends ServerTextLine, HelperIntroField, SetupCard
   pointed?: AppPointedRef[];
   connector?: ConnectorCardData;
   secret?: SecretRequestCardData;
+  androidVerification?: {
+    packageName: string;
+    expiresAt: number;
+    status: "waiting" | "received" | "closed";
+  };
   /** signin rows: the bot asked the person to sign in to a site themselves. */
   signIn?: SignInRequestCardData;
   /** One idempotently updated status card for a routine run. */
@@ -748,37 +754,6 @@ export interface SecretRequestCardData {
   /** Stop ended the turn this card paused: it offers no entry, and a key
    * saved afterwards is kept but continues nothing. */
   stopped?: boolean;
-}
-
-/** A bot asked the person to sign in to a website themselves: they type the
- * password into the page, or save a login the server fills for the bot. The
- * bot never sees the password either way. */
-export interface SignInRequestCardData extends HandoffCardFields {
-  /** The page to open, an http(s) address. */
-  url: string;
-  /** Its host, the card's headline. */
-  site: string;
-  /** The bot's own words: why it needs the sign-in. */
-  reason?: string;
-  /** Where the login has to happen: the place the asking turn worked in. */
-  place: Surface;
-  done?: boolean;
-  cancelled?: boolean;
-  /** A newer request for the same site in this conversation replaced this
-   * card; it no longer offers Done or Cancel. */
-  superseded?: boolean;
-  /** Answered by saving a login: the site it was saved for (and a sign-in
-   * host on another site the person confirmed), which the bot then fills
-   * with fill_login. */
-  savedLogin?: string;
-  resumed?: boolean;
-  error?: string;
-  /** Stop ended the turn this card paused: it offers no Done or Cancel,
-   * and an answer given afterwards is kept but continues nothing. */
-  stopped?: boolean;
-  /** The person answered in the conversation instead of pressing Done: it
-   * offers no Done or Cancel, and the turn their line started goes on. */
-  answeredInChat?: boolean;
 }
 
 /** The open sign-in request a bot's computer plea stands for, so whichever

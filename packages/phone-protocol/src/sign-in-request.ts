@@ -3,7 +3,7 @@
  * bot works. OpenMausBot never receives a website password: the person types it
  * into the page, and the bot uses the session the page keeps.
  */
-import type { SignInRequestCardData, Surface } from "./wire.ts";
+import type { Surface } from "./wire.ts";
 
 /** The steps a bot hands to the person. */
 export type HandoffNeed = "sign_in" | "captcha" | "payment" | "approval" | "other";
@@ -145,4 +145,35 @@ export function handoffResumePrompt(card: Pick<SignInRequestCardData, "instructi
 export function signInCardResumePrompt(card: Pick<SignInRequestCardData, "site" | "instruction" | "note">, outcome: SignInCardOutcome): string {
   if (isHandoff(card)) return handoffResumePrompt(card, outcome);
   return signInResumePrompt(card.site, outcome === "done" ? "done" : "cancelled");
+}
+
+/** A bot asked the person to sign in to a website themselves: they type the
+ * password into the page, or save a login the server fills for the bot. The
+ * bot never sees the password either way. */
+export interface SignInRequestCardData extends HandoffCardFields {
+  /** The page to open, an http(s) address. */
+  url: string;
+  /** Its host, the card's headline. */
+  site: string;
+  /** The bot's own words: why it needs the sign-in. */
+  reason?: string;
+  /** Where the login has to happen: the place the asking turn worked in. */
+  place: Surface;
+  done?: boolean;
+  cancelled?: boolean;
+  /** A newer request for the same site in this conversation replaced this
+   * card; it no longer offers Done or Cancel. */
+  superseded?: boolean;
+  /** Answered by saving a login: the site it was saved for (and a sign-in
+   * host on another site the person confirmed), which the bot then fills
+   * with fill_login. */
+  savedLogin?: string;
+  resumed?: boolean;
+  error?: string;
+  /** Stop ended the turn this card paused: it offers no Done or Cancel,
+   * and an answer given afterwards is kept but continues nothing. */
+  stopped?: boolean;
+  /** The person answered in the conversation instead of pressing Done: it
+   * offers no Done or Cancel, and the turn their line started goes on. */
+  answeredInChat?: boolean;
 }
