@@ -13,8 +13,8 @@ class OpenMausFirebaseService : FirebaseMessagingService() {
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
-        val push = PhonePushMessage.decode(message.data) ?: return
         val app = application as PreviewPushApp
+        val push = PhonePushMessage.decode(message.data, app.chatPreferences.pushReplyPreviews.value) ?: return
         runBlocking {
             withTimeoutOrNull(2_000) {
                 app.session.awaitRestored()

@@ -386,6 +386,23 @@ describe("offering a notify frame", () => {
     expect(push.pending()).toBe(0);
   });
 
+  it("shares a bounded finished reply only with an opted-in Firebase phone", async () => {
+    const { push, relay } = harness({ replyPreviews: () => true });
+    expect((await push.register(PHONE, { platform: "fcm", token: FCM, replyPreviews: true })).replyPreviews).toBe(true);
+    await push.register(OTHER, { platform: "apns", token: APNS });
+    push.offer({ notification: notification({ kind: "done", body: "First line\n" + "x".repeat(200) }), seq: 1 }, everyone);
+    push.offer({ notification: notification({ kind: "question", body: "Private question" }), seq: 2 }, everyone);
+    await push.flush();
+    const sent = relay.sends().map((call) => call.body);
+    expect(sent.find((body) => body.token === FCM && body.notification.kind === "done")?.replyPreview)
+      .toBe("First line " + "x".repeat(148) + "…");
+    expect(sent.filter((body) => body.replyPreview !== undefined)).toHaveLength(1);
+    await push.register(PHONE, { platform: "fcm", token: FCM, replyPreviews: false });
+    push.offer({ notification: notification({ kind: "done", threadId: "th_other" }), seq: 3 }, everyone);
+    await push.flush();
+    expect(relay.sends().slice(-2).every((call) => call.body.replyPreview === undefined)).toBe(true);
+  });
+
   it("tells the relay a bot's push may use the bot's own Android channel, only for bots the phone made one for", async () => {
     const { push, relay } = harness();
     expect((await push.register(OTHER, { platform: "fcm", token: FCM, botChannels: ["bot_1", "bot_1"] })).device?.botChannels).toEqual(["bot_1"]);

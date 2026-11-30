@@ -202,11 +202,12 @@ class CompanionClient(
 
     suspend fun pushDeviceStatus(): JsonObject = send(makeRequest("GET", "/api/push/device"))
 
-    suspend fun registerPushDevice(token: String, pairingId: String): JsonObject =
+    suspend fun registerPushDevice(token: String, pairingId: String, replyPreviews: Boolean? = null): JsonObject =
         send(makeRequest("PUT", "/api/push/device", body = buildJsonObject {
             put("platform", "fcm")
             put("token", token)
             put("pairing", pairingId)
+            replyPreviews?.let { put("replyPreviews", it) }
         }))
 
     suspend fun unregisterPushDevice() = sendUnit(makeRequest("DELETE", "/api/push/device"))

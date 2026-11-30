@@ -112,9 +112,16 @@ person.
 
 ## What a push contains
 
-Never message text: the only free words it can carry are a line you wrote
-yourself for a routine (see below). The control plane's schema refuses any field that could
-carry it (`400 invalid_request`, not silently dropped).
+A push carries a title and routing metadata. The title can include a line you
+wrote for a routine (see below). The upstream relay rejects message text.
+
+Android Preview can opt in to a finished reply excerpt under Settings →
+Notifications → Push reply previews. A server advertises this option when
+`OMB_PHONE_PUSH_REPLY_PREVIEWS=1` and an installation relay that supports
+excerpts is configured. Only an opted-in Firebase registration can receive the
+excerpt, which is limited to 160 characters. Approvals, questions and sign-in
+requests stay title-only. When Android hides sensitive notification content on
+the lock screen, Preview supplies a title-only public version.
 
 | Field | Example | Notes |
 | --- | --- | --- |
@@ -148,7 +155,7 @@ screen can read it.
 On iPhone the payload is `{aps: {alert: {title}, sound, thread-id, category,
 interruption-level}, omb: {...}, body: {...}}`. On Android it is a data-only
 FCM message with `title`, `tag`, `channelId`, `categoryId`, `threadIdentifier`
-and `body` (the same fields as JSON), and no message text. The exact shapes are
+and `body` (the same fields as JSON), with the opt-in exception above. The exact shapes are
 in `cloudflare/control-plane/README.md` ("Phone push relay").
 
 A Live Activity push leaves `alert` unset. An activity `update` that carries
