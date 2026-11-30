@@ -35,14 +35,15 @@ cd android
 ```
 
 Install `app/build/outputs/apk/preview/app-preview.apk`. Its launcher name is
-**OpenMausBot Preview**, its application ID is `com.openmausbot.companion.preview`,
+**MausBot Preview**, its application ID is `com.openmausbot.companion.preview`,
 and its version ends in `-threads-preview`. Gradle signs it with the local debug
 key, so no release signing material is needed. It installs beside the released
 app with separate pairing, preferences and messages; it does not update that app.
 
-Open Preview and pair using its QR scanner or manual address form. Preview does
-not register the release's `openmausbot://` pairing links or system share targets.
-Its file-sharing provider uses the preview application ID too.
+Open Preview and pair using its QR scanner or manual address form. The release
+app owns the `openmausbot://` pairing links. Android's share sheet lists the
+preview separately as **MausBot Preview**. Its file-sharing provider uses the
+preview application ID.
 
 Pull-request CI runs the core and debug UI unit tests, builds both APK variants,
 and uploads `android-threads-preview-<tested-commit>-<attempt>` for 14 days. Download
@@ -55,6 +56,20 @@ Verify conversation changes against an isolated fixture as described in
 [`docs/verification/README.md`](../docs/verification/README.md), using a disposable
 emulator. These builds do not exercise live pairing or a physical phone by
 themselves.
+
+### Closed-app alerts in Preview
+
+Build with `OPENMAUS_PREVIEW_GOOGLE_SERVICES` set to the path of the Firebase
+Android configuration for `com.openmausbot.companion.preview`. The Preview
+registers with its paired computer after Android notifications are enabled.
+The computer needs phone push enabled, access to a push relay, and a relay
+sender configured for the same Firebase project. The Firebase sender's service
+account belongs on the relay.
+
+To verify delivery, pair Preview to an isolated server with push enabled, let
+the live stream close, and finish a turn or raise a question in a fixture
+thread. Tap the resulting notification to verify the exact thread opens.
+Repeat with the live stream open to verify that only the local alert appears.
 
 ## Building a release APK
 

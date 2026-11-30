@@ -11,12 +11,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -29,8 +26,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -41,11 +36,11 @@ import kotlinx.coroutines.launch
 
 /** What Settings → Voice says and offers — the decisions of `ios/App/VoiceSettingsView.swift`. */
 object VoiceSettingsRules {
-    const val HEADER: String = "Calls and spoken replies"
-    const val HEADER_FOOTER: String = "Calls use the voice set up on your computer. Each bot's voice is chosen on its profile."
+    const val HEADER: String = "Voice setup"
+    const val HEADER_FOOTER: String = "Calls use your computer’s voice setup. Choose each bot’s voice in its profile."
     const val SYSTEM_NOTE: String = "This computer is using its built-in voices. Switch to ElevenLabs to use a key from here."
     const val KEY_FOOTER: String =
-        "The key is checked and stored on your computer, never on this phone. Get one at elevenlabs.io → Settings → API Keys."
+        "Your computer checks and stores the key. Find it under API Keys in ElevenLabs settings."
     const val SAVED: String = "Key saved. Calls are ready."
     const val REMOVED: String = "Key removed."
 
@@ -80,11 +75,17 @@ fun VoiceSettingsScreen(onBack: () -> Unit) {
     var status by remember { mutableStateOf<ConfigStatus?>(null) }
     var key by rememberSaveable { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(true) }
     var message by remember { mutableStateOf<String?>(null) }
     var messageIsError by remember { mutableStateOf(false) }
 
     suspend fun refresh() {
-        status = session.configStatus()
+        loading = true
+        try {
+            status = session.configStatus()
+        } finally {
+            loading = false
+        }
     }
 
     LaunchedEffect(Unit) { refresh() }
@@ -110,38 +111,33 @@ fun VoiceSettingsScreen(onBack: () -> Unit) {
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-            }
-            Text("Voice", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-        }
+        SettingsHeader("Voice", onBack)
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp),
+                .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(VoiceSettingsRules.HEADER.uppercase(), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = secondaryTint)
-                HorizontalDivider()
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Status", fontSize = 15.sp, color = secondaryTint, modifier = Modifier.weight(1f))
-                    val text = VoiceSettingsRules.statusText(status)
-                    if (text == null) {
+            SettingsSection(VoiceSettingsRules.HEADER) {
+                val result = VoiceSettingsRules.statusText(status)
+                when {
+                    loading -> Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                    } else {
-                        Text(
-                            text = text,
-                            fontSize = 15.sp,
-                            color = if (status?.isTTSConfigured == true) Color(0xFF009957) else secondaryTint,
-                        )
+                        Text("Checking voice setup", style = MaterialTheme.typography.bodyMedium)
                     }
+                    result == null -> {
+                        Text("Couldn’t check voice setup", color = MaterialTheme.colorScheme.error)
+                        ActionRow("Try again") { scope.launch { refresh() } }
+                    }
+                    else -> SettingsRow(
+                        "Status",
+                        result,
+                        valueColor = if (status?.isTTSConfigured == true) successTint else secondaryTint,
+                    )
                 }
                 if (VoiceSettingsRules.usesSystemVoices(status)) {
                     Text(VoiceSettingsRules.SYSTEM_NOTE, fontSize = 13.sp, color = secondaryTint)
@@ -149,17 +145,17 @@ fun VoiceSettingsScreen(onBack: () -> Unit) {
                         run({ session.updateVoiceProvider("elevenlabs") }, success = null)
                     }
                 }
-                Text(VoiceSettingsRules.HEADER_FOOTER, fontSize = 13.sp, color = secondaryTint)
+                Text(VoiceSettingsRules.HEADER_FOOTER, style = MaterialTheme.typography.bodySmall, color = secondaryTint)
             }
 
-            if (VoiceSettingsRules.showsKeyField(status)) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("ELEVENLABS", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = secondaryTint)
-                    HorizontalDivider()
+            if (status != null && VoiceSettingsRules.showsKeyField(status)) {
+                SettingsSection("ElevenLabs") {
                     OutlinedTextField(
                         value = key,
+                        shape = SettingsFieldShape,
                         onValueChange = { key = it },
-                        label = { Text("ElevenLabs API key") },
+                        enabled = !saving && !loading,
+                        label = { Text("API key") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
@@ -167,25 +163,25 @@ fun VoiceSettingsScreen(onBack: () -> Unit) {
                     )
                     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Box(modifier = Modifier.weight(1f)) {
-                            ActionRow(
-                                text = VoiceSettingsRules.saveLabel(status),
-                                enabled = VoiceSettingsRules.canSave(key, saving),
-                            ) {
-                                val entered = key
-                                run(
-                                    {
-                                        val error = session.updateVoiceKey(entered)
-                                        if (error == null) key = ""
-                                        error
-                                    },
-                                    success = VoiceSettingsRules.SAVED,
-                                )
-                            }
+                            Button(
+                                enabled = VoiceSettingsRules.canSave(key, saving || loading),
+                                onClick = {
+                                    val entered = key
+                                    run(
+                                        {
+                                            val error = session.updateVoiceKey(entered)
+                                            if (error == null) key = ""
+                                            error
+                                        },
+                                        success = VoiceSettingsRules.SAVED,
+                                    )
+                                },
+                            ) { Text(VoiceSettingsRules.saveLabel(status)) }
                         }
                         if (saving) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                     }
                     if (VoiceSettingsRules.canRemove(status, saving = false)) {
-                        ActionRow(text = "Remove key", enabled = !saving, destructive = true) {
+                        ActionRow(text = "Remove key", enabled = !saving && !loading, destructive = true) {
                             run({ session.updateVoiceKey("") }, success = VoiceSettingsRules.REMOVED)
                         }
                     }
@@ -193,13 +189,13 @@ fun VoiceSettingsScreen(onBack: () -> Unit) {
                         Text(
                             text = it,
                             fontSize = 13.sp,
-                            color = if (messageIsError) Color(0xFFFF9800) else Color(0xFF009957),
+                            color = if (messageIsError) MaterialTheme.colorScheme.error else successTint,
                         )
                     }
-                    Text(VoiceSettingsRules.KEY_FOOTER, fontSize = 13.sp, color = secondaryTint)
+                    Text(VoiceSettingsRules.KEY_FOOTER, style = MaterialTheme.typography.bodySmall, color = secondaryTint)
                 }
             } else {
-                message?.let { Text(text = it, fontSize = 13.sp, color = Color(0xFFFF9800)) }
+                message?.let { Text(text = it, fontSize = 13.sp, color = MaterialTheme.colorScheme.error) }
             }
         }
     }

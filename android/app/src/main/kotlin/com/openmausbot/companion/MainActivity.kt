@@ -10,12 +10,14 @@ import android.os.LocaleList
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import com.openmausbot.companion.dictation.SpeechDictation
 import com.openmausbot.companion.lifecycle.AlwaysOnConnectionService
 import com.openmausbot.companion.notifications.notificationTarget
@@ -28,6 +30,7 @@ import com.openmausbot.companion.ui.ChatDraftHolder
 import com.openmausbot.companion.ui.CompanionEnvironment
 import com.openmausbot.companion.ui.CompanionRoot
 import com.openmausbot.companion.ui.LocalCompanion
+import com.openmausbot.companion.ui.LocalHapticsEnabled
 import com.openmausbot.companion.ui.MicPermissionController
 import com.openmausbot.companion.ui.NotificationAccess
 import com.openmausbot.companion.ui.NotificationPermissionController
@@ -89,6 +92,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
 
         notificationNavigation = PendingThreadNavigation(
             savedInstanceState?.getString(STATE_CONSUMED_NOTIFICATION),
@@ -194,10 +198,20 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val pendingTarget by notificationNavigation.pending.collectAsState()
-            CompositionLocalProvider(LocalCompanion provides environment) {
+            val hapticsEnabled by environment.chatPreferences.hapticsEnabled.collectAsState()
+            CompositionLocalProvider(
+                LocalCompanion provides environment,
+                LocalHapticsEnabled provides hapticsEnabled,
+            ) {
                 CompanionRoot(
                     pendingNotification = pendingTarget,
                     onPendingTargetConsumed = notificationNavigation::consume,
+                    onThemeChanged = { dark ->
+                        WindowCompat.getInsetsController(window, window.decorView).apply {
+                            isAppearanceLightStatusBars = !dark
+                            isAppearanceLightNavigationBars = !dark
+                        }
+                    },
                 )
             }
         }
