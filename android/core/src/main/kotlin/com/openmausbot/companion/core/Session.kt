@@ -1489,6 +1489,20 @@ class Session(
         }
     }
 
+    suspend fun sendWidgetReply(
+        chat: Chat.BotChat, messageId: String, ref: String, revision: Int, sendId: String,
+        values: kotlinx.serialization.json.JsonObject,
+    ): String? {
+        val activeClient = client ?: return "This computer is offline."
+        return try {
+            activeClient.sendWidgetReply(chat.id, chat.threadId, messageId, ref, revision, sendId, values)
+            null
+        } catch (error: APIError) {
+            if (client === activeClient && error.isUnauthorized) _status.value = Status.Unauthorized
+            (error as? APIError.Status)?.serverMessage ?: "Couldn’t send the response. Try again."
+        }
+    }
+
     suspend fun alwaysAllow(bot: Bot, card: OptionCard) {
         val key = card.allowKey ?: return
         perform { it.alwaysAllow(bot.id, key, bot.threadId) }
