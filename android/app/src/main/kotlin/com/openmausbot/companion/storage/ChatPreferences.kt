@@ -49,6 +49,15 @@ class ChatPreferences(
     )
     val theme: StateFlow<ThemePreference> = _theme.asStateFlow()
 
+    private val _pushReplyPreviews = MutableStateFlow(prefs.getBoolean(PUSH_REPLY_PREVIEWS, false))
+    val pushReplyPreviews: StateFlow<Boolean> = _pushReplyPreviews.asStateFlow()
+
+    fun setPushReplyPreviews(enabled: Boolean) {
+        if (_pushReplyPreviews.value == enabled) return
+        prefs.edit().putBoolean(PUSH_REPLY_PREVIEWS, enabled).apply()
+        _pushReplyPreviews.value = enabled
+    }
+
     private val _showBotCards = MutableStateFlow(prefs.getBoolean(SHOW_BOT_CARDS, false))
     val showBotCards: StateFlow<Boolean> = _showBotCards.asStateFlow()
 
@@ -145,6 +154,7 @@ class ChatPreferences(
         const val FILE = "$NAME.xml"
         private const val ACTIVITY_DETAIL = "companion.prefs.activityDetail"
         private const val QUICK_REPLIES = "companion.prefs.quickReplies"
+        private const val PUSH_REPLY_PREVIEWS = "companion.prefs.pushReplyPreviews"
         private const val SHOW_BOT_CARDS = "companion.prefs.showBotCards"
         private const val HAPTICS_ENABLED = "companion.prefs.hapticsEnabled"
         private const val COLOR_MY_MESSAGES = "companion.prefs.colorMyMessages"

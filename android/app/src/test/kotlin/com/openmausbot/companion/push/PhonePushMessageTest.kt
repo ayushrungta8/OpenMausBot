@@ -25,6 +25,15 @@ class PhonePushMessageTest {
     }
 
     @Test
+    fun `only opted in finished replies show a preview`() {
+        val preview = data + ("replyPreview" to "The reply.")
+        val finished = preview + ("body" to preview.getValue("body").replace("question", "done"))
+        assertEquals("", assertNotNull(PhonePushMessage.decode(finished)).frame.body)
+        assertEquals("The reply.", assertNotNull(PhonePushMessage.decode(finished, true)).frame.body)
+        assertEquals("", assertNotNull(PhonePushMessage.decode(preview, true)).frame.body)
+    }
+
+    @Test
     fun `missing pairing or mismatched destination cannot post a notification`() {
         assertNull(PhonePushMessage.decode(data + ("threadIdentifier" to "th_first")))
         assertNull(PhonePushMessage.decode(data + ("body" to data.getValue("body").substringBefore(",\"pairing\"") + "}")))

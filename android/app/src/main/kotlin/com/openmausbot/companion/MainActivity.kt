@@ -23,7 +23,6 @@ import com.openmausbot.companion.lifecycle.AlwaysOnConnectionService
 import com.openmausbot.companion.notifications.notificationTarget
 import com.openmausbot.companion.browser.CloudDesktopBrowser
 import com.openmausbot.companion.sharing.TranscriptSharing
-import com.openmausbot.companion.storage.ChatPreferences
 import android.os.PowerManager
 import com.openmausbot.companion.ui.CameraPermissionController
 import com.openmausbot.companion.ui.ChatDraftHolder
@@ -176,7 +175,7 @@ class MainActivity : ComponentActivity() {
             permissions = app.permissions,
             discovery = app.discovery,
             onboarding = app.onboarding,
-            chatPreferences = ChatPreferences(this),
+            chatPreferences = app.chatPreferences,
             camera = camera,
             mic = mic,
             notifications = notifications,
