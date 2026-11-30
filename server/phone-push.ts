@@ -1,8 +1,7 @@
 // Closed-app phone alerts. A paired phone registers its APNs or FCM device token here; when an approval, a question, a
 // sign-in request or a finished reply would reach a phone that holds no live event stream, this asks the push relay in
 // the hosted control plane to wake it, with the installation credential this server already has; a Cloud home, which has
-// none, asks its Admin to relay instead (phone-push-admin.ts). The push is content-free: kind, a title from names alone,
-// opaque ids. On unless `features.phonePush: false` (or OMB_PHONE_PUSH=0). Nothing leaves this server until a paired phone
+// none, asks its Admin to relay instead (phone-push-admin.ts). Pushes carry a title and opaque IDs by default. On unless `features.phonePush: false` (or OMB_PHONE_PUSH=0). Nothing leaves this server until a paired phone
 // registers: with no registered phone there is no relay call, no timer and no connection.
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -22,6 +21,7 @@ import {
   PUSH_MUTED_BOTS_MAX,
   PUSH_NAME_MAX,
   PUSH_RELAY_ERRORS,
+  PUSH_REPLY_PREVIEW_MAX,
   PUSH_TITLE_MAX,
   isPushKind,
   phonePushCollapseId,
@@ -88,7 +88,7 @@ const mutedBotsSchema = z.array(z.string().regex(PUSH_ID)).max(PUSH_MUTED_BOTS_M
 
 export const registrationSchema = z.discriminatedUnion("platform", [
   z.object({ platform: z.literal("apns"), token: z.string().trim().toLowerCase().regex(APNS_TOKEN), environment: z.enum(["production", "sandbox"]).default("production"), pairing: z.string().regex(PAIRING_TAG).optional(), kinds: kindsSchema.optional(), mutedBots: mutedBotsSchema.optional(), routineReports: z.boolean().optional() }).strict(),
-  z.object({ platform: z.literal("fcm"), token: z.string().trim().regex(FCM_TOKEN), environment: z.literal("production").optional(), pairing: z.string().regex(PAIRING_TAG).optional(), kinds: kindsSchema.optional(), botChannels: botChannelsSchema.optional(), mutedBots: mutedBotsSchema.optional(), routineReports: z.boolean().optional() }).strict(),
+  z.object({ platform: z.literal("fcm"), token: z.string().trim().regex(FCM_TOKEN), environment: z.literal("production").optional(), pairing: z.string().regex(PAIRING_TAG).optional(), kinds: kindsSchema.optional(), botChannels: botChannelsSchema.optional(), mutedBots: mutedBotsSchema.optional(), routineReports: z.boolean().optional(), replyPreviews: z.boolean().optional() }).strict(),
 ]);
 
 const storedDevice = z.object({
@@ -101,6 +101,7 @@ const storedDevice = z.object({
   botChannels: botChannelsSchema.optional(),
   mutedBots: mutedBotsSchema.optional(),
   routineReports: z.literal(false).optional(),
+  replyPreviews: z.boolean().optional(),
   createdAt: z.number(),
   updatedAt: z.number(),
 }).refine((device) => validPushToken(device.platform, device.token));
@@ -122,6 +123,7 @@ export interface PhonePushOptions {
   dataDir: string;
   access: () => PhonePushAccess | null;
   enabled: () => boolean;
+  replyPreviews?: () => boolean;
   /** Whether this phone holds an event stream it is reading right now. */
   live: (key: string) => boolean;
   /** The room a notification came out of, for its name. */
@@ -147,6 +149,7 @@ interface Job {
   slot: string;
   push: PhonePushNotification;
   routine?: true;
+  replyPreview?: string;
   collapseId?: string;
   queuedAt: number;
   notBefore: number;
@@ -303,7 +306,7 @@ export class PhonePush {
   }
 
   answer(key: string): PhonePushAnswer {
-    return { push: this.status(), device: this.publicDevice(key) };
+    return { push: this.status(), device: this.publicDevice(key), ...(this.supportsReplyPreviews() ? { replyPreviews: true } : {}) };
   }
 
   /** The phone behind `key` registers or updates its token. Switched off, nothing is kept. A token belongs to one app on
@@ -327,6 +330,7 @@ export class PhonePush {
       ...(input.platform === "fcm" && input.botChannels?.length ? { botChannels: [...new Set(input.botChannels)] } : {}),
       ...(input.mutedBots?.length ? { mutedBots: [...new Set(input.mutedBots)] } : {}),
       ...(input.routineReports === false ? { routineReports: false as const } : {}),
+      ...(input.platform === "fcm" && input.replyPreviews && this.supportsReplyPreviews() ? { replyPreviews: true } : {}),
       createdAt: previous?.createdAt ?? now,
       updatedAt: now,
     };
@@ -380,6 +384,10 @@ export class PhonePush {
       if (!notification || !isPushKind(notification.kind)) return;
       const push = phonePushNotification(notification, this.options.room(notification));
       if (!push) return;
+      const detail = (frame.notification as { body?: unknown }).body;
+      const replyPreview = push.kind === "done" && this.supportsReplyPreviews() && typeof detail === "string"
+        ? clip(detail.replace(/\s+/gu, " "), PUSH_REPLY_PREVIEW_MAX)
+        : "";
       const collapseId = phonePushCollapseId(push.threadId, frame.seq);
       const routine = push.kind === "done" && notification.routine ? { routine: true as const } : {};
       const now = this.now();
@@ -388,7 +396,9 @@ export class PhonePush {
         const slot = `${device.key}|${push.kind}|${push.threadId}`;
         const waiting = this.outbox.get(slot);
         if (!waiting && now - (this.lastBySlot.get(slot) ?? -Infinity) < PUSH_COALESCE_MS) continue;
-        this.outbox.set(slot, { key: device.key, slot, push, ...routine, ...(collapseId ? { collapseId } : {}), queuedAt: now, notBefore: waiting?.notBefore ?? now, attempts: waiting?.attempts ?? 0 });
+        this.outbox.set(slot, { key: device.key, slot, push, ...routine,
+          ...(replyPreview && device.platform === "fcm" && device.replyPreviews ? { replyPreview } : {}),
+          ...(collapseId ? { collapseId } : {}), queuedAt: now, notBefore: waiting?.notBefore ?? now, attempts: waiting?.attempts ?? 0 });
       }
       this.kick();
     } catch (error) {
@@ -464,6 +474,8 @@ export class PhonePush {
       ...(device.pairing ? { pairing: device.pairing } : {}),
       ...(job.collapseId ? { collapseId: job.collapseId } : {}),
       ...(device.botChannels?.includes(job.push.botId) && this.viaInstallation() ? { botChannel: true } : {}),
+      ...(job.replyPreview && device.platform === "fcm" && device.replyPreviews && this.supportsReplyPreviews()
+        ? { replyPreview: job.replyPreview } : {}),
       notification: job.push,
     };
     let answer = await this.relay(PHONE_PUSH_RELAY_PATHS.send, body);
@@ -506,6 +518,10 @@ export class PhonePush {
 
   /** Whether relay calls go to the control plane itself. A Cloud home's Admin checks the send body against its own copy
    * of the schema, which does not take `botChannel`. */
+  private supportsReplyPreviews(): boolean {
+    return this.viaInstallation() && this.options.replyPreviews?.() === true;
+  }
+
   private viaInstallation(): boolean {
     const access = this.options.access();
     return !!access && "credential" in access;
@@ -582,7 +598,10 @@ export class PhonePushAccessSource {
   current(): PhonePushAccess | null {
     if (this.desktop !== undefined) return this.desktop;
     const fromEnv = this.env[PHONE_PUSH_CREDENTIAL_ENV]?.trim() || this.env.OMB_INSTALLATION_CREDENTIAL?.trim();
-    if (fromEnv) return phonePushAccess(this.controlPlane(), fromEnv);
+    if (fromEnv) {
+      const relay = this.env[PHONE_PUSH_CREDENTIAL_ENV]?.trim() ? this.env.OMB_PHONE_PUSH_CONTROL_PLANE_URL : undefined;
+      return phonePushAccess(relay === undefined ? this.controlPlane() : normalizeControlPlaneURL(relay), fromEnv);
+    }
     let document: unknown;
     try {
       document = JSON.parse(readFileSync(this.options.tunnelFile, "utf8"));

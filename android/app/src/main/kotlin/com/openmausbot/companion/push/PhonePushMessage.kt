@@ -19,7 +19,7 @@ internal data class PhonePushMessage(val pairing: String, val frame: Notificatio
         private val json = Json { ignoreUnknownKeys = true }
         private val kinds = setOf("approval", "question", "sign-in", "done")
 
-        fun decode(data: Map<String, String>): PhonePushMessage? {
+        fun decode(data: Map<String, String>, showReplyPreview: Boolean = false): PhonePushMessage? {
             val title = data["title"]?.takeIf { it.isNotBlank() && it.length <= 200 } ?: return null
             val body = data["body"] ?: return null
             val push = runCatching { json.decodeFromString<Body>(body) }.getOrNull() ?: return null
@@ -29,9 +29,12 @@ internal data class PhonePushMessage(val pairing: String, val frame: Notificatio
             val prefix = "openmaus.${push.threadId}."
             val sequence = data["tag"]?.takeIf { it.startsWith(prefix) }
                 ?.removePrefix(prefix)?.toIntOrNull()
+            val preview = if (showReplyPreview && push.kind == "done") {
+                data["replyPreview"].orEmpty().take(640)
+            } else ""
             return PhonePushMessage(
                 pairing = push.pairing,
-                frame = NotificationFrame(push.kind, push.botId, push.botName, push.threadId, title, ""),
+                frame = NotificationFrame(push.kind, push.botId, push.botName, push.threadId, title, preview),
                 sequence = sequence,
             )
         }
