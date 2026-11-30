@@ -1,6 +1,7 @@
 // First-party Android phone MCP server. It deliberately accepts physical USB
 // devices only: no emulators, wireless debugging, network ADB, or Tailscale.
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { delimiter, join } from "node:path";
@@ -64,11 +65,11 @@ export function resolveAdbPath(env: NodeJS.ProcessEnv = process.env, platform = 
   return null;
 }
 
-async function runAdb(args: string[], options: { binary?: boolean; timeoutMs?: number } = {}): Promise<Buffer> {
+async function runAdb(args: string[], options: { binary?: boolean; timeoutMs?: number; input?: string } = {}): Promise<Buffer> {
   const adb = resolveAdbPath();
   if (!adb) throw new Error("Android platform tools are unavailable. Reopen OpenMausBot or install adb.");
   return new Promise((resolve, reject) => {
-    const child = spawn(adb, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    const child = spawn(adb, args, { stdio: [options.input ? "pipe" : "ignore", "pipe", "pipe"], windowsHide: true });
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     let size = 0;
@@ -76,12 +77,16 @@ async function runAdb(args: string[], options: { binary?: boolean; timeoutMs?: n
       child.kill();
       reject(new Error("The Android device command timed out"));
     }, options.timeoutMs ?? 12_000);
-    child.stdout.on("data", (chunk: Buffer) => {
+    if (options.input) {
+      child.stdin?.on("error", () => {});
+      child.stdin?.end(options.input);
+    }
+    child.stdout!.on("data", (chunk: Buffer) => {
       size += chunk.length;
       if (size > MAX_ADB_OUTPUT) child.kill();
       else stdout.push(chunk);
     });
-    child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
+    child.stderr!.on("data", (chunk: Buffer) => stderr.push(chunk));
     child.on("error", (error) => {
       clearTimeout(timer);
       reject(error);
@@ -213,17 +218,32 @@ export function parseUiNodes(xml: string): UiNode[] {
   return nodes;
 }
 
-async function readNodes(serial: string) {
+async function readWindowXml(serial: string) {
   const streamed = (await onDevice(serial, ["shell", "uiautomator", "dump", "/dev/tty"])).toString("utf8");
   const streamedStart = streamed.indexOf("<?xml");
-  if (streamedStart >= 0) return parseUiNodes(streamed.slice(streamedStart));
+  if (streamedStart >= 0) return streamed.slice(streamedStart);
 
   const remotePath = "/data/local/tmp/openmaus-window.xml";
   await onDevice(serial, ["shell", "uiautomator", "dump", remotePath]);
   const saved = (await onDevice(serial, ["shell", "cat", remotePath])).toString("utf8");
   void onDevice(serial, ["shell", "rm", "-f", remotePath]).catch(() => undefined);
   const savedStart = saved.indexOf("<?xml");
-  return parseUiNodes(savedStart >= 0 ? saved.slice(savedStart) : saved);
+  return savedStart >= 0 ? saved.slice(savedStart) : saved;
+}
+
+async function readNodes(serial: string) {
+  return parseUiNodes(await readWindowXml(serial));
+}
+
+export function verificationScreenId(xml: string, packageName: string) {
+  const nodes = [...xml.matchAll(/<node\s+([^>]+?)\/?\s*>/g)]
+    .map((match) => ` ${match[1]}`)
+    .filter((node) => node.includes(` package="${packageName}"`));
+  const focused = nodes.findIndex((node) => node.includes(' focused="true"') && node.includes(' class="android.widget.EditText"'));
+  if (focused === -1) return null;
+  // Filling the field may change its text but must not move the active prompt.
+  nodes[focused] = nodes[focused]!.replace(/ text="[^"]*"/, "");
+  return createHash("sha256").update(nodes.join("\n")).digest("hex");
 }
 
 function nodeLines(nodes: UiNode[]) {
@@ -243,6 +263,10 @@ const TOOLS = [
   { name: "tap", description: "Tap Android screen pixel coordinates obtained from read_screen or screenshot.", inputSchema: { type: "object", properties: { x: { type: "number" }, y: { type: "number" }, serial: { type: "string" } }, required: ["x", "y"] } },
   { name: "swipe", description: "Swipe the Android screen in a direction, then use read_screen to verify.", inputSchema: { type: "object", properties: { direction: { type: "string", enum: ["up", "down", "left", "right"] }, serial: { type: "string" } }, required: ["direction"] } },
   { name: "type_text", description: "Type basic ASCII text into the focused Android field. Never enter passwords, payment details, or one-time codes.", inputSchema: { type: "object", properties: { text: { type: "string", maxLength: 256 }, serial: { type: "string" } }, required: ["text"] } },
+  { name: "request_sms_code", description: "For a user-authorized task, focus the visible SMS verification field, then use this tool to open a private code card in the direct chat. The tool submits the code on the same screen and returns only the result. Get the package name and the visible submit button's pixel coordinates first. Never ask for the code in ordinary chat. Continue the original task using read_screen after submission.", inputSchema: {
+    type: "object", properties: { package_name: { type: "string" }, submit_x: { type: "number" }, submit_y: { type: "number" }, serial: { type: "string" } },
+    required: ["package_name", "submit_x", "submit_y"],
+  } },
   { name: "press", description: "Press an Android navigation or keyboard key.", inputSchema: { type: "object", properties: { key: { type: "string", enum: Object.keys(KEYCODES) }, serial: { type: "string" } }, required: ["key"] } },
 ] as const;
 
@@ -287,6 +311,50 @@ export function createPhoneClaim(
   };
 }
 
+let verificationInProgress = false;
+const submittedCodes = new Map<string, Set<string>>();
+
+async function requestSmsCode(serial: string, args: Json, ensureClaim: () => Promise<ClaimOutcome>): Promise<ToolResult> {
+  const packageName = typeof args.package_name === "string" ? args.package_name : "";
+  const x = args.submit_x;
+  const y = args.submit_y;
+  if (!PACKAGE.test(packageName) || typeof x !== "number" || typeof y !== "number" ||
+      !Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x > 10000 || y > 10000) {
+    throw new Error("Provide the app package and coordinates of the visible submit button");
+  }
+  const baseUrl = process.env.OMB_HARNESS_URL;
+  const token = process.env.OMB_PHONE_TOKEN;
+  if (!baseUrl || !token) throw new Error("Private code entry requires an active OpenMausBot chat");
+  const screenId = verificationScreenId(await readWindowXml(serial), packageName);
+  if (!screenId) throw new Error("Focus an accessible verification field in the matching Android app first");
+  const response = await fetch(new URL("/api/internal/phone/verification", baseUrl), {
+    method: "POST",
+    redirect: "error",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({ packageName }),
+    signal: AbortSignal.timeout(95_000),
+  });
+  if (!response.ok) throw new Error("The private code request closed or is unavailable");
+  const { code } = await response.json() as { code?: unknown };
+  if (typeof code !== "string" || !/^[0-9]{4,8}$/.test(code)) throw new Error("The code could not be received");
+  if (verificationScreenId(await readWindowXml(serial), packageName) !== screenId || !(await ensureClaim()).ok) {
+    throw new Error("The Android screen or turn changed. The code was not entered");
+  }
+  const codes = submittedCodes.get(serial) ?? new Set<string>();
+  codes.add(code);
+  submittedCodes.set(serial, codes);
+  try {
+    await runAdb(["-s", serial, "shell", "-T"], { input: `input text ${code}\n` });
+    if (verificationScreenId(await readWindowXml(serial), packageName) !== screenId || !(await ensureClaim()).ok) {
+      return textResult("The screen changed after code entry. Read the screen to check whether Android submitted it automatically.");
+    }
+    await onDevice(serial, ["shell", "input", "tap", String(Math.round(x)), String(Math.round(y))]);
+  } catch {
+    throw new Error("Could not confirm Android code submission. Read the screen before retrying");
+  }
+  return textResult("Verification code submitted. Use read_screen to check the result and continue the original task.");
+}
+
 async function callTool(name: string, args: Json): Promise<ToolResult> {
   if (name === "status") {
     const adb = resolveAdbPath();
@@ -294,8 +362,13 @@ async function callTool(name: string, args: Json): Promise<ToolResult> {
     return textResult(JSON.stringify({ available: Boolean(adb), devices }, null, 2));
   }
   const serial = await readySerial(args.serial);
-  if (name === "read_screen") return textResult(nodeLines(await readNodes(serial)));
+  if (name === "read_screen") {
+    let content = nodeLines(await readNodes(serial));
+    for (const code of submittedCodes.get(serial) ?? []) content = content.replaceAll(code, "[verification code]");
+    return textResult(content);
+  }
   if (name === "screenshot") {
+    if (submittedCodes.has(serial)) throw new Error("Use read_screen after private verification so an echoed code stays out of screenshots.");
     const png = await onDevice(serial, ["exec-out", "screencap", "-p"], true);
     if (!png.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"))) throw new Error("Android returned an invalid screenshot");
     return { content: [{ type: "text", text: `Android screenshot from ${serial}` }, { type: "image", data: png.toString("base64"), mimeType: "image/png" }] };
@@ -384,6 +457,15 @@ async function handle(message: Json, ensureClaim: () => Promise<ClaimOutcome>) {
     const claim = await ensureClaim();
     if (!claim.ok) return ok(id, textResult(claim.message, true));
     try {
+      if (verificationInProgress) return ok(id, textResult("A private Android code request is in progress.", true));
+      if (name === "request_sms_code") {
+        verificationInProgress = true;
+        try {
+          return ok(id, await requestSmsCode(await readySerial((params.arguments as Json)?.serial), (params.arguments ?? {}) as Json, ensureClaim));
+        } finally {
+          verificationInProgress = false;
+        }
+      }
       return ok(id, await callTool(name, (params.arguments ?? {}) as Json));
     } catch (error) {
       return ok(id, textResult(error instanceof Error ? error.message : String(error), true));

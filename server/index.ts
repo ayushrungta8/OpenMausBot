@@ -1537,6 +1537,8 @@ function mintInternalCapability(capability: Omit<InternalCapability, "orphanExpi
 }
 
 function revokeInternalCapabilityGeneration(threadId: string, generation: string): void {
+  const verification = androidVerifications.get(threadId);
+  if (verification?.generation === generation) verification.finish();
   for (const [token, capability] of internalCapabilities) {
     if (capability.threadId === threadId && capability.generation === generation) {
       internalCapabilities.delete(token);
@@ -1547,6 +1549,14 @@ function revokeInternalCapabilityGeneration(threadId: string, generation: string
   }
   internalGenerationByProviderTurn.deleteGeneration(threadId, generation);
 }
+
+const androidVerifications = new Map<string, {
+  botId: string;
+  generation: string;
+  messageId: string;
+  expiresAt: number;
+  finish: (code?: string) => void;
+}>();
 
 function revokeInternalCapabilitiesForThread(threadId: string): void {
   computerSelectionTurns.delete(threadId);
@@ -13492,7 +13502,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         ? "hooks"
         : path === "/api/internal/browser/mcp"
         ? "browser"
-        : path === "/api/internal/phone/claim"
+        : path === "/api/internal/phone/claim" || path === "/api/internal/phone/verification"
         ? "phone"
         : path.startsWith("/api/internal/connectors/")
         ? "connectors"
@@ -13674,6 +13684,49 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           return json(res, 409, { error: "another thread is using the phone" });
         }
         return json(res, 200, { claimed: true });
+      }
+      if (method === "POST" && path === "/api/internal/phone/verification") {
+        const body = await readInternalBody();
+        const packageName = typeof body.packageName === "string" ? body.packageName : "";
+        if (packageName.length > 160 || !/^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+$/.test(packageName)) {
+          return json(res, 400, { error: "Invalid Android app package" });
+        }
+        const { botId, threadId, generation } = internalCapability;
+        const thread = connectorThread(botId, threadId);
+        if (!thread || thread.group) return json(res, 409, { error: "Open the bot's direct chat to request a verification code" });
+        if (res.destroyed) return;
+        if (androidVerifications.has(threadId) || !claimTurnResource(internalCapability, "computer:phone")) {
+          return json(res, 409, { error: "The phone or an existing code request is already in use" });
+        }
+        const expiresAt = Date.now() + 90_000;
+        const card = store.appendMessage(threadId, {
+          role: "bot",
+          kind: "text",
+          text: "Android verification needed. Open this chat in the desktop or web app to enter the SMS code.",
+          androidVerification: { packageName, expiresAt, status: "waiting" },
+        });
+        await new Promise<void>((resolve) => {
+          const finish = (code?: string) => {
+            if (androidVerifications.get(threadId)?.messageId !== card.id) return;
+            androidVerifications.delete(threadId);
+            clearTimeout(timer);
+            res.off("close", close);
+            store.patchMessage(threadId, card.id, {
+              androidVerification: { packageName, expiresAt, status: code ? "received" : "closed" },
+            });
+            if (!res.destroyed) {
+              res.setHeader("cache-control", "no-store");
+              if (code) json(res, 200, { code });
+              else json(res, 410, { error: "The verification request closed" });
+            }
+            resolve();
+          };
+          const close = () => finish();
+          const timer = setTimeout(close, expiresAt - Date.now());
+          androidVerifications.set(threadId, { botId, generation, messageId: card.id, expiresAt, finish });
+          res.once("close", close);
+        });
+        return;
       }
       // Off by default: both fall through to the same "unknown internal
       // endpoint" 404 a never-implemented route returns.
@@ -21192,6 +21245,26 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     if (m && method === "DELETE") return json(res, 200, await composio.removeAccount(cfg, m[1], m[2]));
     m = path.match(/^\/api\/connectors\/([\w-]+)$/);
     if (m && method === "DELETE") return json(res, 200, await composio.removeService(cfg, m[1]));
+
+    m = path.match(/^\/api\/bots\/([\w-]+)\/android-verification\/([\w-]+)$/);
+    if (m && method === "POST") {
+      if (!auth.scopes.includes("admin") ||
+          (auth.kind !== "loopback" && requestOrigin(req)?.startsWith("https://") !== true)) {
+        return json(res, 403, { error: "Open a secure owner session to submit this code" });
+      }
+      const body = await readBody(req, 2048);
+      const threadId = typeof body.threadId === "string" ? body.threadId : "";
+      const code = typeof body.code === "string" ? body.code : "";
+      if (!/^[0-9]{4,8}$/.test(code)) return json(res, 400, { error: "Enter the 4–8 digit SMS code" });
+      const request = androidVerifications.get(threadId);
+      if (!request || request.botId !== m[1] || request.messageId !== m[2] || request.expiresAt <= Date.now() ||
+          activeInternalGenerationByThread.get(threadId) !== request.generation) {
+        return json(res, 409, { error: "This verification request is closed" });
+      }
+      request.finish(code);
+      res.setHeader("cache-control", "no-store");
+      return json(res, 200, { received: true });
+    }
 
     // Phone credential entry arrives as an HPKE envelope bound to the exact
     // paired device, bot, task, card and allowlisted target. The companion

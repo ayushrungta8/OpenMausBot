@@ -374,6 +374,11 @@ export interface WireMessage {
   card?: OptionCardData;
   connector?: ConnectorCardData;
   secret?: SecretRequestCardData;
+  androidVerification?: {
+    packageName: string;
+    expiresAt: number;
+    status: "waiting" | "received" | "closed";
+  };
   /** One idempotently updated status card for a routine run. */
   routineRun?: RoutineRunCardData;
   /** Terminal receipt for a bounded multi-bot channel goal. */

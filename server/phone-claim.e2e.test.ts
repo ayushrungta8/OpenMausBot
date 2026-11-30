@@ -67,11 +67,15 @@ const noPhoneConflict = async (...botIds: string[]) => {
 
 // Speak enough MCP to one spawned phone proxy for these tests: initialize,
 // then tools/call frames, collecting responses by id.
-async function withPhoneProxy<T>(spec: any, run: (call: (name: string) => Promise<any>) => Promise<T>): Promise<T> {
+async function withPhoneProxy<T>(
+  spec: any,
+  run: (call: (name: string, args?: object) => Promise<any>) => Promise<T>,
+  adb = process.execPath,
+): Promise<T> {
   // Node acts as an inert cross-platform ADB: `node devices -l` runs the
   // synthetic script below. Never discover or contact a real attached phone.
   const proxy = spawn(spec.command, spec.args, { cwd: fixtureHome,
-    env: { ...process.env, ...spec.env, HOME: fixtureHome, USERPROFILE: fixtureHome, OMB_ADB_PATH: process.execPath },
+    env: { ...process.env, ...spec.env, HOME: fixtureHome, USERPROFILE: fixtureHome, OMB_ADB_PATH: adb },
     stdio: ["pipe", "pipe", "ignore"] });
   try {
     const responses = new Map<number, any>();
@@ -104,8 +108,8 @@ async function withPhoneProxy<T>(spec: any, run: (call: (name: string) => Promis
     await awaitResponse(1);
     proxy.stdin!.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
     let nextId = 2;
-    return await run(async (name: string) => {
-      send(nextId, "tools/call", { name, arguments: {} });
+    return await run(async (name, args = {}) => {
+      send(nextId, "tools/call", { name, arguments: args });
       return awaitResponse(nextId++);
     });
   } finally {
@@ -236,6 +240,69 @@ describe("Lazy phone claim on the real server", () => {
     await busy(other.id);
     await noPhoneConflict(roomBot.id, other.id);
   });
+
+  it.skipIf(process.platform === "win32")("submits a private SMS code once without including it in the transcript or tool result", async () => {
+    rmSync(finishFile, { force: true });
+    const bot = await makeBot("Private Android verification");
+    const spec = await holdDirectTurn(bot.id, "Verify my Android app and continue the task.");
+    const adb = join(fixtureHome, "verification-adb");
+    const receipt = join(fixtureHome, "verification-receipt");
+    const changed = join(fixtureHome, "verification-screen-changed");
+    const code = "618025";
+    writeFileSync(adb, `#!/usr/bin/env node
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+if (args[0] === "devices") {
+  console.log("List of devices attached\\nfixture-usb device usb:1-1 model:Test");
+} else if (args[3] === "uiautomator") {
+  const hint = fs.existsSync(${JSON.stringify(changed)}) ? "Different field" : "SMS code";
+  console.log('<?xml version="1.0"?><hierarchy><node package="com.example.android" focused="true" class="android.widget.EditText" resource-id="' + hint + '" text="SMS code" bounds="[0,0][20,20]" /></hierarchy>');
+} else if (args[3] === "-T") {
+  const input = fs.readFileSync(0, "utf8");
+  if (input !== "input text ${code}\\n") process.exit(1);
+} else if (args.slice(2).join(" ") === "shell input tap 42 51") {
+  fs.writeFileSync(${JSON.stringify(receipt)}, "submitted");
+} else {
+  process.exit(1);
+}
+`, { mode: 0o700 });
+    await withPhoneProxy(spec, async (call) => {
+      const messages = () => api("GET", `/api/threads/${bot.threadId}/messages`);
+      const openCard = async () => {
+        const pending = call("request_sms_code", { package_name: "com.example.android", submit_x: 42, submit_y: 51 });
+        const isWaiting = (message: any) => message.androidVerification?.status === "waiting";
+        const transcript = await Promise.race([
+          until(messages, result => result.messages.some(isWaiting)),
+          pending.then(result => { throw new Error(`Phone proxy returned before code entry: ${JSON.stringify(result)}`); }),
+        ]);
+        const card = transcript.messages.find(isWaiting);
+        return { card, pending };
+      };
+      const submit = (cardId: string, threadId: string) => fetch(`${base}/api/bots/${bot.id}/android-verification/${cardId}`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ threadId, code }),
+      });
+      const { card, pending } = await openCard();
+      expect(existsSync(receipt)).toBe(false);
+      expect((await submit(card.id, "wrong-thread")).status).toBe(409);
+      expect((await submit(card.id, bot.threadId)).status).toBe(200);
+      expect((await submit(card.id, bot.threadId)).status).toBe(409);
+      const result = (await pending).result;
+      expect(result.isError).toBeUndefined();
+      expect(JSON.stringify(result)).not.toContain(code);
+      expect(readFileSync(receipt, "utf8")).toBe("submitted");
+      const settled = await messages();
+      expect(settled.messages.find((message: any) => message.id === card.id)?.androidVerification.status).toBe("received");
+      expect(JSON.stringify(settled)).not.toContain(code);
+      rmSync(receipt);
+      const next = await openCard();
+      writeFileSync(changed, "");
+      expect((await submit(next.card.id, bot.threadId)).status).toBe(200);
+      expect((await next.pending).result.content[0].text).toContain("screen or turn changed");
+      expect(existsSync(receipt)).toBe(false);
+    }, adb);
+    await api("POST", `/api/bots/${bot.id}/interrupt`, {});
+    await idle(bot.id);
+  }, 30_000);
 
   it("claims at the first tool call, blocks the concurrent caller, and releases at turn end", async () => {
     rmSync(finishFile, { force: true });

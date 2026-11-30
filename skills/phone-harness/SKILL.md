@@ -22,5 +22,9 @@ needs. Stop before sending, posting, purchasing, booking, deleting, changing
 settings, entering protected information, or accepting an unexpected legal or
 security prompt unless the user has explicitly authorized that exact action.
 
-Never enter passwords, payment details, government identifiers, or one-time
-codes. Ask the user to complete protected-input steps directly on the phone.
+Use `request_sms_code` when a user-authorized task reaches an SMS verification
+step. Focus the verification field first and identify the app and submit button.
+The card lets the user enter the code privately in the current direct chat.
+After the tool returns, read the screen and continue the original task.
+Ask the user to complete password, payment, and government ID entry directly
+on the phone. Never request protected input in an ordinary chat message.
