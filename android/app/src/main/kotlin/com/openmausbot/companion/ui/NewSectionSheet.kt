@@ -1,11 +1,9 @@
 package com.openmausbot.companion.ui
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -18,7 +16,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -27,9 +24,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -59,13 +56,17 @@ internal fun NewSectionSheet(onDismiss: () -> Unit) {
     val state by session.state.collectAsState()
     val scope = rememberCoroutineScope()
     val haptics = rememberHaptics()
+    val focus = LocalFocusManager.current
     var name by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf(emptySet<String>()) }
     var saving by remember { mutableStateOf(false) }
     var lastCreated by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
     val bots = remember(state) { SectionRules.selectable(state) }
+    val selectedIds = SectionRules.ids(bots, selected).toSet()
 
     val trimmed = name.trim()
+    val nameTooLong = trimmed.length > SectionRules.MAX_NAME_LENGTH
     val joinsExisting = remember(state, trimmed) { SectionRules.joinsExistingSection(state, trimmed) }
     val chiefConflict = remember(bots, selected, trimmed) {
         SectionRules.hasChiefConflict(bots, selected, trimmed)
@@ -83,49 +84,12 @@ internal fun NewSectionSheet(onDismiss: () -> Unit) {
     val dismissGate = remember {
         { value: SheetValue -> value != SheetValue.Hidden || SectionRules.canDismiss(saving) }
     }
-    val sheetState = rememberModalBottomSheetState(confirmValueChange = dismissGate)
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = dismissGate)
+    val dismiss = { if (SectionRules.canDismiss(saving)) onDismiss() }
 
-    ModalBottomSheet(
-        onDismissRequest = { if (SectionRules.canDismiss(saving)) onDismiss() },
-        sheetState = sheetState,
-    ) {
+    ModalBottomSheet(onDismissRequest = dismiss, sheetState = sheetState, sheetGesturesEnabled = !saving) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
-                TextButton(
-                    onClick = onDismiss,
-                    enabled = SectionRules.canDismiss(saving),
-                    modifier = Modifier.align(Alignment.CenterStart),
-                ) {
-                    // Once something has been filed, leaving is finishing.
-                    Text(if (lastCreated == null) "Cancel" else "Done")
-                }
-                Text(
-                    text = "Organize bots",
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.align(Alignment.Center),
-                )
-                TextButton(
-                    enabled = SectionRules.canSave(name, selected, saving, chiefConflict),
-                    onClick = {
-                        saving = true
-                        val section = trimmed
-                        scope.launch {
-                            val saved = session.assignSection(section, SectionRules.ids(bots, selected))
-                            if (saved != null) {
-                                haptics.play(HapticCue.SUCCESS)
-                                lastCreated = section
-                                selected = emptySet()
-                                name = ""
-                            }
-                            saving = false
-                        }
-                    },
-                    modifier = Modifier.align(Alignment.CenterEnd),
-                ) {
-                    Text("Save")
-                }
-            }
+            CreationSheetTitle("New section")
 
             lastCreated?.let { section ->
                 SectionNote(
@@ -139,20 +103,30 @@ internal fun NewSectionSheet(onDismiss: () -> Unit) {
 
             OutlinedTextField(
                 value = name,
-                onValueChange = { name = it },
+                onValueChange = { newName ->
+                    name = newName
+                    error = null
+                },
                 label = { Text("Section name") },
-                isError = trimmed.length > SectionRules.MAX_NAME_LENGTH,
+                enabled = !saving,
+                shape = SettingsFieldShape,
+                isError = nameTooLong,
                 supportingText = {
                     Row(modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            text = if (joinsExisting) "Adds to existing section" else "Creates a new section",
+                            text = when {
+                                nameTooLong -> "Use ${SectionRules.MAX_NAME_LENGTH} characters or fewer."
+                                trimmed.isEmpty() -> "Enter a section name."
+                                joinsExisting -> "Adds to existing section"
+                                else -> "Creates a new section"
+                            },
                             fontSize = 13.sp,
                             modifier = Modifier.weight(1f),
                         )
                         Text(
                             text = "${trimmed.length}/${SectionRules.MAX_NAME_LENGTH}",
                             fontSize = 13.sp,
-                            color = if (trimmed.length > SectionRules.MAX_NAME_LENGTH) {
+                            color = if (nameTooLong) {
                                 MaterialTheme.colorScheme.error
                             } else {
                                 secondaryTint
@@ -181,13 +155,7 @@ internal fun NewSectionSheet(onDismiss: () -> Unit) {
                 )
             }
 
-            Text(
-                text = "Bots",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = secondaryTint,
-                modifier = Modifier.padding(horizontal = 20.dp),
-            )
+            BotPickerHeading(selectedIds.size, bots.isNotEmpty())
             // Only a fleet that can exceed the limit is told about it.
             if (bots.size > SectionRules.MAX_BOTS) {
                 Text(
@@ -201,23 +169,58 @@ internal fun NewSectionSheet(onDismiss: () -> Unit) {
                     modifier = Modifier.padding(horizontal = 20.dp),
                 )
             }
-            LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
+            LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
                 items(bots, key = { it.id }) { bot ->
                     BotPickRow(
                         bot = bot,
                         selected = bot.id in selected,
+                        enabled = !saving,
                         onToggle = {
                             val next = SectionRules.toggle(selected, bot.id)
                             // A refused mark is silent, like iOS's `SectionSelection`:
                             // the limit line above is what explains it.
                             if (next !== selected) {
                                 selected = next
+                                error = null
                                 haptics.play(HapticCue.SELECT)
                             }
                         },
                     )
                 }
             }
+            CreationSheetActions(
+                dismissLabel = if (lastCreated == null) "Cancel" else "Done",
+                submitLabel = if (saving) "Saving…" else "Save",
+                busy = saving,
+                submitEnabled = SectionRules.canSave(name, selectedIds, saving, chiefConflict),
+                error = error,
+                onDismiss = dismiss,
+                onSubmit = {
+                    val liveBots = SectionRules.selectable(session.state.value)
+                    val ids = SectionRules.ids(liveBots, selected)
+                    val conflict = SectionRules.hasChiefConflict(liveBots, selected, trimmed)
+                    if (SectionRules.canSave(name, ids.toSet(), saving, conflict)) {
+                        saving = true
+                        error = null
+                        focus.clearFocus()
+                        scope.launch {
+                            try {
+                                val saved = session.assignSection(trimmed, ids) { message -> error = message }
+                                if (saved != null) {
+                                    haptics.play(HapticCue.SUCCESS)
+                                    lastCreated = trimmed
+                                    selected = emptySet()
+                                    name = ""
+                                } else if (error == null) {
+                                    error = "Couldn’t save the section. Check the connection and try again."
+                                }
+                            } finally {
+                                saving = false
+                            }
+                        }
+                    }
+                },
+            )
         }
     }
 }
@@ -253,7 +256,7 @@ internal object SectionRules {
 
     /** `ios/App/NewSectionSheet.swift:477-487`. */
     const val CHIEF_CONFLICT =
-        "A section can have one Chief. Go back and choose one Chief, or use a section without one."
+        "A section can have one Chief. Change your selection or choose a section without one."
 
     /** `ios/App/NewSectionSheet.swift:492-499` — why a pinned bot appears not to move. */
     const val PINNED_STAY = "Pinned bots stay in Pinned until you unpin them."

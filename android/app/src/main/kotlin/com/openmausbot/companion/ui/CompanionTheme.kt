@@ -7,27 +7,77 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.unit.sp
 
-/**
- * The app's colours. Deliberately small: the roster and chat draw almost
- * everything from `secondary` opacities the way the SwiftUI screens draw from
- * `Color.secondary`, and the one branded colour is the mascot green the desktop
- * uses for the profile avatar.
- */
-private val Green = Color(MausPalette.argb("green"))
-
+// Light neutrals follow the desktop Daylight surfaces. The shared accent
+// stays monochrome in both modes so a bot can carry its own color.
 private val LightColors = lightColorScheme(
-    primary = Green,
+    primary = Color(0xFF242424),
     onPrimary = Color.White,
-    secondary = Green,
+    primaryContainer = Color(0xFFE2E2E2),
+    onPrimaryContainer = Color(0xFF181818),
+    secondary = Color(0xFF545454),
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFE6E6E6),
+    onSecondaryContainer = Color(0xFF242424),
+    tertiary = Color(0xFF805500),
+    onTertiary = Color.White,
+    tertiaryContainer = Color(0xFFFFE6AF),
+    onTertiaryContainer = Color(0xFF513400),
+    background = Color(0xFFFCFCFC),
+    onBackground = Color(0xFF0D0D0D),
+    surface = Color(0xFFFCFCFC),
+    onSurface = Color(0xFF0D0D0D),
+    surfaceVariant = Color(0xFFE6E6E6),
+    onSurfaceVariant = Color(0xFF575757),
+    surfaceTint = Color(0xFF242424),
+    inverseSurface = Color(0xFF202020),
+    inverseOnSurface = Color(0xFFF5F5F5),
+    inversePrimary = Color(0xFFF5F5F5),
+    outline = Color(0xFF757575),
+    outlineVariant = Color(0xFFD0D0D0),
+    surfaceContainerLowest = Color.White,
+    surfaceContainerLow = Color(0xFFF7F7F7),
+    surfaceContainer = Color(0xFFEEEEEE),
+    surfaceContainerHigh = Color(0xFFE6E6E6),
+    surfaceContainerHighest = Color(0xFFDEDEDE),
 )
 
+// Dark anchors are sampled from the Mac settings surface, card and controls.
 private val DarkColors = darkColorScheme(
-    primary = Green,
-    onPrimary = Color.White,
-    secondary = Green,
+    primary = Color(0xFFF5F5F5),
+    onPrimary = Color(0xFF121212),
+    primaryContainer = Color(0xFF363636),
+    onPrimaryContainer = Color(0xFFF5F5F5),
+    secondary = Color(0xFFBDBDBD),
+    onSecondary = Color(0xFF181818),
+    secondaryContainer = Color(0xFF2D2D2D),
+    onSecondaryContainer = Color(0xFFF5F5F5),
+    tertiary = Color(0xFFFFBD68),
+    onTertiary = Color(0xFF301A00),
+    tertiaryContainer = Color(0xFF51350D),
+    onTertiaryContainer = Color(0xFFFFDAA2),
+    background = Color(0xFF121212),
+    onBackground = Color(0xFFF5F5F5),
+    surface = Color(0xFF121212),
+    onSurface = Color(0xFFF5F5F5),
+    surfaceVariant = Color(0xFF2D2D2D),
+    onSurfaceVariant = Color(0xFFACACAC),
+    surfaceTint = Color(0xFFF5F5F5),
+    inverseSurface = Color(0xFFF5F5F5),
+    inverseOnSurface = Color(0xFF202020),
+    inversePrimary = Color(0xFF242424),
+    outline = Color(0xFF777777),
+    outlineVariant = Color(0xFF343434),
+    surfaceContainerLowest = Color(0xFF0A0A0A),
+    surfaceContainerLow = Color(0xFF202020),
+    surfaceContainer = Color(0xFF242424),
+    surfaceContainerHigh = Color(0xFF2D2D2D),
+    surfaceContainerHighest = Color(0xFF3D3D3D),
 )
 
 /**
@@ -84,26 +134,29 @@ private val DarkColors = darkColorScheme(
  * `notifications.NotificationText`, which anchors each notification paragraph
  * that would otherwise take the shade's base direction.
  */
-private fun TextStyle.readingFromContent(): TextStyle =
-    copy(textDirection = TextDirection.ContentOrLtr)
+private fun TextStyle.companionStyle(): TextStyle = copy(
+    fontFamily = FontFamily.SansSerif,
+    letterSpacing = 0.sp,
+    textDirection = TextDirection.ContentOrLtr,
+)
 
-private val ContentDirectedTypography: Typography = Typography().run {
+private val CompanionTypography: Typography = Typography().run {
     copy(
-        displayLarge = displayLarge.readingFromContent(),
-        displayMedium = displayMedium.readingFromContent(),
-        displaySmall = displaySmall.readingFromContent(),
-        headlineLarge = headlineLarge.readingFromContent(),
-        headlineMedium = headlineMedium.readingFromContent(),
-        headlineSmall = headlineSmall.readingFromContent(),
-        titleLarge = titleLarge.readingFromContent(),
-        titleMedium = titleMedium.readingFromContent(),
-        titleSmall = titleSmall.readingFromContent(),
-        bodyLarge = bodyLarge.readingFromContent(),
-        bodyMedium = bodyMedium.readingFromContent(),
-        bodySmall = bodySmall.readingFromContent(),
-        labelLarge = labelLarge.readingFromContent(),
-        labelMedium = labelMedium.readingFromContent(),
-        labelSmall = labelSmall.readingFromContent(),
+        displayLarge = displayLarge.companionStyle(),
+        displayMedium = displayMedium.companionStyle(),
+        displaySmall = displaySmall.companionStyle(),
+        headlineLarge = headlineLarge.companionStyle(),
+        headlineMedium = headlineMedium.companionStyle(),
+        headlineSmall = headlineSmall.companionStyle(),
+        titleLarge = titleLarge.companionStyle(),
+        titleMedium = titleMedium.companionStyle(),
+        titleSmall = titleSmall.companionStyle(),
+        bodyLarge = bodyLarge.companionStyle().copy(fontSize = 16.sp, lineHeight = 21.sp),
+        bodyMedium = bodyMedium.companionStyle().copy(lineHeight = 19.sp),
+        bodySmall = bodySmall.companionStyle(),
+        labelLarge = labelLarge.companionStyle(),
+        labelMedium = labelMedium.companionStyle(),
+        labelSmall = labelSmall.companionStyle(),
     )
 }
 
@@ -114,7 +167,7 @@ fun CompanionTheme(
 ) {
     MaterialTheme(
         colorScheme = if (darkTheme) DarkColors else LightColors,
-        typography = ContentDirectedTypography,
+        typography = CompanionTypography,
         content = content,
     )
 }
@@ -122,3 +175,12 @@ fun CompanionTheme(
 /** SwiftUI's `Color.secondary` — the muted foreground everything quiet uses. */
 val secondaryTint: Color
     @Composable get() = MaterialTheme.colorScheme.onSurfaceVariant
+
+
+// The desktop uses green to report a live or successful state.
+internal val successTint: Color
+    @Composable get() = if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) {
+        Color(0xFF43D591)
+    } else {
+        Color(0xFF1F7A4D)
+    }

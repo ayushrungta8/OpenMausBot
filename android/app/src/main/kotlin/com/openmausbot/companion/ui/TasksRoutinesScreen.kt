@@ -2,7 +2,9 @@ package com.openmausbot.companion.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,12 +24,13 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -50,9 +53,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -63,7 +71,10 @@ import com.openmausbot.companion.core.Chat
 import com.openmausbot.companion.core.NotificationTarget
 import com.openmausbot.companion.core.Routine
 import com.openmausbot.companion.core.RoutineRun
+import com.openmausbot.companion.core.RoutinesResponse
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Tasks & Routines — the port of `ios/App/TasksRoutinesView.swift`.
@@ -75,44 +86,106 @@ import kotlinx.coroutines.launch
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun TasksRoutinesScreen(onBack: () -> Unit, onOpenChat: (Chat) -> Unit) {
+internal fun TasksRoutinesScreen(onBack: (() -> Unit)?, onOpenChat: (Chat) -> Unit) {
     val session = LocalCompanion.current.session
     val state by session.state.collectAsState()
     val scope = rememberCoroutineScope()
 
-    var routines by remember { mutableStateOf<List<Routine>>(emptyList()) }
-    var runs by remember { mutableStateOf<List<RoutineRun>>(emptyList()) }
+    val loadMutex = remember { Mutex() }
+    var snapshot by remember { mutableStateOf<RoutinesResponse?>(null) }
+    var loadFailed by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(true) }
     var refreshing by remember { mutableStateOf(false) }
+    var showingHelp by rememberSaveable { mutableStateOf(false) }
     var editor by rememberSaveable(stateSaver = RoutineEditorTarget.Saver) {
         mutableStateOf<RoutineEditorTarget?>(null)
     }
     var deleting by remember { mutableStateOf<Routine?>(null) }
+    var pending by remember { mutableStateOf<PendingRoutineAction?>(null) }
+    var rowError by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var deleteError by remember { mutableStateOf<String?>(null) }
 
-    suspend fun reload() {
+    suspend fun loadSnapshot() {
         loading = true
-        val loaded = session.loadRoutines()
-        routines = RoutineRules.sorted(loaded.routines)
-        runs = loaded.runs
-        loading = false
+        try {
+            val loaded = session.loadRoutines()
+            loadFailed = loaded == null
+            if (loaded != null) snapshot = loaded
+        } finally {
+            loading = false
+        }
+    }
+
+    suspend fun reload() = loadMutex.withLock { loadSnapshot() }
+
+    fun request(routine: Routine, action: RoutineAction) {
+        if (pending != null) return
+        if (action == RoutineAction.TOGGLE && !routine.canToggle()) return
+        pending = PendingRoutineAction(routine.id, action, action.progress(routine))
+        rowError = null
+        deleteError = null
+        scope.launch {
+            try {
+                // Keep a refresh from overwriting a completed write with an older snapshot.
+                loadMutex.withLock {
+                    val current = snapshot ?: return@withLock
+                    val currentRoutine = current.routines.firstOrNull { it.id == routine.id } ?: return@withLock
+                    var failure: String? = null
+                    val onFailure: (String?) -> Unit = { failure = it }
+                    val updated = when (action) {
+                        RoutineAction.RUN -> session.runRoutine(currentRoutine, onFailure)?.let { run ->
+                            current.copy(runs = listOf(run) + current.runs.filterNot { it.id == run.id })
+                        }
+                        RoutineAction.TOGGLE -> session.setRoutineEnabled(
+                            currentRoutine, !routine.enabled, onFailure,
+                        )?.let { updatedRoutine ->
+                            current.copy(
+                                routines = current.routines.map { if (it.id == routine.id) updatedRoutine else it },
+                            )
+                        }
+                        RoutineAction.DELETE -> if (session.deleteRoutine(currentRoutine, onFailure)) {
+                            current.copy(routines = current.routines.filterNot { it.id == routine.id })
+                        } else null
+                    }
+                    if (updated != null) {
+                        // A failed follow-up load must leave the accepted change visible.
+                        snapshot = updated
+                        if (action == RoutineAction.DELETE) deleting = null
+                        loadSnapshot()
+                    } else {
+                        val message = failure ?: "Check the connection to your computer and try again."
+                        when (action) {
+                            RoutineAction.RUN -> rowError = routine.id to "Couldn’t confirm the run. Refresh Tasks before trying again."
+                            RoutineAction.TOGGLE -> rowError = routine.id to message
+                            RoutineAction.DELETE -> deleteError = message
+                        }
+                    }
+                }
+            } finally {
+                pending = null
+            }
+        }
     }
 
     LaunchedEffect(Unit) { reload() }
 
-    val receipts = remember(runs) { RoutineRules.receipts(runs) }
+    val displayedSnapshot = snapshot
+    val routines = remember(displayedSnapshot) { RoutineRules.sorted(displayedSnapshot?.routines.orEmpty()) }
+    val receipts = remember(displayedSnapshot) { RoutineRules.receipts(displayedSnapshot?.runs.orEmpty()) }
+    val retry: () -> Unit = { scope.launch { reload() } }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = if (onBack == null) 20.dp else 10.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            HeaderBackButton(onBack)
+            onBack?.let { HeaderBackButton(it) }
             Text(
-                text = "Threads & Routines",
-                fontSize = 17.sp,
+                text = "Tasks & Routines",
+                style = if (onBack == null) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f),
             )
@@ -142,26 +215,25 @@ internal fun TasksRoutinesScreen(onBack: () -> Unit, onOpenChat: (Chat) -> Unit)
                 contentPadding = PaddingValues(top = 16.dp, bottom = 32.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
-                item(key = "explainer") {
-                    FormSection(header = null, footer = RoutineRules.HEADER_FOOTER) {
-                        IconNote(
-                            text = RoutineRules.HEADER_TASK,
-                            painter = R.drawable.ic_chat_bubbles,
-                            tint = MaterialTheme.colorScheme.onSurface,
-                        )
-                        IconNote(
-                            text = RoutineRules.HEADER_ROUTINE,
-                            painter = R.drawable.ic_schedule,
-                            tint = MaterialTheme.colorScheme.onSurface,
-                        )
+                if (displayedSnapshot == null) {
+                    item(key = "initial-state") {
+                        if (loading) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                Text("Loading routines…", style = MaterialTheme.typography.bodyMedium)
+                            }
+                        } else {
+                            RoutinesLoadNotice(stale = false, onRetry = retry)
+                        }
                     }
+                    return@LazyColumn
                 }
 
-                item(key = "routines-header") {
-                    SectionHeading("Routines")
-                }
-
-                if (routines.isEmpty() && !loading) {
+                if (routines.isEmpty() && receipts.isEmpty()) {
                     item(key = "routines-empty") {
                         SectionNote(
                             title = RoutineRules.NO_ROUTINES_TITLE,
@@ -170,40 +242,39 @@ internal fun TasksRoutinesScreen(onBack: () -> Unit, onOpenChat: (Chat) -> Unit)
                     }
                 }
 
+                if (routines.isNotEmpty()) {
+                    item(key = "routines-header") { SectionHeading("Routines") }
+                }
                 items(routines, key = { it.id }) { routine ->
                     RoutineRow(
                         routine = routine,
                         bot = state.bot(routine.botId),
+                        actionsEnabled = pending == null,
+                        progress = pending?.takeIf {
+                            it.routineId == routine.id && it.action != RoutineAction.DELETE
+                        }?.label,
+                        error = rowError?.takeIf { it.first == routine.id }?.second,
                         onEdit = { editor = RoutineEditorTarget.edit(routine) },
-                        onRunNow = {
-                            scope.launch {
-                                session.runRoutine(routine)
-                                reload()
-                            }
+                        onRunNow = { request(routine, RoutineAction.RUN) },
+                        onToggle = { request(routine, RoutineAction.TOGGLE) },
+                        onDelete = {
+                            deleteError = null
+                            deleting = routine
                         },
-                        onToggle = {
-                            scope.launch {
-                                if (!routine.canToggle()) return@launch
-                                session.setRoutineEnabled(routine, !routine.enabled)
-                                reload()
-                            }
-                        },
-                        onDelete = { deleting = routine },
                     )
                 }
 
-                item(key = "receipts-header") {
-                    SectionHeading("Run receipts")
-                }
-
-                if (receipts.isEmpty() && !loading) {
-                    item(key = "receipts-empty") {
-                        Text(
-                            text = RoutineRules.NO_RECEIPTS,
-                            fontSize = 14.sp,
-                            color = secondaryTint,
-                            modifier = Modifier.padding(horizontal = 20.dp),
-                        )
+                if (routines.isNotEmpty() || receipts.isNotEmpty()) {
+                    item(key = "receipts-header") { SectionHeading("Run receipts") }
+                    if (receipts.isEmpty()) {
+                        item(key = "receipts-empty") {
+                            Text(
+                                text = RoutineRules.NO_RECEIPTS,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = secondaryTint,
+                                modifier = Modifier.padding(horizontal = 20.dp),
+                            )
+                        }
                     }
                 }
 
@@ -222,13 +293,37 @@ internal fun TasksRoutinesScreen(onBack: () -> Unit, onOpenChat: (Chat) -> Unit)
                     )
                 }
 
-                item(key = "webhooks") {
-                    FormSection(header = "Webhooks", footer = RoutineRules.WEBHOOKS_FOOTER) {
-                        IconNote(text = RoutineRules.WEBHOOKS_LABEL, icon = Icons.Filled.Lock)
-                    }
+                if (loadFailed && !loading) {
+                    item(key = "refresh-error") { RoutinesLoadNotice(stale = true, onRetry = retry) }
+                }
+                item(key = "help") {
+                    TextButton(
+                        onClick = { showingHelp = true },
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                    ) { Text("About routines") }
                 }
             }
         }
+    }
+
+    if (showingHelp) {
+        AlertDialog(
+            onDismissRequest = { showingHelp = false },
+            title = { Text("About routines") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(RoutineRules.HEADER_TASK)
+                    Text(RoutineRules.HEADER_ROUTINE)
+                    Text(RoutineRules.HEADER_FOOTER)
+                    Text("Webhooks", style = MaterialTheme.typography.titleSmall)
+                    Text(RoutineRules.WEBHOOKS_FOOTER)
+                }
+            },
+            confirmButton = { TextButton(onClick = { showingHelp = false }) { Text("Done") } },
+        )
     }
 
     editor?.let { target ->
@@ -238,33 +333,95 @@ internal fun TasksRoutinesScreen(onBack: () -> Unit, onOpenChat: (Chat) -> Unit)
         key(target.stateKey) {
             RoutineEditorSheet(
                 target = target,
-                onSaved = { scope.launch { reload() } },
+                onSaved = { saved ->
+                    scope.launch {
+                        loadMutex.withLock {
+                            val current = snapshot ?: RoutinesResponse(emptyList(), emptyList())
+                            val routines = current.routines.toMutableList()
+                            val index = routines.indexOfFirst { it.id == saved.id }
+                            if (index < 0) routines.add(saved) else routines[index] = saved
+                            snapshot = current.copy(routines = routines)
+                            loadSnapshot()
+                        }
+                    }
+                },
                 onDismiss = { editor = null },
             )
         }
     }
 
     deleting?.let { routine ->
+        val deletingNow = pending?.action == RoutineAction.DELETE
+        val dismiss = {
+            if (pending?.action != RoutineAction.DELETE) {
+                deleting = null
+                deleteError = null
+            }
+        }
         AlertDialog(
-            onDismissRequest = { deleting = null },
-            title = { Text("Delete ${routine.name}?") },
-            text = { Text(RoutineRules.DELETE_MESSAGE) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        deleting = null
-                        scope.launch {
-                            if (session.deleteRoutine(routine)) reload()
-                        }
-                    },
+            onDismissRequest = dismiss,
+            title = { Text("Delete routine?") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text("Delete routine", color = MaterialTheme.colorScheme.error)
+                    Text(routine.name, style = MaterialTheme.typography.titleMedium)
+                    Text(RoutineRules.DELETE_MESSAGE)
+                    deleteError?.let {
+                        Text(
+                            it,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        )
+                    }
                 }
             },
+            confirmButton = {
+                Button(
+                    enabled = !deletingNow,
+                    onClick = { request(routine, RoutineAction.DELETE) },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    ),
+                ) { Text(if (deletingNow) "Deleting…" else "Delete routine") }
+            },
             dismissButton = {
-                TextButton(onClick = { deleting = null }) { Text("Cancel") }
+                TextButton(enabled = !deletingNow, onClick = dismiss) { Text("Cancel") }
             },
         )
+    }
+}
+
+private data class PendingRoutineAction(val routineId: String, val action: RoutineAction, val label: String)
+
+private enum class RoutineAction {
+    RUN, TOGGLE, DELETE;
+
+    fun progress(routine: Routine): String = when (this) {
+        RUN -> "Starting run…"
+        TOGGLE -> if (routine.enabled) "Pausing…" else "Resuming…"
+        DELETE -> "Deleting…"
+    }
+}
+
+@Composable
+private fun RoutinesLoadNotice(stale: Boolean, onRetry: () -> Unit) {
+    Column(
+        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            if (stale) "Couldn’t refresh routines" else "Couldn’t load routines",
+            style = MaterialTheme.typography.titleMedium,
+        )
+        Text(
+            if (stale) "Showing the last loaded routines and receipts." else "Check the connection to your computer and try again.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = secondaryTint,
+        )
+        TextButton(onClick = onRetry) { Text("Retry") }
     }
 }
 
@@ -331,12 +488,16 @@ internal data class RoutineEditorTarget(
 private fun RoutineRow(
     routine: Routine,
     bot: Bot?,
+    actionsEnabled: Boolean,
+    progress: String?,
+    error: String?,
     onEdit: () -> Unit,
     onRunNow: () -> Unit,
     onToggle: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val now = remember(routine.id, routine.updatedAt) { System.currentTimeMillis().toDouble() }
+    val largeText = LocalDensity.current.fontScale >= 1.5f
     val canToggle = routine.canToggle(now)
     val badge = RoutineRules.pausedBadge(routine, now)
     var menuOpen by remember { mutableStateOf(false) }
@@ -345,7 +506,7 @@ private fun RoutineRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = MIN_TOUCH_TARGET)
-            .clickable(role = Role.Button, onClick = onEdit)
+            .clickable(enabled = actionsEnabled, role = Role.Button, onClick = onEdit)
             .padding(horizontal = 20.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -375,9 +536,18 @@ private fun RoutineRow(
                 text = RoutineRules.routineSubtitle(routine, bot?.name),
                 fontSize = 12.sp,
                 color = secondaryTint,
-                maxLines = 2,
+                maxLines = if (largeText) Int.MAX_VALUE else 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            val feedback = progress ?: error
+            if (feedback != null) {
+                Text(
+                    feedback,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (error == null) secondaryTint else MaterialTheme.colorScheme.error,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
         }
 
         badge?.let {
@@ -403,11 +573,13 @@ private fun RoutineRow(
             ChromeButton(
                 icon = Icons.Filled.MoreVert,
                 contentDescription = "Actions for ${routine.name}",
+                enabled = actionsEnabled,
+                modifier = Modifier.alpha(if (actionsEnabled) 1f else 0.45f),
                 onClick = { menuOpen = true },
                 size = 36.dp,
                 glyph = 18.dp,
             )
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            CompanionDropdownMenu(expanded = menuOpen && actionsEnabled, onDismissRequest = { menuOpen = false }) {
                 DropdownMenuItem(
                     text = { Text("Run now") },
                     onClick = {
@@ -453,6 +625,8 @@ private fun RoutineRunRow(
     var expanded by remember(run.id) { mutableStateOf(false) }
     val status = RoutineRules.runStatus(run.status)
     val tint = runStatusTint(status)
+    val largeText = LocalDensity.current.fontScale >= 1.5f
+    val statusLabel = RoutineRules.runStatusLabel(run.status)
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -475,12 +649,13 @@ private fun RoutineRunRow(
                     fontSize = 12.sp,
                     color = secondaryTint,
                 )
+                if (largeText) {
+                    Text(statusLabel, fontSize = 12.sp, color = tint)
+                }
             }
-            Text(
-                text = RoutineRules.runStatusLabel(run.status),
-                fontSize = 12.sp,
-                color = tint,
-            )
+            if (!largeText) {
+                Text(statusLabel, fontSize = 12.sp, color = tint)
+            }
             Icon(
                 imageVector = if (expanded) {
                     Icons.Filled.KeyboardArrowUp
@@ -580,7 +755,7 @@ private fun RunStatusIcon(status: RoutineRules.RunStatus, tint: Color) {
  */
 @Composable
 private fun runStatusTint(status: RoutineRules.RunStatus): Color = when (status) {
-    RoutineRules.RunStatus.COMPLETED -> MaterialTheme.colorScheme.primary
+    RoutineRules.RunStatus.COMPLETED -> successTint
     RoutineRules.RunStatus.WAITING -> attentionTint
     RoutineRules.RunStatus.FAILED -> MaterialTheme.colorScheme.error
     else -> secondaryTint

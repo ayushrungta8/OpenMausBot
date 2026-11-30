@@ -8,11 +8,12 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -188,24 +189,51 @@ private const val LEADING_EDGE = 180f
 private const val QUARTER = 90f
 
 /**
- * The two bubble fills — the port of `BubbleColor` in `ios/App/SpeechBubble.swift`.
- * Solid rather than translucent on purpose: the tail is part of the same fill, and
- * a see-through bubble shows the seam.
+ * Solid bubble fills keep the tail and body seamless.
  */
 object BubbleColor {
-    /** What you said. The mascot palette's blue, not the system's. */
-    val mine: Color = Color(MausPalette.argb("blue"))
-    val mineText: Color = Color.White
+    @Immutable
+    internal data class Outgoing(val fill: Color, val text: Color)
 
-    private val theirsDark = Color(0xFF262629)
-    private val theirsLight = Color(0xFFE9E9EB)
+    internal fun outgoing(mascotColor: String, dark: Boolean): Outgoing {
+        val base = MausPalette.argb(mascotColor)
+        // Keep even the lightest mascot's bubble readable with an attachment tile over it.
+        val fill = MausPalette.mix(
+            from = base,
+            to = if (dark) 0xFF000000.toInt() else 0xFFFFFFFF.toInt(),
+            amount = if (dark) 0.42 else 0.68,
+        )
+        return Outgoing(Color(fill), if (dark) Color.White else Color(0xFF181D1A))
+    }
 
-    /**
-     * What a bot said. Near-black on dark, a soft grey on light — chosen off the
-     * scheme in force rather than off the system setting, so a screen rendered in
-     * a forced theme still gets the bubble that belongs to it.
-     */
+    /** Keep the member's hue and borrow only as much from the text color as needed. */
+    internal fun senderLabel(accent: Color, background: Color, text: Color): Color {
+        val backgroundLightness = background.luminance()
+        fun readable(color: Color): Boolean {
+            val lightness = color.luminance()
+            return (maxOf(lightness, backgroundLightness) + 0.05f) /
+                (minOf(lightness, backgroundLightness) + 0.05f) >= 4.5f
+        }
+        if (readable(accent)) return accent
+
+        val accentArgb = accent.toArgb()
+        val textArgb = text.toArgb()
+        var low = 0.0
+        var high = 1.0
+        var result = text
+        repeat(8) {
+            val mix = (low + high) / 2
+            val candidate = Color(MausPalette.mix(accentArgb, textArgb, mix))
+            if (readable(candidate)) {
+                result = candidate
+                high = mix
+            } else {
+                low = mix
+            }
+        }
+        return result
+    }
+
     val theirs: Color
-        @Composable get() =
-            if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) theirsDark else theirsLight
+        @Composable get() = MaterialTheme.colorScheme.surfaceContainer
 }

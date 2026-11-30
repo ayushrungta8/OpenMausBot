@@ -13,6 +13,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.lifecycleScope
 import com.openmausbot.companion.core.ActivityDetail
 import com.openmausbot.companion.core.Chat
@@ -83,6 +84,26 @@ class TranscriptPresentationTest {
     fun stop() {
         if (::scene.isInitialized) scene.session.disconnect()
         server.shutdown()
+    }
+
+    @Test
+    @Config(qualifiers = "w393dp-h851dp-mdpi")
+    fun wideMarkdownTableScrollsInsideTheChatBubble() {
+        mount(ActivityDetail.HIDDEN, transcript = listOf(Message(
+            "table", Message.Role.BOT, Message.Kind.TEXT, 1000.0, text = """
+                ## Review summary
+
+                | Bot | Status | Next step | Total |
+                | --- | --- | --- | ---: |
+                | **Scout** | Ready | Review the onboarding questions | 42 |
+                | Brief | Waiting | Check the latest cohort | 17 |
+            """.trimIndent(),
+        )))
+
+        compose.onNodeWithText("Bot").assertIsDisplayed()
+        compose.onNodeWithText("Ready").assertIsDisplayed()
+        screenshot("markdown-table")
+        compose.onNodeWithText("42").performScrollTo().assertIsDisplayed()
     }
 
     @Test
