@@ -1,3 +1,4 @@
+import groovy.json.JsonSlurper
 import java.util.Properties
 
 plugins {
@@ -71,6 +72,26 @@ private val releaseKeystore: java.io.File? = when {
 // code the Play Store has already accepted.
 private val appVersionName = "1.5.0"
 
+private val previewFirebaseResources = providers.environmentVariable("OPENMAUS_PREVIEW_GOOGLE_SERVICES")
+    .orNull?.let { path ->
+        val config = JsonSlurper().parse(file(path)) as Map<*, *>
+        val project = config["project_info"] as Map<*, *>
+        val clients = (config["client"] as List<*>).filterIsInstance<Map<*, *>>()
+        val client = clients.single { entry ->
+            val info = entry["client_info"] as Map<*, *>
+            val android = info["android_client_info"] as Map<*, *>
+            android["package_name"] == "com.openmausbot.companion.preview"
+        }
+        val clientInfo = client["client_info"] as Map<*, *>
+        val apiKey = (client["api_key"] as List<*>).first() as Map<*, *>
+        mapOf(
+            "google_app_id" to (clientInfo["mobilesdk_app_id"] as String),
+            "google_api_key" to (apiKey["current_key"] as String),
+            "gcm_defaultSenderId" to (project["project_number"] as String),
+            "project_id" to (project["project_id"] as String),
+        )
+    }.orEmpty()
+
 // Play orders uploads by `versionCode` alone and refuses one it has already
 // seen, so the code has to rise whenever the name does — and rise in the
 // direction a human reads the name. MAJOR * 10000 + MINOR * 100 + PATCH does
@@ -134,6 +155,9 @@ android {
             // Reuse Gradle's local debug key; this package installs alongside
             // the separately signed release and keeps its own pairing/data.
             signingConfig = signingConfigs.getByName("debug")
+            previewFirebaseResources.forEach { (name, value) ->
+                resValue("string", name, value)
+            }
         }
         release {
             // Null whenever no signing material was supplied — the unsigned
@@ -176,6 +200,7 @@ android {
 
     buildFeatures {
         compose = true
+        resValues = true
     }
 
     packaging {
@@ -201,6 +226,7 @@ kotlin {
 
 dependencies {
     implementation(project(":core"))
+    add("previewImplementation", "com.google.firebase:firebase-messaging:25.0.1")
 
     val composeBom = platform("androidx.compose:compose-bom:2025.10.01")
     implementation(composeBom)

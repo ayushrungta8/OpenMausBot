@@ -1,0 +1,32 @@
+package com.openmausbot.companion.push
+
+import com.openmausbot.companion.notifications.NotificationMapping
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+
+class PhonePushMessageTest {
+    private val data = mapOf(
+        "title" to "Scout has a question",
+        "tag" to "openmaus.th_second.184",
+        "threadIdentifier" to "th_second",
+        "body" to """{"v":1,"kind":"question","botId":"scout","botName":"Scout","threadId":"th_second","pairing":"fixture-pairing"}""",
+    )
+
+    @Test
+    fun `relay payload shares the local notification identity for the exact thread`() {
+        val message = assertNotNull(PhonePushMessage.decode(data))
+        assertEquals("fixture-pairing", message.pairing)
+        assertEquals("scout", message.frame.botId)
+        assertEquals("th_second", message.frame.threadId)
+        assertEquals("", message.frame.body)
+        assertEquals(data["tag"], NotificationMapping.dedupeId(message.frame, message.sequence))
+    }
+
+    @Test
+    fun `missing pairing or mismatched destination cannot post a notification`() {
+        assertNull(PhonePushMessage.decode(data + ("threadIdentifier" to "th_first")))
+        assertNull(PhonePushMessage.decode(data + ("body" to data.getValue("body").substringBefore(",\"pairing\"") + "}")))
+    }
+}
