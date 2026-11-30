@@ -59,6 +59,29 @@ class ClientTest {
     }
 
     @Test
+    fun phonePushRegistrationUsesThePairedDeviceRoute() = runBlocking {
+        val token = "fixture-fcm-token"
+        server.enqueue(json("""{"push":"on","device":null}"""))
+        server.enqueue(json("""{"push":"on","relay":"registered"}"""))
+        server.enqueue(json("""{"push":"on","device":null}"""))
+
+        assertEquals("on", client.pushDeviceStatus()["push"]?.jsonPrimitive?.content)
+        assertEquals("registered", client.registerPushDevice(token, "fixture-pairing")["relay"]?.jsonPrimitive?.content)
+        client.unregisterPushDevice()
+
+        val requests = List(3) { server.takeRequest() }
+        assertEquals(listOf("GET", "PUT", "DELETE"), requests.map { it.method })
+        requests.forEach { request ->
+            assertEquals("/api/push/device", request.path)
+            assertEquals("Bearer device-token", request.getHeader("Authorization"))
+        }
+        assertEquals(
+            mapOf("platform" to "fcm", "token" to token, "pairing" to "fixture-pairing"),
+            stringBody(requests[1].body.readUtf8()),
+        )
+    }
+
+    @Test
     fun readingCallsMatchTheAllowlist() = runBlocking {
         server.enqueue(json("""{"ok":true}"""))
         server.enqueue(json(fixtureText("bots-paged")))
