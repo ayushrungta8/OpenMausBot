@@ -1494,26 +1494,35 @@ class Session(
         perform { it.alwaysAllow(bot.id, key, bot.threadId) }
     }
 
-    suspend fun createBot(): Bot? {
+    suspend fun createBot(
+        onFailure: (Throwable) -> Unit = { _actionError.value = it.message },
+    ): Bot? {
         val activeClient = client ?: return null
         return try {
             val bot = activeClient.createBot()
+            currentCoroutineContext().ensureActive()
             _state.update { it.apply(Frame.Bot(bot)) }
             bot
         } catch (error: Throwable) {
-            _actionError.value = error.message
+            if (error is CancellationException) throw error
+            onFailure(error)
             null
         }
     }
 
-    suspend fun createRoom(name: String?, memberIds: List<String>): Room? {
+    suspend fun createRoom(
+        name: String?,
+        memberIds: List<String>,
+        onFailure: (String?) -> Unit = { _actionError.value = it },
+    ): Room? {
         val activeClient = client ?: return null
         return try {
             val room = activeClient.createRoom(name, memberIds)
             _state.update { it.apply(Frame.Room(room)) }
             room
         } catch (error: Throwable) {
-            _actionError.value = error.message
+            if (error is CancellationException) throw error
+            onFailure(error.message)
             null
         }
     }
@@ -1523,7 +1532,11 @@ class Session(
      * The desktop has no standalone section resource yet, so we merge the
      * returned bot snapshots and let SSE reconcile later desktop-side changes.
      */
-    suspend fun assignSection(name: String, botIds: List<String>): List<Bot>? {
+    suspend fun assignSection(
+        name: String,
+        botIds: List<String>,
+        onFailure: (String?) -> Unit = { _actionError.value = it },
+    ): List<Bot>? {
         val activeClient = client ?: return null
         return try {
             activeClient.assignSection(name, botIds).also { updatedBots ->
@@ -1532,7 +1545,8 @@ class Session(
                 }
             }
         } catch (error: Throwable) {
-            _actionError.value = error.message
+            if (error is CancellationException) throw error
+            onFailure(error.message)
             null
         }
     }
@@ -1607,6 +1621,8 @@ class Session(
         val activeClient = client ?: return emptyList()
         return try {
             activeClient.search(trimmed)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
         } catch (error: Throwable) {
             _actionError.value = error.message
             emptyList()
@@ -1863,7 +1879,11 @@ class Session(
         }
     }
 
-    suspend fun updateProfile(patch: BotProfilePatch, forBot: Bot): Bot? {
+    suspend fun updateProfile(
+        patch: BotProfilePatch,
+        forBot: Bot,
+        onFailure: (Throwable) -> Unit = { _actionError.value = it.message },
+    ): Bot? {
         val activeClient = client ?: return null
         return try {
             val updated = activeClient.updateProfile(forBot.id, patch)
@@ -1872,7 +1892,7 @@ class Session(
             updated
         } catch (error: Throwable) {
             if (error is kotlinx.coroutines.CancellationException) throw error
-            _actionError.value = error.message
+            onFailure(error)
             null
         }
     }
@@ -1892,7 +1912,11 @@ class Session(
         }
     }
 
-    suspend fun updateModel(selection: ModelSelection, forBot: Bot): Bot? {
+    suspend fun updateModel(
+        selection: ModelSelection,
+        forBot: Bot,
+        onFailure: (Throwable) -> Unit = { _actionError.value = it.message },
+    ): Bot? {
         val activeClient = client ?: return null
         return try {
             val updated = activeClient.updateModel(forBot.id, selection, forBot.threadId)
@@ -1901,7 +1925,7 @@ class Session(
             updated.forTask(forBot.threadId)
         } catch (error: Throwable) {
             if (error is kotlinx.coroutines.CancellationException) throw error
-            _actionError.value = error.message
+            onFailure(error)
             null
         }
     }
@@ -2072,18 +2096,17 @@ class Session(
         }
     }
 
-    suspend fun loadRoutines(): RoutinesResponse {
-        val activeClient = client ?: return RoutinesResponse(emptyList(), emptyList())
+    suspend fun loadRoutines(): RoutinesResponse? {
+        val activeClient = client ?: return null
         return try {
             activeClient.routines()
         } catch (error: Throwable) {
             if (error is kotlinx.coroutines.CancellationException) throw error
-            _actionError.value = error.message
-            RoutinesResponse(emptyList(), emptyList())
+            null
         }
     }
 
-    suspend fun loadOverview(botId: String): BotOverview? {
+    suspend fun loadOverview(botId: String, reportError: Boolean = true): BotOverview? {
         val activeClient = client ?: return null
         val connectionId = _connection.value?.id
         return try {
@@ -2092,7 +2115,7 @@ class Session(
             overview.takeIf { _connection.value?.id == connectionId }
         } catch (error: Throwable) {
             if (error is CancellationException) throw error
-            if (_connection.value?.id == connectionId) _actionError.value = error.message
+            if (reportError && _connection.value?.id == connectionId) _actionError.value = error.message
             null
         }
     }
@@ -2112,47 +2135,61 @@ class Session(
         }
     }
 
-    suspend fun saveRoutine(input: RoutineInput, id: String?): Routine? {
+    suspend fun saveRoutine(
+        input: RoutineInput,
+        id: String?,
+        onFailure: (Throwable) -> Unit = { _actionError.value = it.message },
+    ): Routine? {
         val activeClient = client ?: return null
         return try {
             if (id == null) activeClient.createRoutine(input) else activeClient.updateRoutine(id, input)
         } catch (error: Throwable) {
             if (error is kotlinx.coroutines.CancellationException) throw error
-            _actionError.value = error.message
+            onFailure(error)
             null
         }
     }
 
-    suspend fun setRoutineEnabled(routine: Routine, enabled: Boolean): Routine? {
+    suspend fun setRoutineEnabled(
+        routine: Routine,
+        enabled: Boolean,
+        onFailure: (String?) -> Unit = { _actionError.value = it },
+    ): Routine? {
         val activeClient = client ?: return null
         return try {
             activeClient.setRoutineEnabled(routine.id, enabled)
         } catch (error: Throwable) {
             if (error is kotlinx.coroutines.CancellationException) throw error
-            _actionError.value = error.message
+            onFailure(error.message)
             null
         }
     }
 
-    suspend fun runRoutine(routine: Routine): RoutineRun? {
+    suspend fun runRoutine(
+        routine: Routine,
+        onFailure: (String?) -> Unit = { _actionError.value = it },
+    ): RoutineRun? {
         val activeClient = client ?: return null
         return try {
             activeClient.runRoutine(routine.id)
         } catch (error: Throwable) {
             if (error is kotlinx.coroutines.CancellationException) throw error
-            _actionError.value = error.message
+            onFailure(error.message)
             null
         }
     }
 
-    suspend fun deleteRoutine(routine: Routine): Boolean {
+    suspend fun deleteRoutine(
+        routine: Routine,
+        onFailure: (String?) -> Unit = { _actionError.value = it },
+    ): Boolean {
         val activeClient = client ?: return false
         return try {
             activeClient.deleteRoutine(routine.id)
             true
         } catch (error: Throwable) {
             if (error is kotlinx.coroutines.CancellationException) throw error
-            _actionError.value = error.message
+            onFailure(error.message)
             false
         }
     }

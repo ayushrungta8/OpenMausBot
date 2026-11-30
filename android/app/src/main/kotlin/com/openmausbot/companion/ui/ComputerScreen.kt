@@ -3,22 +3,20 @@ package com.openmausbot.companion.ui
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -37,10 +35,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.openmausbot.companion.R
+import com.openmausbot.companion.core.Session
 import kotlinx.coroutines.launch
 
 /**
@@ -59,6 +58,7 @@ fun ComputerScreen(botId: String, onBack: () -> Unit) {
     val session = environment.session
     val scope = rememberCoroutineScope()
     val state by session.state.collectAsState()
+    val status by session.status.collectAsState()
 
     val bot = remember(state, botId) { state.bot(botId) }
     if (bot == null) {
@@ -89,95 +89,66 @@ fun ComputerScreen(botId: String, onBack: () -> Unit) {
             ?.asImageBitmap()
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-        if (image != null) {
-            Image(
-                bitmap = image,
-                contentDescription = "${bot.name}'s computer",
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            Waiting(
-                headline = ComputerPolicy.waitingHeadline(bot),
-                explanation = ComputerPolicy.IDLE_EXPLANATION.takeIf {
-                    ComputerPolicy.explainsIdle(bot)
-                },
-            )
-        }
+    val preview = ComputerPolicy.preview(bot, status, hasImage = image != null, invalidFrame = frame != null && image == null)
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = "Back",
-                tint = Color.White,
-                modifier = Modifier
-                    .size(32.dp)
-                    .background(Color.White.copy(alpha = 0.18f), CircleShape)
-                    .clickable(onClick = onBack)
-                    .padding(6.dp),
-            )
-            Text(
-                text = bot.name,
-                color = Color.White,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                text = ComputerPolicy.statusLabel(bot),
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                color = if (bot.busy == true) {
-                    Color(MausPalette.argb("green"))
-                } else {
-                    Color.White.copy(alpha = 0.6f)
-                },
-            )
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+        SettingsHeader(bot.name, onBack)
+        HorizontalDivider()
+
+        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            if (image == null) {
+                ComputerPlaceholder(preview = preview)
+            } else {
+                Column(Modifier.fillMaxSize()) {
+                    Text(
+                        when {
+                            preview == ComputerPreview.LIVE -> "Live preview"
+                            status != Session.Status.Live -> "Last preview · Connection unavailable"
+                            else -> "Last preview"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (preview == ComputerPreview.LIVE) successTint else secondaryTint,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                    )
+                    Image(
+                        bitmap = image,
+                        contentDescription = "${bot.name}'s computer",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.weight(1f).fillMaxWidth().background(Color.Black),
+                    )
+                }
+            }
         }
 
         if (ComputerPolicy.showsCloudDesktop(bot)) {
+            HorizontalDivider()
             Column(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .background(Color.Black.copy(alpha = 0.55f))
-                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 failure?.let {
                     Text(
                         text = it,
-                        fontSize = 13.sp,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.error,
                         textAlign = TextAlign.Center,
                     )
                 }
                 Button(
                     onClick = { confirming = true },
-                    enabled = !opening,
+                    enabled = !opening && status == Session.Status.Live,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    if (opening) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                        )
-                    } else {
-                        Text(ComputerPolicy.OPEN_DESKTOP)
-                    }
+                    Text(
+                        if (opening) "Opening desktop…" else ComputerPolicy.OPEN_DESKTOP,
+                        textAlign = TextAlign.Center,
+                    )
                 }
                 Text(
                     text = ComputerPolicy.VNC_NOTE,
-                    fontSize = 12.sp,
-                    color = Color.White.copy(alpha = 0.6f),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = secondaryTint,
                     textAlign = TextAlign.Center,
                 )
             }
@@ -219,30 +190,31 @@ fun ComputerScreen(botId: String, onBack: () -> Unit) {
 }
 
 @Composable
-private fun Waiting(headline: String, explanation: String?) {
+private fun ComputerPlaceholder(preview: ComputerPreview) {
+    val (title, message) = when (preview) {
+        ComputerPreview.IDLE -> "Computer is idle" to "A preview appears while this bot is working."
+        ComputerPreview.CONNECTING -> "Connecting to the computer…" to "The preview will appear when the connection is ready."
+        ComputerPreview.WAITING -> "Waiting for a preview…" to "This bot is working. The first preview hasn’t arrived yet."
+        ComputerPreview.UNAVAILABLE -> "Preview unavailable" to "Check the connection to your computer."
+        ComputerPreview.INVALID_FRAME -> "Preview unavailable" to "This frame couldn’t be displayed. The next preview may load."
+        else -> return
+    }
     Column(
-        modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        CircularProgressIndicator(
-            modifier = Modifier.size(24.dp),
-            strokeWidth = 2.dp,
-            color = Color.White,
-        )
-        Text(
-            text = headline,
-            fontSize = 15.sp,
-            color = Color.White.copy(alpha = 0.7f),
-        )
-        explanation?.let {
-            Text(
-                text = it,
-                fontSize = 13.sp,
-                color = Color.White.copy(alpha = 0.45f),
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 32.dp),
+        if (preview == ComputerPreview.CONNECTING || preview == ComputerPreview.WAITING) {
+            CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+        } else {
+            Icon(
+                painter = painterResource(R.drawable.ic_display),
+                contentDescription = null,
+                modifier = Modifier.size(28.dp),
+                tint = secondaryTint,
             )
         }
+        Text(title, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+        Text(message, style = MaterialTheme.typography.bodyMedium, color = secondaryTint, textAlign = TextAlign.Center)
     }
 }

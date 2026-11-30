@@ -855,9 +855,10 @@ class RoutineRulesTest {
 
     @Test
     fun `the weekday row is Sunday-first, matching the wire's indices`() {
-        assertEquals(listOf("S", "M", "T", "W", "T", "F", "S"), RoutineRules.DAY_LETTERS)
-        assertEquals("Sunday", RoutineRules.DAY_NAMES.first())
-        assertEquals("Saturday", RoutineRules.DAY_NAMES.last())
+        assertEquals(
+            listOf("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"),
+            RoutineRules.DAY_NAMES,
+        )
         assertEquals(setOf(1, 2, 3, 4, 5), RoutineRules.DEFAULT_WEEKDAYS)
     }
 

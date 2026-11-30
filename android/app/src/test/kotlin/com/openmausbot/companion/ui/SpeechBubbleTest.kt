@@ -1,10 +1,13 @@
 package com.openmausbot.companion.ui
 
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 /**
  * DELTA-06: the tailed bubble, pinned against `ios/App/SpeechBubble.swift`.
@@ -89,10 +92,48 @@ class SpeechBubbleTest {
     }
 
     @Test
-    fun `what you said is filled with the mascot palette's blue, not the system's`() {
-        // `BubbleColor.mine = MausPalette.color("blue")`, and `mineText = .white`.
-        assertEquals(0xFF377FE6.toInt(), BubbleColor.mine.toArgb())
-        assertEquals(0xFFFFFFFF.toInt(), BubbleColor.mineText.toArgb())
+    fun `outgoing fills preserve distinct mascot colors in both themes`() {
+        for (dark in listOf(true, false)) {
+            val fills = MausPalette.names.map { BubbleColor.outgoing(it, dark).fill }
+            assertEquals(MausPalette.names.size, fills.toSet().size)
+            assertEquals(BubbleColor.outgoing("chrome", dark), BubbleColor.outgoing("unknown", dark))
+        }
+    }
+
+    @Test
+    fun `outgoing message and attachment text meet 4 point 5 to 1 contrast`() {
+        for (dark in listOf(true, false)) {
+            for (mascot in MausPalette.names + "chrome") {
+                val (fill, text) = BubbleColor.outgoing(mascot, dark)
+                val tile = text.copy(alpha = 0.10f).compositeOver(fill)
+                for (background in listOf(fill, tile)) {
+                    val brighter = maxOf(background.luminance(), text.luminance())
+                    val darker = minOf(background.luminance(), text.luminance())
+                    assertTrue((brighter + 0.05f) / (darker + 0.05f) >= 4.5f, "mascot=$mascot, dark=$dark")
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `group sender labels keep readable mascot colors against both chat surfaces`() {
+        val themes = listOf(
+            Color(0xFFF5F5F5) to listOf(Color(0xFF242424), Color(0xFF121212)),
+            Color(0xFF0D0D0D) to listOf(Color(0xFFEEEEEE), Color(0xFFFCFCFC)),
+        )
+        for ((text, backgrounds) in themes) {
+            for (background in backgrounds) {
+                for (mascot in MausPalette.names + "unknown") {
+                    val accent = Color(MausPalette.argb(mascot))
+                    val label = BubbleColor.senderLabel(accent, background, text)
+                    val lighter = maxOf(label.luminance(), background.luminance())
+                    val darker = minOf(label.luminance(), background.luminance())
+                    assertTrue((lighter + 0.05f) / (darker + 0.05f) >= 4.5f, "mascot=$mascot, background=$background")
+                }
+            }
+        }
+        val coral = Color(MausPalette.argb("coral"))
+        assertEquals(coral, BubbleColor.senderLabel(coral, Color(0xFF242424), Color(0xFFF5F5F5)))
     }
 
     private companion object {

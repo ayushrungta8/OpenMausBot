@@ -2,13 +2,16 @@ package com.openmausbot.companion.ui
 
 import android.text.format.DateFormat
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -16,19 +19,21 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
@@ -36,6 +41,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SelectableDates
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
@@ -57,13 +63,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.openmausbot.companion.R
@@ -93,11 +108,11 @@ import kotlinx.coroutines.launch
  * available Box agent, and an existing cloud routine keeps that choice while its
  * VM is unavailable rather than being silently moved back to the computer.
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun RoutineEditorSheet(
     target: RoutineEditorTarget,
-    onSaved: () -> Unit,
+    onSaved: (Routine) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val session = LocalCompanion.current.session
@@ -144,6 +159,7 @@ internal fun RoutineEditorSheet(
             seed?.schedule?.everyMinutes?.let { it !in RoutineRules.INTERVAL_PRESETS } ?: false,
         )
     }
+    var customIntervalEdited by rememberSaveable { mutableStateOf(false) }
     var intervalMenuExpanded by remember { mutableStateOf(false) }
     var intervalAnchor by rememberSaveable(stateSaver = OnceDraftSaver) {
         mutableStateOf(
@@ -165,6 +181,7 @@ internal fun RoutineEditorSheet(
         )
     }
     var saving by remember { mutableStateOf(false) }
+    var saveError by rememberSaveable { mutableStateOf<String?>(null) }
     var availability by remember { mutableStateOf<RoutineRunAvailability?>(null) }
     var availabilityLoaded by remember { mutableStateOf(false) }
     var pickingDate by rememberSaveable { mutableStateOf(false) }
@@ -196,76 +213,35 @@ internal fun RoutineEditorSheet(
         everyMinutes = intervalMinutes,
     )
 
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    val dismiss = { if (!saving) onDismiss() }
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = remember { { value: SheetValue -> value != SheetValue.Hidden || !saving } },
+    )
+    ModalBottomSheet(
+        onDismissRequest = dismiss,
+        sheetState = sheetState,
+        sheetGesturesEnabled = !saving,
+    ) {
+        val focus = LocalFocusManager.current
+        Text(
+            text = if (opened.routineId == null) "New routine" else "Edit routine",
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 14.dp),
+        )
         Column(
-            modifier = Modifier
+            modifier = Modifier.weight(1f, fill = false)
                 .verticalScroll(rememberScrollState())
-                .padding(bottom = 24.dp),
+                .padding(bottom = 18.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
-                TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.CenterStart)) {
-                    Text("Cancel")
-                }
-                Text(
-                    text = if (opened.routineId == null) "New routine" else "Edit routine",
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.align(Alignment.Center),
-                )
-                TextButton(
-                    onClick = {
-                        scope.launch {
-                            if (kind == RoutineSchedule.Kind.UNKNOWN) {
-                                session.actionError = RoutineRules.UNSUPPORTED_SCHEDULE_ERROR
-                                return@launch
-                            }
-                            saving = true
-                            val schedule = RoutineRules.schedule(
-                                kind = kind,
-                                onceAtMillis = if (kind == RoutineSchedule.Kind.INTERVAL) {
-                                    intervalAnchor.millis.toDouble()
-                                } else {
-                                    once.millis.toDouble()
-                                },
-                                hour = dailyMinuteOfDay / 60,
-                                minute = dailyMinuteOfDay % 60,
-                                weekdays = weekdays,
-                                everyMinutes = intervalMinutes ?: RoutineRules.DEFAULT_INTERVAL,
-                            )
-                            val saved = session.saveRoutine(
-                                RoutineRules.input(
-                                    name = name,
-                                    prompt = prompt,
-                                    botId = agent.botId,
-                                    runOn = runOn,
-                                    enabled = opened.enabled,
-                                    schedule = schedule,
-                                    durationMinutes = legacyDurationMinutes,
-                                    timeoutMinutes = timeoutMinutes,
-                                ),
-                                opened.routineId,
-                            )
-                            if (saved != null) {
-                                onSaved()
-                                onDismiss()
-                            }
-                            saving = false
-                        }
-                    },
-                    enabled = canSave,
-                    modifier = Modifier.align(Alignment.CenterEnd),
-                ) {
-                    Text("Save")
-                }
-            }
-
             FormSection(header = "Work") {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
                     label = { Text("Routine name") },
+                    enabled = !saving,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -273,6 +249,7 @@ internal fun RoutineEditorSheet(
                 AgentPicker(
                     bots = bots,
                     selected = agent.botId,
+                    enabled = !saving,
                     onSelect = { agent = agent.choose(it) },
                 )
 
@@ -280,6 +257,7 @@ internal fun RoutineEditorSheet(
                     value = prompt,
                     onValueChange = { prompt = it },
                     label = { Text("What should the agent do?") },
+                    enabled = !saving,
                     minLines = 4,
                     maxLines = 10,
                     modifier = Modifier.fillMaxWidth(),
@@ -295,14 +273,14 @@ internal fun RoutineEditorSheet(
                     label = RoutineRules.locationLabel(RoutineRunLocation.MAUS),
                     painter = R.drawable.ic_display,
                     selected = runOn == RoutineRunLocation.MAUS,
-                    enabled = true,
+                    enabled = !saving,
                     onSelect = { runOn = RoutineRunLocation.MAUS },
                 )
                 RadioRow(
                     label = RoutineRules.locationLabel(RoutineRunLocation.CLOUD),
                     painter = R.drawable.ic_cloud,
                     selected = runOn == RoutineRunLocation.CLOUD,
-                    enabled = cloudSelectable,
+                    enabled = cloudSelectable && !saving,
                     onSelect = { runOn = RoutineRunLocation.CLOUD },
                 )
                 if (!availabilityLoaded) {
@@ -326,6 +304,7 @@ internal fun RoutineEditorSheet(
 
             FormSection(
                 header = "Schedule",
+                contentHorizontalPadding = if (kind == RoutineSchedule.Kind.DAILY) 6.dp else 12.dp,
                 footer = if (kind == RoutineSchedule.Kind.INTERVAL) {
                     RoutineRules.INTERVAL_SCHEDULE_FOOTER
                 } else {
@@ -342,16 +321,19 @@ internal fun RoutineEditorSheet(
                 }
                 RadioRow(
                     label = "One time",
+                    enabled = !saving,
                     selected = kind == RoutineSchedule.Kind.ONCE,
                     onSelect = { kind = RoutineSchedule.Kind.ONCE },
                 )
                 RadioRow(
                     label = "Selected days",
+                    enabled = !saving,
                     selected = kind == RoutineSchedule.Kind.DAILY,
                     onSelect = { kind = RoutineSchedule.Kind.DAILY },
                 )
                 RadioRow(
                     label = "Every X minutes",
+                    enabled = !saving,
                     selected = kind == RoutineSchedule.Kind.INTERVAL,
                     onSelect = {
                         kind = RoutineSchedule.Kind.INTERVAL
@@ -367,73 +349,61 @@ internal fun RoutineEditorSheet(
                     RoutineSchedule.Kind.ONCE -> {
                         ValueRow(
                             label = "Run",
-                            value = RelativeStamp.dateAndTime(once.millis.toDouble(), zone),
+                            enabled = !saving,
+                            value = RelativeStamp.dateAndTime(once.millis.toDouble(), zone, keepTimeTogether = true),
                             onClick = { pickingDate = true },
                         )
                     }
                     RoutineSchedule.Kind.DAILY -> {
                         ValueRow(
                             label = "Time",
+                            enabled = !saving,
                             value = RoutineRules.timeText(
                                 dailyMinuteOfDay / 60,
                                 dailyMinuteOfDay % 60,
                             ),
                             onClick = { pickingTime = true },
                         )
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            RoutineRules.DAY_LETTERS.forEachIndexed { day, letter ->
-                                DayToggle(
-                                    letter = letter,
-                                    name = RoutineRules.DAY_NAMES[day],
-                                    on = day in weekdays,
-                                    onToggle = { on ->
-                                        weekdays = if (on) weekdays + day else weekdays - day
-                                    },
-                                )
-                            }
-                        }
+                        WeekdayPicker(
+                            weekdays = weekdays,
+                            enabled = !saving,
+                            onToggle = { day, on ->
+                                weekdays = if (on) weekdays + day else weekdays - day
+                            },
+                        )
                     }
                     RoutineSchedule.Kind.INTERVAL -> {
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                "Runs every",
-                                style = MaterialTheme.typography.bodyLarge,
-                                modifier = Modifier.padding(vertical = 12.dp),
-                            )
-                            Box {
-                                TextButton(
-                                    onClick = { intervalMenuExpanded = true },
-                                    modifier = Modifier.semantics {
-                                        contentDescription = if (intervalUsesCustom) {
-                                            "Choose a custom repeat interval"
-                                        } else {
-                                            "Repeat interval, $intervalMinutesText minutes"
-                                        }
-                                    },
-                                ) {
-                                    Text(
-                                        if (intervalUsesCustom) "Custom" else intervalMinutesText,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                    )
-                                    ExposedDropdownMenuDefaults.TrailingIcon(
-                                        expanded = intervalMenuExpanded,
-                                    )
+                        ValueRow(
+                            label = "Repeat every",
+                            enabled = !saving,
+                            value = if (intervalUsesCustom) "Custom" else "$intervalMinutesText minutes",
+                            modifier = Modifier.semantics {
+                                contentDescription = if (intervalUsesCustom) {
+                                    "Choose a custom repeat interval"
+                                } else {
+                                    "Repeat interval, $intervalMinutesText minutes"
                                 }
-                                DropdownMenu(
-                                    expanded = intervalMenuExpanded,
+                            },
+                            trailingIcon = {
+                                ExposedDropdownMenuDefaults.TrailingIcon(expanded = intervalMenuExpanded)
+                            },
+                            onClick = { intervalMenuExpanded = true },
+                            valueMenu = {
+                                CompanionDropdownMenu(
+                                    expanded = intervalMenuExpanded && !saving,
                                     onDismissRequest = { intervalMenuExpanded = false },
+                                    offset = DpOffset((-16).dp, 0.dp),
                                 ) {
                                     RoutineRules.INTERVAL_PRESETS.forEach { minutes ->
+                                        val isSelected = !intervalUsesCustom && intervalMinutes == minutes
                                         DropdownMenuItem(
-                                            text = { Text(minutes.toString()) },
+                                            text = { Text("$minutes minutes") },
+                                            modifier = Modifier.semantics { selected = isSelected },
+                                            trailingIcon = if (isSelected) {
+                                                { Icon(Icons.Filled.Check, contentDescription = null) }
+                                            } else {
+                                                null
+                                            },
                                             onClick = {
                                                 intervalMenuExpanded = false
                                                 intervalUsesCustom = false
@@ -443,56 +413,58 @@ internal fun RoutineEditorSheet(
                                     }
                                     DropdownMenuItem(
                                         text = { Text("Custom") },
+                                        modifier = Modifier.semantics { selected = intervalUsesCustom },
+                                        trailingIcon = if (intervalUsesCustom) {
+                                            { Icon(Icons.Filled.Check, contentDescription = null) }
+                                        } else {
+                                            null
+                                        },
                                         onClick = {
                                             intervalMenuExpanded = false
-                                            if (!intervalUsesCustom) intervalMinutesText = ""
+                                            if (!intervalUsesCustom) {
+                                                intervalMinutesText = ""
+                                                customIntervalEdited = false
+                                            }
                                             intervalUsesCustom = true
                                         },
                                     )
                                 }
-                            }
-                            Text(
-                                "minutes, starting",
-                                style = MaterialTheme.typography.bodyLarge,
-                                modifier = Modifier.padding(vertical = 12.dp),
-                            )
-                            TextButton(
-                                onClick = { pickingDate = true },
-                                modifier = Modifier.semantics {
-                                    contentDescription = "Change when the interval starts"
-                                },
-                            ) {
-                                Text(
-                                    RelativeStamp.dateAndTime(
-                                        intervalAnchor.millis.toDouble(),
-                                        zone,
-                                    ),
-                                    style = MaterialTheme.typography.bodyLarge,
-                                )
-                            }
-                            Text(
-                                ".",
-                                style = MaterialTheme.typography.bodyLarge,
-                                modifier = Modifier.padding(vertical = 12.dp),
-                            )
-                        }
+                            },
+                        )
                         if (intervalUsesCustom) {
+                            val invalidCustomInterval = customIntervalEdited && intervalMinutes == null
                             OutlinedTextField(
                                 value = intervalMinutesText,
                                 onValueChange = { value ->
                                     if (value.length <= 4 && value.all(Char::isDigit)) {
                                         intervalMinutesText = value
+                                        customIntervalEdited = true
                                     }
                                 },
                                 label = { Text("Custom interval") },
+                                enabled = !saving,
                                 suffix = { Text("minutes") },
-                                supportingText = { Text("From 5 minutes to 24 hours") },
-                                isError = intervalMinutes == null,
+                                supportingText = {
+                                    Text(
+                                        if (invalidCustomInterval) "Enter a value from 5 to 1,440 minutes"
+                                        else "From 5 minutes to 24 hours",
+                                    )
+                                },
+                                isError = invalidCustomInterval,
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
+                        ValueRow(
+                            label = "Starts",
+                            enabled = !saving,
+                            value = RelativeStamp.dateAndTime(intervalAnchor.millis.toDouble(), zone, keepTimeTogether = true),
+                            modifier = Modifier.semantics {
+                                contentDescription = "Change when the interval starts"
+                            },
+                            onClick = { pickingDate = true },
+                        )
                     }
                     RoutineSchedule.Kind.UNKNOWN -> IconNote(
                         text = RoutineRules.UNKNOWN_SCHEDULE_NOTE,
@@ -511,6 +483,7 @@ internal fun RoutineEditorSheet(
             ) {
                 ValueRow(
                     label = "Advanced",
+                    enabled = !saving,
                     value = if (advancedExpanded) {
                         "Hide"
                     } else {
@@ -519,8 +492,75 @@ internal fun RoutineEditorSheet(
                     onClick = { advancedExpanded = !advancedExpanded },
                 )
                 if (advancedExpanded) {
-                    TimeoutPicker(value = timeoutMinutes, onSelect = { timeoutMinutes = it })
+                    TimeoutPicker(value = timeoutMinutes, enabled = !saving, onSelect = { timeoutMinutes = it })
                 }
+            }
+        }
+        HorizontalDivider()
+        saveError?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(onClick = dismiss, enabled = !saving) { Text("Cancel") }
+            Button(
+                onClick = {
+                    if (canSave && !saving) {
+                        val schedule = RoutineRules.schedule(
+                            kind = kind,
+                            onceAtMillis = if (kind == RoutineSchedule.Kind.INTERVAL) {
+                                intervalAnchor.millis.toDouble()
+                            } else {
+                                once.millis.toDouble()
+                            },
+                            hour = dailyMinuteOfDay / 60,
+                            minute = dailyMinuteOfDay % 60,
+                            weekdays = weekdays,
+                            everyMinutes = intervalMinutes ?: RoutineRules.DEFAULT_INTERVAL,
+                        )
+                        val input = RoutineRules.input(
+                            name = name,
+                            prompt = prompt,
+                            botId = agent.botId,
+                            runOn = runOn,
+                            enabled = opened.enabled,
+                            schedule = schedule,
+                            durationMinutes = legacyDurationMinutes,
+                            timeoutMinutes = timeoutMinutes,
+                        )
+                        saving = true
+                        saveError = null
+                        intervalMenuExpanded = false
+                        focus.clearFocus()
+                        scope.launch {
+                            try {
+                                val saved = session.saveRoutine(input, opened.routineId) { error ->
+                                    saveError = writeFailureText(error, "Couldn’t save the routine. Try again.")
+                                }
+                                if (saved != null) {
+                                    onSaved(saved)
+                                    onDismiss()
+                                } else if (saveError == null) {
+                                    saveError = "Couldn’t save the routine. Check the connection and try again."
+                                }
+                            } finally {
+                                saving = false
+                            }
+                        }
+                    }
+                },
+                enabled = canSave,
+            ) {
+                Text(if (saving) "Saving…" else "Save")
             }
         }
     }
@@ -690,25 +730,26 @@ internal fun RoutineEditorSheet(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TimeoutPicker(value: Int?, onSelect: (Int?) -> Unit) {
+private fun TimeoutPicker(value: Int?, enabled: Boolean, onSelect: (Int?) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     ExposedDropdownMenuBox(
         expanded = expanded,
-        onExpandedChange = { expanded = it },
+        onExpandedChange = { if (enabled) expanded = it },
         modifier = Modifier.fillMaxWidth(),
     ) {
         OutlinedTextField(
             value = value?.let { "$it minutes" } ?: "No limit",
             onValueChange = {},
             readOnly = true,
+            enabled = enabled,
             label = { Text("Stop if still running after") },
             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
             modifier = Modifier
-                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable, enabled = enabled)
                 .fillMaxWidth()
                 .semantics { contentDescription = "Routine timeout" },
         )
-        ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+        ExposedDropdownMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
             DropdownMenuItem(
                 text = { Text("No limit") },
                 onClick = {
@@ -734,36 +775,48 @@ private fun TimeoutPicker(value: Int?, onSelect: (Int?) -> Unit) {
 private fun AgentPicker(
     bots: List<com.openmausbot.companion.core.Bot>,
     selected: String,
+    enabled: Boolean,
     onSelect: (String) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val canChoose = enabled && bots.isNotEmpty()
     val label = bots.firstOrNull { it.id == selected }?.name ?: "Choose an agent"
     ExposedDropdownMenuBox(
         expanded = expanded,
-        onExpandedChange = { expanded = it },
+        onExpandedChange = { if (canChoose) expanded = it },
         modifier = Modifier.fillMaxWidth(),
     ) {
         OutlinedTextField(
             value = label,
+            enabled = canChoose,
+            singleLine = true,
             onValueChange = {},
             readOnly = true,
             label = { Text("Agent") },
             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
             modifier = Modifier
-                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable, enabled = canChoose)
                 .fillMaxWidth(),
         )
         ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             DropdownMenuItem(
                 text = { Text("Choose an agent") },
+                modifier = Modifier.semantics { this.selected = selected.isEmpty() },
                 onClick = {
                     expanded = false
                     onSelect("")
                 },
             )
             bots.forEach { bot ->
+                val isSelected = bot.id == selected
                 DropdownMenuItem(
                     text = { Text(bot.name) },
+                    modifier = Modifier.semantics { this.selected = isSelected },
+                    trailingIcon = if (isSelected) {
+                        { Icon(Icons.Filled.Check, contentDescription = null) }
+                    } else {
+                        null
+                    },
                     onClick = {
                         expanded = false
                         onSelect(bot.id)
@@ -817,53 +870,108 @@ private fun RadioRow(
     }
 }
 
-/** A labelled value that opens a picker — SwiftUI's `DatePicker` row. */
+/** A labeled value that opens a picker. Long values can move below the label. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ValueRow(label: String, value: String, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
+private fun ValueRow(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    trailingIcon: @Composable (() -> Unit)? = null,
+    valueMenu: @Composable (() -> Unit)? = null,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    FlowRow(
+        modifier = modifier
             .fillMaxWidth()
             .heightIn(min = MIN_TOUCH_TARGET)
-            .clickable(role = Role.Button, onClick = onClick),
-        verticalAlignment = Alignment.CenterVertically,
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(vertical = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+        itemVerticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, fontSize = 15.sp, color = secondaryTint, modifier = Modifier.weight(1f))
-        Text(value, fontSize = 15.sp, color = MaterialTheme.colorScheme.primary)
+        Text(label, fontSize = 15.sp, color = secondaryTint, modifier = Modifier.padding(end = 12.dp))
+        Box {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(value, fontSize = 15.sp, color = MaterialTheme.colorScheme.primary)
+                trailingIcon?.invoke()
+            }
+            valueMenu?.invoke()
+        }
     }
 }
 
-/**
- * One day of the week. A 48 dp circle rather than a Material chip: seven chips
- * do not fit a narrow phone at a hittable size, and the letter alone is what the
- * Swift shows. The day's full name is what a screen reader gets.
- */
+/** Keep the wire's Sunday-first order at every width. */
 @Composable
-private fun DayToggle(letter: String, name: String, on: Boolean, onToggle: (Boolean) -> Unit) {
+private fun WeekdayPicker(weekdays: Set<Int>, enabled: Boolean, onToggle: (Int, Boolean) -> Unit) {
+    val largeText = LocalDensity.current.fontScale >= 1.5f
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val comfortableWidth = if (largeText) 60.dp else MIN_TOUCH_TARGET
+        val columns = when {
+            maxWidth >= comfortableWidth * 7 -> 7
+            maxWidth >= comfortableWidth * 4 -> 4
+            maxWidth >= comfortableWidth * 3 -> 3
+            else -> 2
+        }
+        Column {
+            RoutineRules.DAY_NAMES.indices.chunked(columns).forEach { row ->
+                Row(Modifier.fillMaxWidth()) {
+                    row.forEach { day ->
+                        DayToggle(
+                            name = RoutineRules.DAY_NAMES[day],
+                            on = day in weekdays,
+                            enabled = enabled,
+                            modifier = Modifier.weight(1f),
+                            onToggle = { onToggle(day, it) },
+                        )
+                    }
+                    repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DayToggle(
+    name: String,
+    on: Boolean,
+    enabled: Boolean,
+    modifier: Modifier,
+    onToggle: (Boolean) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(10.dp)
     Box(
-        modifier = Modifier
-            .size(MIN_TOUCH_TARGET)
-            .clip(CircleShape)
-            .background(
-                if (on) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerHighest
-                },
-            )
-            .toggleable(value = on, role = Role.Checkbox, onValueChange = onToggle)
-            .semantics { contentDescription = name },
+        modifier = modifier.heightIn(min = MIN_TOUCH_TARGET)
+            .clip(shape)
+            .toggleable(value = on, enabled = enabled, role = Role.Checkbox, onValueChange = onToggle)
+            .semantics { contentDescription = name }
+            .padding(2.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = letter,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = if (on) {
-                MaterialTheme.colorScheme.onPrimary
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
-        )
+        Box(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp)
+                .background(if (on) colors.primaryContainer else colors.surfaceContainerHighest, shape)
+                .border(1.dp, if (on) colors.primary.copy(alpha = 0.45f) else Color.Transparent, shape)
+                .padding(vertical = 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = name.take(3),
+                modifier = Modifier.clearAndSetSemantics {},
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = when {
+                    !enabled -> colors.onSurface.copy(alpha = 0.38f)
+                    on -> colors.onPrimaryContainer
+                    else -> colors.onSurfaceVariant
+                },
+                textAlign = TextAlign.Center,
+            )
+        }
     }
 }
 

@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -16,10 +18,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -32,7 +39,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,98 +70,153 @@ internal fun NewGroupSheet(onCreated: (Room) -> Unit, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
     val haptics = rememberHaptics()
     val state by session.state.collectAsState()
+    val focus = LocalFocusManager.current
 
     var name by remember { mutableStateOf("") }
     var members by remember { mutableStateOf(emptySet<String>()) }
     var creating by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
 
-    // Live: the fleet keeps arriving while the sheet is open, so a bot deleted
-    // mid-pick leaves the list. Its id stays in `members`, as it does on iOS, and
-    // is filtered out only when the request is built — so it comes back selected
-    // if the bot does.
     val bots = remember(state) { NewGroupRules.selectable(state) }
+    // Keep the original picks, but only submit and count bots still in the fleet.
+    val availableMembers = NewGroupRules.members(bots, members)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = remember { { value: SheetValue -> value != SheetValue.Hidden || !creating } },
+    )
+    val dismiss = { if (!creating) onDismiss() }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(onDismissRequest = dismiss, sheetState = sheetState, sheetGesturesEnabled = !creating) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
-                TextButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.align(Alignment.CenterStart),
-                ) {
-                    Text("Cancel")
-                }
-                Text(
-                    text = "New group",
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.align(Alignment.Center),
-                )
-                TextButton(
-                    onClick = {
-                        creating = true
-                        scope.launch {
-                            val ordered = NewGroupRules.members(bots, members)
-                            val room = session.createRoom(name, ordered)
-                            // A failure leaves the sheet open with the picks
-                            // intact; `Session` raises the error dialog itself.
-                            if (room != null) {
-                                haptics.play(TactileAction.CREATE_GROUP_SUCCESS)
-                                onCreated(room)
-                            }
-                            creating = false
-                        }
-                    },
-                    enabled = NewGroupRules.canCreate(members, creating),
-                    modifier = Modifier.align(Alignment.CenterEnd),
-                ) {
-                    Text("Create")
-                }
-            }
-
+            CreationSheetTitle("New group")
             OutlinedTextField(
                 value = name,
-                onValueChange = { name = it },
+                onValueChange = { newName ->
+                    name = newName
+                    error = null
+                },
                 label = { Text("Group name (optional)") },
+                supportingText = { Text("Leave blank for an automatic name.") },
+                shape = SettingsFieldShape,
+                enabled = !creating,
                 singleLine = true,
-                // A room's name is a label, not prose; iOS turns autocorrect off
-                // here for the same reason.
-                keyboardOptions = KeyboardOptions(
-                    autoCorrectEnabled = false,
-                    imeAction = ImeAction.Done,
-                ),
+                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
             )
-
-            Text(
-                text = "Bots",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = secondaryTint,
-                modifier = Modifier.padding(horizontal = 20.dp),
-            )
-
-            LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
+            BotPickerHeading(availableMembers.size, bots.isNotEmpty())
+            LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
                 items(bots, key = { it.id }) { bot ->
                     BotPickRow(
                         bot = bot,
                         selected = bot.id in members,
+                        enabled = !creating,
                         onToggle = {
                             members = if (bot.id in members) members - bot.id else members + bot.id
+                            error = null
                             haptics.play(TactileAction.TOGGLE_GROUP_MEMBER)
                         },
                     )
                 }
             }
+            CreationSheetActions(
+                dismissLabel = "Cancel",
+                submitLabel = if (creating) "Creating…" else "Create",
+                busy = creating,
+                submitEnabled = NewGroupRules.canCreate(availableMembers, creating),
+                error = error,
+                onDismiss = dismiss,
+                onSubmit = {
+                    val ordered = NewGroupRules.members(NewGroupRules.selectable(session.state.value), members)
+                    if (NewGroupRules.canCreate(ordered, creating)) {
+                        creating = true
+                        error = null
+                        focus.clearFocus()
+                        scope.launch {
+                            try {
+                                val room = session.createRoom(name, ordered) { message -> error = message }
+                                if (room != null) {
+                                    haptics.play(TactileAction.CREATE_GROUP_SUCCESS)
+                                    onCreated(room)
+                                } else if (error == null) {
+                                    error = "Couldn’t create the group. Check the connection and try again."
+                                }
+                            } finally {
+                                creating = false
+                            }
+                        }
+                    }
+                },
+            )
         }
     }
 }
 
 @Composable
-internal fun BotPickRow(bot: Bot, selected: Boolean, onToggle: () -> Unit) {
+internal fun CreationSheetTitle(title: String) {
+    Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.padding(horizontal = 20.dp))
+}
+
+@Composable
+internal fun BotPickerHeading(selected: Int, hasBots: Boolean) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("Bots", style = MaterialTheme.typography.titleSmall)
+        Text(
+            when {
+                !hasBots -> "No bots available"
+                selected == 0 -> "Choose at least one"
+                else -> "$selected selected"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = secondaryTint,
+        )
+    }
+}
+
+@Composable
+internal fun CreationSheetActions(
+    dismissLabel: String,
+    submitLabel: String,
+    busy: Boolean,
+    submitEnabled: Boolean,
+    error: String?,
+    onDismiss: () -> Unit,
+    onSubmit: () -> Unit,
+) {
+    Column {
+        HorizontalDivider()
+        if (error != null) {
+            Text(
+                error,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(onClick = onDismiss, enabled = !busy) { Text(dismissLabel) }
+            Spacer(Modifier.width(8.dp))
+            Button(onClick = onSubmit, enabled = submitEnabled) { Text(submitLabel) }
+        }
+    }
+}
+
+@Composable
+internal fun BotPickRow(bot: Bot, selected: Boolean, enabled: Boolean = true, onToggle: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .toggleable(value = selected, role = Role.Checkbox, onValueChange = { onToggle() })
+            .heightIn(min = MIN_TOUCH_TARGET)
+            .toggleable(value = selected, enabled = enabled, role = Role.Checkbox, onValueChange = { onToggle() })
             .padding(horizontal = 20.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -218,15 +284,7 @@ internal object NewGroupRules {
     fun members(bots: List<Bot>, selected: Set<String>): List<String> =
         bots.mapNotNull { bot -> bot.id.takeIf { it in selected } }
 
-    /**
-     * One bot is a room the harness will make; none is not, and neither is a
-     * second press.
-     *
-     * Gated on the raw selection, as `NewGroupSheet.swift:67` is, not on what
-     * [members] resolves it to: when a picked bot leaves the fleet mid-sheet both
-     * ports keep Create lit and can send an empty member list. Mirrored rather
-     * than quietly improved — the fix belongs to the source first.
-     */
-    fun canCreate(selected: Set<String>, creating: Boolean): Boolean =
-        selected.isNotEmpty() && !creating
+    /** One available bot is enough. A request in flight can only be sent once. */
+    fun canCreate(members: List<String>, creating: Boolean): Boolean =
+        members.isNotEmpty() && !creating
 }

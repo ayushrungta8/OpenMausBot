@@ -2,8 +2,14 @@ package com.openmausbot.companion.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -11,7 +17,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Icon
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -21,10 +29,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 
 /**
@@ -50,6 +61,70 @@ import androidx.compose.ui.unit.dp
 
 /** Below this, a control is hard to hit; Android asks for 48 dp either way. */
 internal val MIN_TOUCH_TARGET: Dp = 48.dp
+internal val SettingsFieldShape = RoundedCornerShape(16.dp)
+
+@Composable
+internal fun SettingsHeader(
+    title: String,
+    onBack: () -> Unit,
+    prominent: Boolean = false,
+    action: (@Composable () -> Unit)? = null,
+) {
+    if (action != null && LocalDensity.current.fontScale >= 1.5f) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                HeaderBackButton(onBack)
+                Spacer(Modifier.weight(1f))
+                action()
+            }
+            Text(title, Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+        }
+        return
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(
+            horizontal = if (prominent) 16.dp else 12.dp,
+            vertical = if (prominent) 10.dp else 6.dp,
+        ),
+        horizontalArrangement = Arrangement.spacedBy(if (prominent) 12.dp else 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (prominent) {
+            ChromeButton(Icons.AutoMirrored.Filled.ArrowBack, "Back", onBack, size = 42.dp)
+        } else {
+            HeaderBackButton(onBack)
+        }
+        Text(
+            title,
+            Modifier.weight(1f),
+            style = if (prominent) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.SemiBold,
+        )
+        action?.invoke()
+    }
+}
+
+@Composable
+internal fun CompanionDropdownMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    offset: DpOffset = DpOffset.Zero,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismissRequest,
+        modifier = modifier,
+        offset = offset,
+        shape = RoundedCornerShape(22.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        content = content,
+    )
+}
 
 private val CHROME_ELEVATION: Dp = 3.dp
 

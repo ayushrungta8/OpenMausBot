@@ -4,11 +4,14 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -39,6 +42,7 @@ import com.openmausbot.companion.storage.ChatPreferences
  * explicit with Move up/down controls. It is equally available to keyboard and
  * TalkBack users and, unlike a drag-only list, works on a narrow handset.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun QuickRepliesEditor(
     preferences: ChatPreferences,
@@ -59,9 +63,9 @@ fun QuickRepliesEditor(
             ) {
                 Text(
                     if (replies.isEmpty()) {
-                        "The chip row is hidden while this list is empty."
+                        "Add a prompt you want to reuse in chat."
                     } else {
-                        "Edit, reorder, or remove the prompts shown above an empty composer."
+                        "These prompts appear above an empty chat composer."
                     },
                     fontSize = 13.sp,
                     color = secondaryTint,
@@ -81,7 +85,7 @@ fun QuickRepliesEditor(
                             }
                             TextButton(onClick = { editing = reply }) { Text("Edit") }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                             TextButton(
                                 enabled = index > 0,
                                 onClick = { preferences.setQuickReplies(replies.move(index, index - 1)) },
@@ -97,23 +101,15 @@ fun QuickRepliesEditor(
                         HorizontalDivider()
                     }
                 }
+                TextButton(onClick = { confirmReset = true }) {
+                    Text("Restore defaults")
+                }
             }
         },
         confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = { adding = true }) { Text("Add") }
-                // Discards the list the user built: `Button(role: .destructive)`
-                // in `ios/App/QuickRepliesEditor.swift:97`.
-                TextButton(
-                    onClick = { confirmReset = true },
-                    colors = ButtonDefaults.textButtonColors(
-                        contentColor = MaterialTheme.colorScheme.error,
-                    ),
-                ) { Text("Reset") }
-                TextButton(onClick = onDismiss) { Text("Done") }
-            }
+            Button(onClick = { adding = true }) { Text("Add reply") }
         },
-        dismissButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Done") } },
     )
 
     editing?.let { reply ->
@@ -139,8 +135,8 @@ fun QuickRepliesEditor(
     if (confirmReset) {
         AlertDialog(
             onDismissRequest = { confirmReset = false },
-            title = { Text("Reset quick replies?") },
-            text = { Text("This restores the four chips the app came with and discards your own.") },
+            title = { Text("Restore default replies?") },
+            text = { Text("The four default replies will replace your current list.") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -150,7 +146,7 @@ fun QuickRepliesEditor(
                     colors = ButtonDefaults.textButtonColors(
                         contentColor = MaterialTheme.colorScheme.error,
                     ),
-                ) { Text("Reset") }
+                ) { Text("Restore defaults") }
             },
             dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("Cancel") } },
         )
@@ -177,6 +173,7 @@ private fun QuickReplyForm(
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(
                     value = title,
+                    shape = SettingsFieldShape,
                     onValueChange = { title = it },
                     label = { Text("Label") },
                     singleLine = true,
@@ -184,6 +181,7 @@ private fun QuickReplyForm(
                 )
                 OutlinedTextField(
                     value = prompt,
+                    shape = SettingsFieldShape,
                     onValueChange = { prompt = it },
                     label = { Text("Prompt") },
                     minLines = 2,
