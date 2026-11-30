@@ -38,24 +38,29 @@ const start = async () => {
   }
 };
 
-beforeAll(async () => {
-  chmodSync(fake, 0o755);
-  home = mkdtempSync(join(tmpdir(), "omb-codex-review-"));
-  mkdirSync(join(home, ".openmausbot"));
+const configure = (events: unknown[], env: Record<string, string> = {}) => {
   writeFileSync(join(home, ".openmausbot", "config.json"), JSON.stringify({ instances: {
     codex: { driver: "codex", environment: {
       FAKE_CODEX_MODE: "review-events",
       FAKE_CODEX_DUMP: join(home, "codex-dump.json"),
       FAKE_CODEX_DUMP_TURNS_ONLY: "1",
-      FAKE_CODEX_REVIEW_ONCE_FILE: join(home, "review-once"),
-      FAKE_CODEX_REVIEW_EVENTS: JSON.stringify([
+      FAKE_CODEX_REVIEW_EVENTS: JSON.stringify(events),
+      ...env,
+    }, config: { cli: fake, fullAuto: false } },
+  } }));
+};
+
+beforeAll(async () => {
+  chmodSync(fake, 0o755);
+  home = mkdtempSync(join(tmpdir(), "omb-codex-review-"));
+  mkdirSync(join(home, ".openmausbot"));
+  configure([
       { method: "guardianWarning", params: { threadId: "codex-thread-1", message: "Automatic approval review timed out." } },
       { method: "item/autoApprovalReview/completed", params: {
         threadId: "codex-thread-1", turnId: "turn-1", reviewId: "review-1", review: { status: "timedOut" },
         action: { type: "command", command: "git status --short" },
       } },
-    ]) }, config: { cli: fake, fullAuto: false } },
-  } }));
+  ], { FAKE_CODEX_REVIEW_ONCE_FILE: join(home, "review-once") });
   await start();
 }, 30_000);
 
@@ -100,3 +105,52 @@ it("persists one visible review timeout while reply completes", async () => {
   expect(bot.messages.filter((message: any) => message.tool?.name?.startsWith("error: Codex automatic review"))).toHaveLength(1);
   expect(nativeTurn().params.approvalsReviewer).toBe("user");
 }, 40_000);
+
+it("asks in chat for a denied connector action, then retries only after Allow", async () => {
+  await waitForExit(child, { signal: "SIGTERM" });
+  const denial = (turn: number) => ({
+    method: "item/autoApprovalReview/completed",
+    params: { threadId: "codex-thread-1", turnId: `turn-${turn}`, reviewId: `denied-${turn}`,
+      targetItemId: `tool-${turn}`, decisionSource: "agent",
+      review: { status: "denied", rationale: "Reading this message may disclose a private link (https://mail.test/private-token)." },
+      action: { type: "mcpToolCall", server: "gmail", toolName: "read_message" },
+    },
+  });
+  configure([denial(1), denial(1), denial(2)], { FAKE_CODEX_USER_AGENT: "codex_cli_rs/0.170.0" });
+  await start();
+
+  const calls = () => JSON.parse(readFileSync(join(home, "codex-dump.json"), "utf8")).calls as any[];
+  for (const behavior of ["deny", "allow"] as const) {
+    const created = (await api("POST", "/api/bots")).body.bot;
+    expect((await api("PATCH", `/api/bots/${created.id}`, { modelSelection: { instanceId: "codex", model: "fake-model" } })).status).toBe(200);
+    expect((await api("PATCH", `/api/bots/${created.id}/tasks/${created.threadId}`, { approvalMode: "auto" })).status).toBe(200);
+    expect((await api("POST", `/api/bots/${created.id}/messages`, { text: "Read my Gmail message" })).status).toBe(202);
+    const read = async () => (await api("GET", "/api/bots")).body.bots.find((bot: any) => bot.id === created.id);
+    const approvalCards = (bot: any) => bot.messages.filter((message: any) => message.card?.tool === "codex_review");
+    await expect.poll(async () => approvalCards(await read()).length, { timeout: 8000 }).toBe(1);
+    const [message] = approvalCards(await read());
+    expect(message.card.subtitle).toContain("gmail · read_message");
+    expect(message.card.subtitle).toContain("may disclose a private link");
+    expect(message.card.subtitle).not.toContain("private-token");
+    expect(calls().filter(call => call.method === "turn/start")).toHaveLength(1);
+    expect(calls().some(call => call.method === "thread/approveGuardianDeniedAction")).toBe(false);
+
+    const response = await api("POST", `/api/threads/${created.threadId}/respond`, { requestId: message.card.requestId, behavior });
+    expect(response.status).toBe(200);
+    await expect.poll(async () => (await read()).busy, { timeout: 8000 }).toBe(false);
+    const approvals = calls().filter(call => call.method === "thread/approveGuardianDeniedAction");
+    const turns = calls().filter(call => call.method === "turn/start");
+    expect(approvals).toHaveLength(behavior === "allow" ? 1 : 0);
+    expect(turns).toHaveLength(behavior === "allow" ? 2 : 1);
+    expect(turns.every(call => call.params.approvalsReviewer === "auto_review")).toBe(true);
+    expect(approvalCards(await read())).toHaveLength(1);
+    if (behavior === "allow") {
+      expect(approvals[0].params.event).toMatchObject({
+        id: "denied-1", target_item_id: "tool-1", turn_id: "turn-1", status: "denied",
+        action: { type: "mcp_tool_call", server: "gmail", tool_name: "read_message" },
+      });
+      expect(turns[1].params.input[0].text).toContain("Retry only the specific denied action");
+      expect(turns[1].params.input[0].text).not.toContain("Read my Gmail message");
+    }
+  }
+}, 35_000);
