@@ -63,6 +63,7 @@ import { extractMcpImages, isOwnScreenTool, ownScreenMounts } from "../mcp-tool-
 import { parseProtocolAskQuestions, questionChoices } from "../../shared/ask-question.ts";
 import { codexQuestionReply, openAsyncQuestion, type CodexAsk } from "./codex-questions.ts"; import { planChanges } from "./plan-checklist.ts";
 import { codexReleaseUpdate, codexUpdateCommand } from "./codex-update.ts";
+import { codexDeniedRetry } from "./codex-review-retry.ts";
 export { codexUpdateCommand };
 import { customApprovalParams, namedApprovalParams, permissionProfileUnsupported, withResolvedSandbox, type CodexApprovalParams } from "./codex-approval-config.ts"; import { CodexConnection, codexConfigDigest, codexContractDiff, codexIdentityInputs, codexOwnLogin, codexSpawnContract, codexWarmSessions, type CodexIdentityInputs } from "./codex-warm.ts"; import { codexCompactSession } from "./codex-compact.ts"; import { AGENTS_TOOL_TIMEOUT_SECONDS } from "./agents-tool-limit.ts"; import { COMPUTER_PROXY_TIMEOUT_MS } from "../harness-budget.ts";
 import { canUseMcpServer } from "../../shared/tool-scope.ts";
@@ -160,6 +161,9 @@ function codexNativeLogMessage(message: unknown): unknown {
   }
   if (record.method === "thread/inject_items") {
     return { ...record, params: { ...params, items: "[developer instruction update omitted]" } };
+  }
+  if (record.method === "thread/approveGuardianDeniedAction") {
+    return { ...record, params: { ...params, event: "[reviewed action omitted]" } };
   }
   return record.method === "turn/start" ? withoutInlineImages(message) : message;
 }
@@ -858,6 +862,59 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       };
 
       const seenReviews = new Set<string>();
+      let userAgent: unknown;
+      let deniedRetry: { retry: NonNullable<ReturnType<typeof codexDeniedRetry>>; action: unknown } | null = null;
+      let reviewOffered = false;
+      let retryReviewedAction: (() => Promise<unknown>) | undefined;
+      const askToRetryDeniedAction = () => {
+        if (!deniedRetry || !codexThreadId || !retryReviewedAction || reviewOffered || stopRequested) return false;
+        const review = deniedRetry.retry;
+        const nativeThreadId = codexThreadId;
+        const retry = retryReviewedAction;
+        reviewOffered = true;
+        codexTurnId = null;
+        const requestId = newId();
+        const finish: CodexAsk = async (behavior, _message, source = "user") => {
+          if (!asks.delete(requestId)) return "unavailable";
+          clearTimeout(timer);
+          const resolved = (decision: "allow" | "deny") =>
+            emit({ ...base(threadId, turnId), type: "request.resolved", requestId, behavior: decision, source });
+          if (behavior !== "allow" || source !== "user" || stopRequested || state.settled) {
+            resolved("deny");
+            void settle(!stopRequested, stopRequested ? "interrupted" : null);
+            return "rejected";
+          }
+          try {
+            await request("thread/approveGuardianDeniedAction", { threadId: nativeThreadId, event: review.event });
+          } catch {
+            resolved("deny");
+            if (!stopRequested && !state.settled) {
+              emit({ ...base(threadId, turnId), type: "runtime.error", message: "Codex could not accept approval for this action. It was not retried." });
+              void settle(false, "review_approval_failed");
+            }
+            return "unavailable";
+          }
+          if (stopRequested || state.settled) return "unavailable";
+          resolved("allow");
+          try {
+            await retry();
+          } catch {
+            if (!stopRequested && !state.settled) {
+              emit({ ...base(threadId, turnId), type: "runtime.error", message: "Codex could not confirm that the approved retry started. Check the conversation before trying again." });
+              void settle(false, "review_retry_failed");
+            }
+          }
+          return "allowed-once";
+        };
+        const timer = setTimeout(() => void finish("deny", undefined, "timeout"), 15 * 60_000);
+        timer.unref?.();
+        asks.set(requestId, finish);
+        emit({ ...base(threadId, turnId), type: "request.opened", requestId, requestType: "permission",
+          tool: "codex_review", summary: review.summary, requiresExplicitApproval: true,
+          ...(review.command ? shellRequest(review.command.command, review.command.cwd) : {}),
+          approvalScope: controlsHost ? "local-computer" : undefined });
+        return true;
+      };
       let reviewWarning = false; const changedPlan = planChanges("step");
       let teamToolsNoticed = false;
       let rolloutAt: RolloutMark | null = null; // where the native rollout ended when this turn began: a refused call's only trace
@@ -952,7 +1009,10 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             if (!seenReviews.has(p.reviewId)) {
               seenReviews.add(p.reviewId);
               if (status === "timedOut") timedOutReview = true;
-              reviewNotice(status, p.action);
+              const retry = status === "denied" && approvalMode === "auto" && !turn.guestConfined &&
+                !deniedRetry && !reviewOffered ? codexDeniedRetry(p, userAgent) : null;
+              if (retry) deniedRetry = { retry, action: p.action };
+              else reviewNotice(status, p.action);
             }
             break;
           }
@@ -1083,11 +1143,13 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             const t = p.turn ?? {};
             if (t.status === "completed") {
               if (chatgptTurn) loginAccepted();
+              if (askToRetryDeniedAction()) break;
             } else if (typeof t.error?.message === "string") {
               turnError(t.error);
             } else if (t.status === "failed" && !state.lastError && state.retryError) {
               turnError({ message: state.retryError });
             }
+            if (deniedRetry && !reviewOffered) reviewNotice("denied", deniedRetry.action);
             if (abandoned) break;
             reportUnsupportedCalls(rolloutAt, (message, text) => emit({ ...base(threadId, turnId), type: "runtime.notice", message, ...(text ? { text } : {}) }));
             void settle(t.status === "completed", t.status === "completed" ? null :
@@ -1158,7 +1220,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           recentStderr ? `: ${recentStderr.slice(-300)}` : hadStreamedOutput && connection.stderr.trim() ? "; no stderr after the last app-server output" : ""
         }`;
         // Relaunch only when turn/start was never acknowledged: a replay could re-run tools the user saw.
-        if (!stopRequested && codexTurnId === null && earlyNotifications.length === 0 && (reused || (verdict.transient && attempt < RETRY_MAX_ATTEMPTS - 1))) {
+        if (!stopRequested && !reviewOffered && codexTurnId === null && earlyNotifications.length === 0 && (reused || (verdict.transient && attempt < RETRY_MAX_ATTEMPTS - 1))) {
           void relaunch(verdict.reason, exitMessage, "exit_before_result", Boolean(reused)).catch(() => {});
           return;
         }
@@ -1326,12 +1388,13 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           ...(promptText ? [{ type: "text" as const, text: withTrailingTurnClock(promptText) }] : []),
           ...await codexImageInputs(turn.images),
         ];
-        const startTurn = () => {
+        userAgent = initialized?.userAgent;
+        const startTurn = (input = turnInput) => {
           promptSubmitted = true;
           startingNativeTurn = true; keepable = { configDigest, cwd: turn.cwd ?? homedir(), identity: codexIdentityInputs(config.cli, env, ownLogin), provider: selection.modelProvider, model: turn.model && selection.serviceTier ? codexTierOf(turn.model)?.model ?? turn.model : turn.model ?? null, carried: { initialized, approvalParams, rolloutPath: rolloutAt?.path } };
           return request("turn/start", {
             threadId: codexThreadId,
-            input: turnInput,
+            input,
             ...approvalParams.turn,
             // No environment: exec_command, apply_patch and view_image are refused (codex-cli 0.159.0).
             // Without the experimental API the field is rejected, not ignored.
@@ -1341,6 +1404,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             ...(turn.effort ? { effort: turn.effort } : {}), ...(selection.serviceTier ? { serviceTierForTurn: selection.serviceTier } : {}),
           });
         };
+        retryReviewedAction = () => startTurn([{ type: "text", text: "Retry only the specific denied action I just approved. Do not rerun completed steps or try a different action. If it is still blocked, report the result and stop." }]);
         const waitNames = supportsMcpStartup(initialized?.userAgent) ? enabledMcpMounts([...selectedMcp.keys(), ...directMounts], effectiveConfig, turn.toolScope !== undefined) : [];
         const mcpReady = !mcpStartup || await mcpStartup.settled(waitNames, stopSignal.signal);
         if (!mcpReady || stopRequested || state.settled) return releaseSlot();

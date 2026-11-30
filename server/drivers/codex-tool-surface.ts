@@ -3,6 +3,9 @@
 // https://developers.openai.com/codex/browser
 export function codexToolSurfaceArgs(): string[] {
   return [
+    // ChatGPT account apps can bypass the workspace's Connected Apps grants.
+    "-c", "features.apps=false",
+    "-c", "features.plugins=false",
     "-c", "features.browser_use=false",
     "-c", "features.browser_use_external=false",
     "-c", "features.computer_use=false",
