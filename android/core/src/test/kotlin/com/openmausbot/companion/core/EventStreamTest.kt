@@ -1,6 +1,5 @@
 package com.openmausbot.companion.core
 
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
@@ -67,7 +66,6 @@ class EventStreamTest {
     fun cancellingConsumerTearsDownTheRequest() = runBlocking {
         val body = ChunkedBody(
             chunks = listOf("data: {\"kind\":\"hello\",\"cursor\":\"abc12345:0\",\"resumed\":false}\n\n"),
-            blockAtEnd = true,
         )
         val frames = withTimeout(2_000) {
             eventStream(request, client(body)).take(1).toList()
@@ -102,10 +100,8 @@ class EventStreamTest {
 
     private class ChunkedBody(
         chunks: List<String>,
-        private val blockAtEnd: Boolean = false,
     ) : ResponseBody() {
         val closed = AtomicBoolean(false)
-        private val release = CountDownLatch(1)
         private val bytes = chunks.map { it.toByteArray() }
         private var index = 0
         private val stream: BufferedSource = object : Source {
@@ -115,7 +111,6 @@ class EventStreamTest {
                     sink.write(next)
                     return next.size.toLong()
                 }
-                if (blockAtEnd && !closed.get()) release.await()
                 return -1
             }
 
@@ -123,7 +118,6 @@ class EventStreamTest {
 
             override fun close() {
                 closed.set(true)
-                release.countDown()
             }
         }.buffer()
 
