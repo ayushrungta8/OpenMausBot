@@ -1,11 +1,11 @@
 /** Closed-app phone alerts, version 1: what a paired phone sends its computer or Cloud, what that server sends the push
  * relay in the hosted control plane (cloudflare/control-plane), and what the phone receives from Apple or Google.
  *
- * A push is content-free by construction: the alert's kind, a title built from the bot's and room's names, opaque ids
- * and the phone's own tag for the computer. Never message text, a reply, a file path or a secret. The phone fetches the
- * content from its computer when it opens. */
+ * By default a push contains only a title and routing metadata. A compatible Firebase installation can include an
+ * excerpt of a finished reply when its phone opts in. The phone fetches the full content when it opens. */
 
 export const PHONE_PUSH_WIRE_VERSION = 1 as const;
+export const PUSH_REPLY_PREVIEW_MAX = 160;
 
 /** The phone's own route on its computer or Cloud: `PUT` registers or updates, `GET` reads back, `DELETE` removes. Keyed
  * by what authenticated the request (a paired session, or the device the companion vouched for), never by the body. */
@@ -71,6 +71,8 @@ export interface PhonePushRegistration {
   /** `false`: no push for a scheduled routine run's report (a `done` the server marks `routine`), while replies in a
    * chat still follow `kinds`. Absent: true. Send it only to a computer whose readback lists `routineReports`. */
   routineReports?: boolean;
+  /** FCM only. Defaults to false. */
+  replyPreviews?: boolean;
 }
 
 /** Whether pushes can leave this server at all: `off` until the owner switches phone push on, `no-account` while it
@@ -99,6 +101,7 @@ export interface PublicPushDevice {
 export interface PhonePushAnswer {
   push: PhonePushState;
   device: PublicPushDevice | null;
+  replyPreviews?: true;
 }
 
 /** What the push carries beside its title. */
@@ -119,6 +122,7 @@ export interface PushRelaySendRequest {
   collapseId?: string;
   /** The phone has a channel of the bot's own: a bot message goes on it instead of the shared one (Android only). */
   botChannel?: true;
+  replyPreview?: string;
   notification: PhonePushNotification;
 }
 
