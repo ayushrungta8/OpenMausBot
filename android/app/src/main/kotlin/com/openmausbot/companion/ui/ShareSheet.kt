@@ -3,21 +3,30 @@ package com.openmausbot.companion.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -33,7 +42,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.openmausbot.companion.core.SharedAttachmentKind
@@ -74,6 +85,7 @@ fun ShareSheet(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ShareSheetContent(
     pending: ShareInbox.PendingShare,
@@ -364,7 +376,9 @@ private fun ShareSheetContent(
                 HeaderBackButton(onBack = { if (canCancel) cancel() })
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Send to OpenMausBot", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                    Text(headerSubtitle(phase), color = secondaryTint, fontSize = 13.sp)
+                    headerSubtitle(phase)?.let {
+                        Text(it, color = secondaryTint, style = MaterialTheme.typography.bodySmall)
+                    }
                 }
                 if (phase == ShareSheetPhase.SENDING) {
                     CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
@@ -401,45 +415,36 @@ private fun ShareSheetContent(
 
                 if (computers.isNotEmpty()) {
                     Text("COMPUTER", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = secondaryTint)
-                    TextButton(
-                        onClick = { choosingComputer = true },
-                        enabled = (phase == ShareSheetPhase.READY || phase == ShareSheetPhase.FAILED) && computers.size > 1,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Text(selectedComputer?.name ?: "Choose a computer", fontWeight = FontWeight.SemiBold)
-                            selectedComputer?.routeLabel?.let { Text(it, color = secondaryTint, fontSize = 13.sp) }
-                        }
+                    val onChooseComputer: (() -> Unit)? = if (computers.size > 1) {
+                        { choosingComputer = true }
+                    } else {
+                        null
                     }
+                    ShareTargetChoice(
+                        name = selectedComputer?.name ?: "Choose a computer",
+                        detail = selectedComputer?.routeLabel,
+                        enabled = phase == ShareSheetPhase.READY || phase == ShareSheetPhase.FAILED,
+                        onChoose = onChooseComputer,
+                    )
                 }
 
                 if (destinations.isNotEmpty()) {
                     Text("SEND TO", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = secondaryTint)
-                    TextButton(
-                        onClick = { choosingDestination = true },
+                    ShareTargetChoice(
+                        name = selectedDestination?.name ?: "Choose a bot or channel",
+                        detail = selectedDestination?.subtitle,
+                        hint = "Last used".takeIf {
+                            selectedDestinationId != null && selectedDestinationId == rememberedDestinationId
+                        },
                         enabled = canEdit,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    selectedDestination?.name ?: "Choose a bot or channel",
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                if (selectedDestinationId != null && selectedDestinationId == rememberedDestinationId) {
-                                    Text("LAST USED", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
-                                }
-                            }
-                            selectedDestination?.subtitle?.let {
-                                Text(it, color = secondaryTint, fontSize = 13.sp)
-                            }
-                        }
-                    }
+                        onChoose = { choosingDestination = true },
+                    )
                 }
 
                 if (phase == ShareSheetPhase.READY || phase == ShareSheetPhase.SENDING) {
                     OutlinedTextField(
                         value = instruction,
+                        shape = SettingsFieldShape,
                         onValueChange = {
                             instruction = it
                             pendingDelivery = null
@@ -468,19 +473,23 @@ private fun ShareSheetContent(
                 }
             }
             HorizontalDivider()
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.End,
+            FlowRow(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                itemVerticalAlignment = Alignment.CenterVertically,
             ) {
-                if (phase == ShareSheetPhase.FAILED) {
-                    TextButton(onClick = ::retry) { Text(if (pendingDelivery != null) "Retry send" else "Try again") }
+                if (canCancel) TextButton(onClick = ::cancel) { Text("Cancel") }
+                when (phase) {
+                    ShareSheetPhase.FAILED -> if (pending.payload !is SharePayload.Failed) {
+                        Button(onClick = ::retry) {
+                            Text(if (pendingDelivery != null) "Retry send" else "Try again", textAlign = TextAlign.Center)
+                        }
+                    }
+                    ShareSheetPhase.READY, ShareSheetPhase.SENDING -> Button(onClick = ::send, enabled = canSend) {
+                        Text(if (phase == ShareSheetPhase.SENDING) "Sending…" else "Send", textAlign = TextAlign.Center)
+                    }
+                    else -> Unit
                 }
-                Button(
-                    onClick = ::send,
-                    enabled = canSend,
-                ) { Text("Send") }
             }
         }
     }
@@ -490,12 +499,11 @@ private fun ShareSheetContent(
             onDismissRequest = { choosingComputer = false },
             title = { Text("Computer") },
             text = {
-                Column {
+                ScrollableShareOptions {
                     computers.forEach { computer ->
-                        TextButton(
-                            onClick = {
-                                choosingComputer = false
-                                if (computer.id == selectedComputerId) return@TextButton
+                        SharePickerOption(computer.name, computer.routeLabel, computer.id == selectedComputerId) {
+                            choosingComputer = false
+                            if (computer.id != selectedComputerId) {
                                 scope.launch {
                                     phase = ShareSheetPhase.LOADING
                                     pendingDelivery = null
@@ -508,12 +516,6 @@ private fun ShareSheetContent(
                                         fail(error, preservePrepared = false)
                                     }
                                 }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                Text(computer.name)
-                                Text(computer.routeLabel, fontSize = 12.sp, color = secondaryTint)
                             }
                         }
                     }
@@ -529,20 +531,12 @@ private fun ShareSheetContent(
             onDismissRequest = { choosingDestination = false },
             title = { Text("Send to") },
             text = {
-                Column {
+                ScrollableShareOptions {
                     destinations.forEach { destination ->
-                        TextButton(
-                            onClick = {
-                                selectedDestinationId = destination.id
-                                pendingDelivery = null
-                                choosingDestination = false
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                Text(destination.name)
-                                Text(destination.subtitle, fontSize = 12.sp, color = secondaryTint)
-                            }
+                        SharePickerOption(destination.name, destination.subtitle, destination.id == selectedDestinationId) {
+                            selectedDestinationId = destination.id
+                            pendingDelivery = null
+                            choosingDestination = false
                         }
                     }
                 }
@@ -553,10 +547,71 @@ private fun ShareSheetContent(
     }
 }
 
-private fun headerSubtitle(phase: ShareSheetPhase): String = when (phase) {
+@Composable
+private fun ShareTargetChoice(
+    name: String,
+    detail: String?,
+    hint: String? = null,
+    enabled: Boolean,
+    onChoose: (() -> Unit)?,
+) {
+    val label: @Composable () -> Unit = {
+        Column {
+            Text(name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+            detail?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = secondaryTint) }
+            hint?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = secondaryTint) }
+        }
+    }
+    if (onChoose == null) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) { label() }
+    } else {
+        TextButton(onClick = onChoose, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) { label() }
+                Icon(
+                    Icons.AutoMirrored.Filled.KeyboardArrowRight, null,
+                    Modifier.size(18.dp), tint = secondaryTint,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScrollableShareOptions(content: @Composable () -> Unit) {
+    val scroll = rememberScrollState()
+    Column {
+        Column(
+            modifier = Modifier.weight(1f, fill = false).verticalScroll(scroll)
+                .selectableGroup().padding(bottom = 8.dp),
+        ) {
+            content()
+        }
+        if (scroll.canScrollBackward || scroll.canScrollForward) HorizontalDivider()
+    }
+}
+
+@Composable
+private fun SharePickerOption(name: String, detail: String, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = MIN_TOUCH_TARGET)
+            .selectable(selected, role = Role.RadioButton, onClick = onClick)
+            .padding(vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(name, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+            Text(detail, style = MaterialTheme.typography.bodySmall, color = secondaryTint)
+        }
+        RadioButton(selected = selected, onClick = null)
+    }
+}
+
+private fun headerSubtitle(phase: ShareSheetPhase): String? = when (phase) {
     ShareSheetPhase.LOADING -> "Preparing your share…"
-    ShareSheetPhase.READY -> "Choose where this should go"
-    ShareSheetPhase.SENDING -> "Sending securely…"
+    ShareSheetPhase.READY -> null
+    ShareSheetPhase.SENDING -> "Sending to your computer…"
     ShareSheetPhase.SENT -> "Sent"
-    ShareSheetPhase.FAILED -> "Needs your attention"
+    ShareSheetPhase.FAILED -> "Couldn’t share"
 }
