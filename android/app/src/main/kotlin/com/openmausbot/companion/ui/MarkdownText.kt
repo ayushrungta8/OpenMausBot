@@ -21,9 +21,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.LinkInteractionListener
@@ -33,6 +37,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
@@ -40,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.openmausbot.companion.core.Markdown
 import com.openmausbot.companion.core.MarkdownBlock
+import com.openmausbot.companion.core.TableAlignment
 
 /**
  * Bot replies, rendered — the port of `ios/App/MarkdownText.swift`.
@@ -71,9 +77,9 @@ fun MarkdownText(
      */
     openLink: ((String) -> Unit)? = null,
 ) {
-    val blocks = Markdown.blocks(source)
+    val blocks = remember(source) { Markdown.blocks(source) }
     CompositionLocalProvider(LocalLinkOpener provides openLink) {
-        Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
             blocks.forEachIndexed { index, block ->
                 MarkdownBlockView(block, tail = caret && index == blocks.lastIndex)
             }
@@ -105,7 +111,14 @@ private fun MarkdownBlockView(block: MarkdownBlock, tail: Boolean) {
                 modifier = Modifier.padding(top = 2.dp),
             )
 
-        is MarkdownBlock.Bullet -> MarkerRow("•", block.indent, block.text, tail, muted)
+        is MarkdownBlock.Bullet -> MarkerRow(
+            symbol = when (block.checked) { true -> "☑"; false -> "☐"; null -> "•" },
+            indent = block.indent,
+            text = block.text,
+            tail = tail,
+            muted = muted,
+            markerDescription = block.checked?.let { if (it) "Checked" else "Unchecked" },
+        )
 
         is MarkdownBlock.Ordered -> MarkerRow("${block.number}.", block.indent, block.text, tail, muted)
 
@@ -156,12 +169,51 @@ private fun MarkdownBlockView(block: MarkdownBlock, tail: Boolean) {
                 )
             }
 
+        is MarkdownBlock.Table -> MarkdownTable(block, tail, muted)
+
         MarkdownBlock.Rule -> HorizontalDivider(Modifier.padding(vertical = 2.dp))
     }
 }
 
 @Composable
-private fun MarkerRow(symbol: String, indent: Int, text: String, tail: Boolean, muted: Color) {
+private fun MarkdownTable(table: MarkdownBlock.Table, tail: Boolean, muted: Color) {
+    val rows = listOf(table.header) + table.rows
+    val widths = remember(table) {
+        table.header.indices.map { column ->
+            val longest = rows.maxOf { it[column].length }
+            (longest * 8 + 24).coerceIn(96, 196).dp
+        }
+    }
+    val alignments = table.alignments.map {
+        when (it) {
+            TableAlignment.START -> TextAlign.Start
+            TableAlignment.CENTER -> TextAlign.Center
+            TableAlignment.END -> TextAlign.End
+        }
+    }
+    Column(Modifier.horizontalScroll(rememberScrollState()).clip(RoundedCornerShape(10.dp))) {
+        rows.forEachIndexed { rowIndex, row ->
+            val header = rowIndex == 0
+            if (!header) HorizontalDivider(color = muted.copy(alpha = 0.25f))
+            Row(
+                Modifier.background(muted.copy(alpha = if (header) 0.17f else 0.05f)),
+            ) {
+                row.forEachIndexed { column, cell ->
+                    Text(
+                        text = inline(cell, tail && rowIndex == rows.lastIndex && column == row.lastIndex, muted),
+                        modifier = Modifier.width(widths[column]).padding(horizontal = 12.dp, vertical = 8.dp),
+                        fontSize = 15.sp,
+                        fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal,
+                        textAlign = alignments[column],
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MarkerRow(symbol: String, indent: Int, text: String, tail: Boolean, muted: Color, markerDescription: String? = null) {
     Row(
         modifier = Modifier.padding(start = (indent * 14).dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -171,7 +223,9 @@ private fun MarkerRow(symbol: String, indent: Int, text: String, tail: Boolean, 
             text = symbol,
             fontSize = 17.sp,
             color = muted,
-            modifier = Modifier.widthIn(min = 16.dp),
+            modifier = Modifier.widthIn(min = 16.dp).semantics {
+                if (markerDescription != null) contentDescription = markerDescription
+            },
         )
         Text(inline(text, tail, muted), fontSize = 17.sp)
     }
