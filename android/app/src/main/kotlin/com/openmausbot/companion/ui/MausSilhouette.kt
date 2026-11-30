@@ -60,8 +60,12 @@ internal object MausSilhouette {
     fun anchor(id: String?): Anchor = placed(id).anchor
 
     private fun placed(id: String?): Placed {
-        val body = MausBodies.body(id)
         synchronized(lock) {
+            val objectBody = MausObjectBodies.all[id]
+            if (id != null && objectBody != null) {
+                return cache.getOrPut(id) { placeObject(objectBody) }
+            }
+            val body = MausBodies.body(id)
             cache[body.id]?.let { return it }
             // Scale first, then translate — the same order the generator solved.
             val fit = Matrix().apply {
@@ -79,6 +83,14 @@ internal object MausSilhouette {
             cache[body.id] = placed
             return placed
         }
+    }
+
+    private fun placeObject(body: MausObjectBodies.Body): Placed {
+        val scale = FACE_BOX / 100f
+        val path = parse(body.path).apply {
+            transform(Matrix().apply { scale(scale, scale) })
+        }
+        return Placed(path, path.getBounds(), Anchor(body.eyeX * scale, body.eyeY * scale, body.faceScale))
     }
 
     /**
