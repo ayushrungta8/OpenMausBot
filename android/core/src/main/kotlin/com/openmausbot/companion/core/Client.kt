@@ -630,6 +630,29 @@ class CompanionClient(
         ))
     }
 
+    internal suspend fun sendWidgetReply(
+        botId: String, threadId: String, messageId: String, ref: String, revision: Int, sendId: String,
+        values: JsonObject,
+    ) {
+        if (!isSafeRouteId(threadId) || !isSafeSendId(sendId) ||
+            (ref != "confirm" && ref != "cancel" && !ref.matches(Regex("n[1-9][0-9]{0,2}"))) || revision < 0
+        ) throw APIError.BadUrl
+        sendUnit(makeRequest(
+            "POST",
+            "/api/bots/${safeRouteId(botId)}/messages",
+            body = buildJsonObject {
+                put("threadId", threadId)
+                put("sendId", sendId)
+                put("widgetAction", buildJsonObject {
+                    put("messageId", messageId)
+                    put("ref", ref)
+                    put("rev", revision)
+                    if (values.isNotEmpty()) put("values", values)
+                })
+            },
+        ))
+    }
+
     suspend fun respond(
         threadId: String,
         requestId: String,
