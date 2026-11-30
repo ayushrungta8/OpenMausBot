@@ -206,6 +206,7 @@ export function qwenApprovalArgs(fullAuto: boolean, approvalMode: string | undef
 }
 
 const support: AcpSupport = {
+  images: true,
   driverKind: "qwenAgent",
   displayName: "Qwen",
   access: "custom",
