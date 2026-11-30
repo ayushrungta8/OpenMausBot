@@ -131,6 +131,7 @@ class UpdatesTest {
             listOf("Waiting on you", "Sorting the iCloud inbox", "Queued — waiting for an available slot", "Calendar is ready"),
             updates.map { it.line },
         )
+        assertEquals(listOf(false, false, true, false), updates.map { it.queued })
         assertEquals(4, updates.map { it.id }.toSet().size)
     }
 
@@ -481,8 +482,8 @@ class UpdatesSummaryTest {
     @Test
     fun `the sheet counts what is active`() {
         val one = update(UpdateKind.WORKING, "Ada", "")
-        assertEquals("1 active", UpdatesSummary.count(listOf(one)))
-        assertEquals("2 active", UpdatesSummary.count(listOf(one, one)))
+        assertEquals("1 update", UpdatesSummary.count(listOf(one)))
+        assertEquals("2 updates", UpdatesSummary.count(listOf(one, one)))
     }
 
     @Test
