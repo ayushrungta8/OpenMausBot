@@ -68,7 +68,7 @@ class SessionP2Test {
                 "{}",
             ).forEach { server.enqueue(json(it)) }
 
-            val loaded = session.loadRoutines()
+            val loaded = assertNotNull(session.loadRoutines())
             val routine = assertNotNull(loaded.routines.firstOrNull())
             val input = RoutineInput(
                 name = "Brief",

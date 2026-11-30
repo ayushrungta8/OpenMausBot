@@ -3,6 +3,7 @@ package com.openmausbot.companion.ui
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalView
 
@@ -155,6 +156,8 @@ fun interface Haptics {
     fun play(cue: HapticCue)
 }
 
+internal val LocalHapticsEnabled = compositionLocalOf { true }
+
 /** Play the tactile feedback earned by one audited interaction. */
 internal fun Haptics.play(action: TactileAction) = play(action.cue)
 
@@ -165,10 +168,11 @@ internal fun Haptics.play(action: TactileAction) = play(action.cue)
 @Composable
 fun rememberHaptics(): Haptics {
     val view = LocalView.current
-    return remember(view) {
+    val enabled = LocalHapticsEnabled.current
+    return remember(view, enabled) {
         Haptics { cue ->
             val constant = CompanionHaptics.constant(cue)
-            if (constant != HapticFeedbackConstants.NO_HAPTICS) {
+            if (enabled && constant != HapticFeedbackConstants.NO_HAPTICS) {
                 view.performHapticFeedback(constant)
             }
         }

@@ -31,11 +31,13 @@ import kotlinx.coroutines.launch
  * Application entry: owns the long-lived [Session] and wires
  * [ProcessLifecycleOwner] the way iOS `scenePhase` drives connect and linger.
  */
-class OpenMausApp : Application() {
+open class OpenMausApp : Application() {
     private val appJob = SupervisorJob()
     val appScope = CoroutineScope(appJob + Dispatchers.Main.immediate)
 
     lateinit var session: Session
+        private set
+    lateinit var phoneLocation: PhoneLocation
         private set
     lateinit var notifications: LocalNotificationPoster
         private set
@@ -88,6 +90,7 @@ class OpenMausApp : Application() {
             },
             notificationSink = notifications,
         )
+        phoneLocation = PhoneLocation(this, session, appScope)
         avatars = AvatarImageStore(fetch = session::avatarData)
         voicePreview = VoicePreviewPlayer(this)
         voiceNotes = VoiceNotePlayer(this)
@@ -116,6 +119,7 @@ class OpenMausApp : Application() {
         )
 
         alwaysOn = AlwaysOnPreferences(this)
+        appScope.launch { NeedsYouWidgetProvider.observe(this@OpenMausApp, session) }
         // Covers the case where the process was relaunched (not booted) while
         // the setting was on — e.g. the OS killed the whole app under memory
         // pressure and the user (or a notification tap) reopened it. A device

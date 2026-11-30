@@ -1,10 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
-    <application>
-        <!-- Pair from inside Preview using its scanner or manual form. Keep
-             release links and system share destinations unambiguous. -->
+    <application android:name=".push.PreviewPushApp" tools:replace="android:name">
+        <meta-data android:name="firebase_messaging_auto_init_enabled" android:value="false" />
+        <meta-data android:name="firebase_analytics_collection_enabled" android:value="false" />
+        <service android:name=".push.OpenMausFirebaseService" android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+        <!-- Pair from inside Preview using its scanner or manual form. -->
         <activity android:name=".PairingLinkActivity" tools:node="remove" />
-        <activity android:name=".ShareReceiveActivity" tools:node="remove" />
     </application>
 </manifest>

@@ -1,6 +1,7 @@
 package com.openmausbot.companion.ui
 
 import android.util.Log
+import androidx.activity.compose.BackHandler
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
@@ -9,17 +10,14 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -69,17 +67,10 @@ fun QrScannerScreen(onCancel: () -> Unit, validate: (String) -> String?) {
 
     LaunchedEffect(Unit) { environment.camera.ensure() }
 
+    BackHandler(onBack = onCancel)
+
     Column(modifier = Modifier.fillMaxSize()) {
-        Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)) {
-            TextButton(onClick = onCancel, modifier = Modifier.align(Alignment.CenterStart)) {
-                Text("Cancel")
-            }
-            Text(
-                text = "Scan QR Code",
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.align(Alignment.Center),
-            )
-        }
+        SettingsHeader("Scan QR Code", onBack = onCancel)
 
         when {
             cameraFailure != null -> EmptyState(
@@ -97,7 +88,7 @@ fun QrScannerScreen(onCancel: () -> Unit, validate: (String) -> String?) {
                 description = "Allow camera access to scan the pairing QR code shown by " +
                     "OpenMausBot, or go back and enter the address and code by hand.",
             ) {
-                Button(onClick = environment.openAppSettings) { Text("Open Settings") }
+                Button(onClick = environment.openAppSettings) { Text("Open Settings", textAlign = TextAlign.Center) }
             }
 
             else -> ScannerSurface(

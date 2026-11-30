@@ -200,6 +200,32 @@ class CompanionClient(
 
     suspend fun health(): JsonObject = send(makeRequest("GET", "/api/health"))
 
+    suspend fun pushDeviceStatus(): JsonObject = send(makeRequest("GET", "/api/push/device"))
+
+    suspend fun registerPushDevice(token: String, pairingId: String): JsonObject =
+        send(makeRequest("PUT", "/api/push/device", body = buildJsonObject {
+            put("platform", "fcm")
+            put("token", token)
+            put("pairing", pairingId)
+        }))
+
+    suspend fun unregisterPushDevice() = sendUnit(makeRequest("DELETE", "/api/push/device"))
+
+    suspend fun registerPhoneApps(registration: JsonObject) =
+        sendUnit(makeRequest("PUT", "/api/phones/self", body = registration))
+
+    suspend fun unregisterPhoneApps() =
+        sendUnit(makeRequest("DELETE", "/api/phones/self"))
+
+    suspend fun nextPhoneJob(): PhoneJob? =
+        send<PhoneJobPoll>(makeRequest("GET", "/api/phones/self/jobs"), streamingClient).job
+
+    suspend fun leasePhoneJob(id: String): Boolean =
+        send<PhoneJobLease>(makeRequest("POST", "/api/phones/self/jobs/${segment(id)}/lease")).active
+
+    suspend fun finishPhoneJob(id: String, outcome: JsonObject) =
+        sendUnit(makeRequest("POST", "/api/phones/self/jobs/${segment(id)}/result", body = outcome))
+
     /** Wire support for P1-03; applying the snapshot to a live session is deliberately later. */
     suspend fun connectionMetadata(): CompanionConnectionMetadata =
         send(makeRequest("GET", "/api/companion/endpoints"))
@@ -626,6 +652,29 @@ class CompanionClient(
                 put("text", text)
                 put("threadId", to.threadId)
                 put("sendId", sendId)
+            },
+        ))
+    }
+
+    internal suspend fun sendWidgetReply(
+        botId: String, threadId: String, messageId: String, ref: String, revision: Int, sendId: String,
+        values: JsonObject,
+    ) {
+        if (!isSafeRouteId(threadId) || !isSafeSendId(sendId) ||
+            (ref != "confirm" && ref != "cancel" && !ref.matches(Regex("n[1-9][0-9]{0,2}"))) || revision < 0
+        ) throw APIError.BadUrl
+        sendUnit(makeRequest(
+            "POST",
+            "/api/bots/${safeRouteId(botId)}/messages",
+            body = buildJsonObject {
+                put("threadId", threadId)
+                put("sendId", sendId)
+                put("widgetAction", buildJsonObject {
+                    put("messageId", messageId)
+                    put("ref", ref)
+                    put("rev", revision)
+                    if (values.isNotEmpty()) put("values", values)
+                })
             },
         ))
     }
@@ -1290,3 +1339,13 @@ class CompanionClient(
         private const val PAIR_TIMEOUT_SECONDS = 8L
     }
 }
+
+
+@kotlinx.serialization.Serializable
+data class PhoneJob(val id: String, val tool: String, val expiresAt: Long)
+
+@kotlinx.serialization.Serializable
+private data class PhoneJobPoll(val job: PhoneJob? = null)
+
+@kotlinx.serialization.Serializable
+private data class PhoneJobLease(val active: Boolean)

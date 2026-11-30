@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
@@ -183,6 +185,15 @@
                 <data android:mimeType="application/vnd.oasis.opendocument.presentation" />
             </intent-filter>
         </activity>
+        <receiver
+            android:name=".NeedsYouWidgetProvider"
+            android:exported="false"
+            android:label="@string/widget_needs_you">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/needs_you_widget" />
+        </receiver>
         <!--
           The 25-second linger anchor (iOS buys the same window with
           beginBackgroundTask). An ordinary started service: no intent filter,

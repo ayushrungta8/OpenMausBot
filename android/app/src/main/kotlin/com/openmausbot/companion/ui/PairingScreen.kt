@@ -1,5 +1,6 @@
 package com.openmausbot.companion.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -7,6 +8,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -202,6 +204,26 @@ fun PairingScreen(onCancel: () -> Unit) {
         return
     }
 
+    fun clearConfirmation() {
+        secrets.clear(pending?.handle)
+        pending = null
+        code = ""
+        failure = null
+    }
+
+    BackHandler {
+        if (!pairing) {
+            when {
+                pending != null -> clearConfirmation()
+                showingOtherWays -> {
+                    showingOtherWays = false
+                    failure = null
+                }
+                else -> onCancel()
+            }
+        }
+    }
+
     fun submit(connection: Connection, credential: String, cameFromScanner: Boolean) {
         val selectedHandle = pending?.handle
         val pairRequestId = secrets.pairRequestId(selectedHandle) ?: return
@@ -260,6 +282,7 @@ fun PairingScreen(onCancel: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 24.dp),
         verticalArrangement = Arrangement.spacedBy(24.dp),
@@ -299,10 +322,7 @@ fun PairingScreen(onCancel: () -> Unit) {
                 },
                 onCancel = {
                     haptics.play(HapticCue.SELECT)
-                    pending = null
-                    code = ""
-                    secrets.clear(selected.handle)
-                    failure = null
+                    clearConfirmation()
                 },
             )
         } else {
@@ -346,7 +366,11 @@ fun PairingScreen(onCancel: () -> Unit) {
                 }
                 ManualSection(
                     address = manualAddress,
-                    onAddressChange = { manualAddress = it },
+                    error = failure?.takeIf { it == AddressEdit.INVALID },
+                    onAddressChange = {
+                        manualAddress = it
+                        if (failure == AddressEdit.INVALID) failure = null
+                    },
                     onContinue = {
                         haptics.play(HapticCue.SELECT)
                         failure = null
@@ -361,7 +385,7 @@ fun PairingScreen(onCancel: () -> Unit) {
             }
         }
 
-        failure?.let {
+        failure?.takeUnless { it == AddressEdit.INVALID && selected == null && showingOtherWays }?.let {
             Text(text = it, color = MaterialTheme.colorScheme.error, fontSize = 14.sp)
         }
     }
@@ -500,6 +524,7 @@ private fun DiscoverySection(
 @Composable
 private fun ManualSection(
     address: String,
+    error: String?,
     onAddressChange: (String) -> Unit,
     onContinue: () -> Unit,
 ) {
@@ -507,7 +532,10 @@ private fun ManualSection(
         OutlinedTextField(
             value = address,
             onValueChange = onAddressChange,
-            placeholder = { Text("https://mac.example or 192.168.1.42:8810") },
+            label = { Text("Computer address") },
+            shape = SettingsFieldShape,
+            isError = error != null,
+            supportingText = error?.let { message -> { Text(message) } },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
             modifier = Modifier.fillMaxWidth(),
@@ -544,10 +572,9 @@ private fun CodeSection(
         // same question whether the credential came from a QR code or the six
         // digits are about to be typed.
         Text(confirmation.name, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-        Row(modifier = Modifier.fillMaxWidth()) {
-            Text("Address", color = secondaryTint, fontSize = 15.sp)
-            Spacer(Modifier.weight(1f))
-            Text(confirmation.address, fontSize = 15.sp, fontFamily = FontFamily.Monospace)
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text("Address", color = secondaryTint, style = MaterialTheme.typography.labelMedium)
+            Text(confirmation.address, style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace)
         }
         Text(confirmation.notice, fontSize = 13.sp, color = secondaryTint)
 
@@ -560,18 +587,20 @@ private fun CodeSection(
                 if (pairing) {
                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                 } else {
-                    Text("Pair with this computer")
+                    Text("Pair with this computer", textAlign = TextAlign.Center)
                 }
             }
 
             PairingConfirmation.Step.EnterCode -> {
                 OutlinedTextField(
                     value = code,
+                    shape = SettingsFieldShape,
+                    label = { Text("Pairing code") },
                     onValueChange = onCodeChange,
                     placeholder = { Text("6-digit or ABCD-EFGH-JKLM code") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
-                    textStyle = MaterialTheme.typography.headlineSmall.copy(
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(
                         fontFamily = FontFamily.Monospace,
                         textAlign = TextAlign.Center,
                     ),
@@ -601,7 +630,7 @@ private fun CodeSection(
         }
 
         OutlinedButton(onClick = onCancel, enabled = !pairing, modifier = Modifier.fillMaxWidth()) {
-            Text("Choose a different computer")
+            Text("Choose a different computer", textAlign = TextAlign.Center)
         }
     }
 }

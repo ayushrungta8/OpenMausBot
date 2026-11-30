@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -41,11 +43,13 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -67,10 +71,12 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -81,6 +87,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.openmausbot.companion.R
 import com.openmausbot.companion.core.Chat
 import com.openmausbot.companion.core.AttachedMessageContent
 import com.openmausbot.companion.core.generatedImages
@@ -410,7 +417,7 @@ private fun MessageContent(
     openThread: ((ThreadRef) -> Unit)?,
 ) {
     when (message.kind) {
-        Message.Kind.TEXT -> TextBubble(chat.threadId, message, endsRun, openLink, openAttachment)
+        Message.Kind.TEXT -> TextBubble(chat, message, endsRun, openLink, openAttachment)
         // A structured ask draws its own card: its answers are the model's
         // questions, not an allow/deny a tap could stand for.
         Message.Kind.OPTIONS -> if (QuestionCardRules.drawsQuestionCard(message)) {
@@ -434,6 +441,7 @@ private fun MessageContent(
             detail = message.compaction?.summary ?: message.text.orEmpty(),
         )
         Message.Kind.SCREEN -> ScreenShot(chat.threadId, message)
+        Message.Kind.WIDGET -> ChatWidget(chat, message, openLink)
         // Turn-audit chip (tool list + reply preview). Desktop shows it only
         // behind a "show tool calls" setting Android doesn't have; hide it.
         Message.Kind.DIGEST -> {}
@@ -443,20 +451,29 @@ private fun MessageContent(
         // show, show nothing — a placeholder saying "unsupported" is a worse gap
         // than the gap.
         Message.Kind.UNKNOWN -> if (!message.text.isNullOrEmpty()) {
-            TextBubble(chat.threadId, message, endsRun, openLink, openAttachment)
+            TextBubble(chat, message, endsRun, openLink, openAttachment)
         }
     }
 }
 
 @Composable
 private fun TextBubble(
-    threadId: String,
+    chat: Chat,
     message: Message,
     endsRun: Boolean,
     openLink: ((String, Message) -> Unit)?,
     openAttachment: ((DisplayedMessageAttachment, Message, DownloadedFile?) -> Unit)?,
 ) {
+    val threadId = chat.threadId
     val mine = message.role == Message.Role.USER
+    val outgoing = if (mine) {
+        val colors = MaterialTheme.colorScheme
+        val colorMyMessages by LocalCompanion.current.chatPreferences.colorMyMessages.collectAsState()
+        val dark = colors.surface.luminance() < 0.5f
+        if (colorMyMessages) remember(chat.color, dark) { BubbleColor.outgoing(chat.color, dark) }
+        else BubbleColor.Outgoing(colors.surfaceContainerHigh, colors.onSurface)
+    } else null
+    val foreground = outgoing?.text ?: MaterialTheme.colorScheme.onSurface
     val tail = TranscriptLayout.tail(message, endsRun)
     // A reply that is *entirely* a patch or a table is drawn as one. The gate is
     // in `:core` and it is strict: anything with a sentence in it stays a
@@ -489,10 +506,10 @@ private fun TextBubble(
                     if (bubble) {
                         Modifier
                             .background(
-                                if (mine) BubbleColor.mine else BubbleColor.theirs,
+                                outgoing?.fill ?: BubbleColor.theirs,
                                 SpeechBubbleShape.of(tail),
                             )
-                            .padding(horizontal = 15.dp, vertical = 11.dp)
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
                     } else {
                         Modifier
                     },
@@ -503,21 +520,28 @@ private fun TextBubble(
             // your own bubble is already on your side.
             if (!mine) {
                 message.from?.let {
+                    val accent = Color(MausPalette.argb(it.color))
+                    val labelColor = if (chat is Chat.RoomChat) {
+                        val background = if (bubble) BubbleColor.theirs else MaterialTheme.colorScheme.background
+                        remember(accent, background, foreground) {
+                            BubbleColor.senderLabel(accent, background, foreground)
+                        }
+                    } else accent
                     Text(
                         text = it.name,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color(MausPalette.argb(it.color)),
+                        color = labelColor,
                     )
                 }
             }
             // Voice notes sit above the attachment gallery, as they do on the
             // desktop transcript: the note is the message, not an appendix to it.
             message.voiceNotes.forEach { note ->
-                VoiceNoteAttachmentView(threadId, message, note)
+                VoiceNoteAttachmentView(threadId, message, note, foreground)
             }
             message.generatedImages.forEach { attachment ->
-                SharedAttachmentView(threadId, message, attachment, openAttachment)
+                SharedAttachmentView(threadId, message, attachment, foreground, openAttachment)
             }
             // Bots get markdown, you do not — the same split the desktop makes.
             // Markdown you did not intend is worse than markdown you did: a
@@ -529,7 +553,7 @@ private fun TextBubble(
                 is TranscriptCard.Diff -> DiffCard(card)
                 is TranscriptCard.Table -> DataTableCard(card)
                 null -> if (webhook != null) {
-                    WebhookMessageBody(webhook)
+                    WebhookMessageBody(webhook, foreground)
                 } else if (mine) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         attached.attachments.forEach { attachment ->
@@ -537,6 +561,7 @@ private fun TextBubble(
                                 threadId = threadId,
                                 message = message,
                                 attachment = attachment,
+                                foreground = foreground,
                                 onOpen = openAttachment,
                             )
                         }
@@ -545,7 +570,7 @@ private fun TextBubble(
                                 Text(
                                     text = attached.text,
                                     fontSize = 17.sp,
-                                    color = BubbleColor.mineText,
+                                    color = foreground,
                                 )
                             }
                         }
@@ -569,36 +594,63 @@ private fun SharedAttachmentView(
     threadId: String,
     message: Message,
     attachment: DisplayedMessageAttachment,
+    foreground: Color,
     onOpen: ((DisplayedMessageAttachment, Message, DownloadedFile?) -> Unit)?,
 ) {
     if (attachment.kind == DisplayedMessageAttachment.Kind.IMAGE) {
-        SharedImageAttachment(threadId, message, attachment, onOpen)
+        SharedImageAttachment(threadId, message, attachment, foreground, onOpen)
         return
     }
+    val extension = attachment.name.substringAfterLast('.', "")
+        .takeIf { it.length in 2..5 && it.all { char -> char.isLetterOrDigit() } }
+    val fileType = extension?.uppercase() ?: "File"
+    val largeText = LocalDensity.current.fontScale >= 1.5f
+    val displayName = if (largeText && extension != null) attachment.name.removeSuffix(".$extension")
+        .ifBlank { attachment.name } else attachment.name
     Row(
         modifier = Modifier
             .widthIn(max = 360.dp)
             .clip(RoundedCornerShape(16.dp))
-            .background(BubbleColor.mineText.copy(alpha = 0.10f))
+            .background(foreground.copy(alpha = 0.10f))
             .clickable(enabled = onOpen != null, role = Role.Button) {
                 onOpen?.invoke(attachment, message, null)
             }
-            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .heightIn(min = MIN_TOUCH_TARGET)
+            .padding(horizontal = 10.dp, vertical = 9.dp)
             .semantics { contentDescription = "File attachment: ${attachment.name}. Tap to preview." },
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("FILE", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = BubbleColor.mineText.copy(alpha = 0.68f))
-        Column(modifier = Modifier.weight(1f)) {
+        Box(
+            modifier = Modifier.size(34.dp)
+                .background(foreground.copy(alpha = 0.12f), RoundedCornerShape(11.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_attach_file),
+                contentDescription = null,
+                tint = foreground,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-                attachment.name,
-                fontSize = 14.sp,
+                displayName,
+                style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
-                color = BubbleColor.mineText,
-                maxLines = 1,
+                color = foreground,
+                maxLines = if (largeText) 3 else 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text("Tap to preview", fontSize = 12.sp, color = BubbleColor.mineText.copy(alpha = 0.68f))
+            Text(fileType, style = MaterialTheme.typography.labelSmall, color = foreground)
+        }
+        if (onOpen != null) {
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = foreground,
+                modifier = Modifier.size(17.dp),
+            )
         }
     }
 }
@@ -614,9 +666,9 @@ private fun SharedImageAttachment(
     threadId: String,
     message: Message,
     attachment: DisplayedMessageAttachment,
+    foreground: Color,
     onOpen: ((DisplayedMessageAttachment, Message, DownloadedFile?) -> Unit)?,
 ) {
-    val foreground = if (message.role == Message.Role.USER) BubbleColor.mineText else MaterialTheme.colorScheme.onSurface
     val session = LocalCompanion.current.session
     var attempt by remember(message.id, attachment.path) { mutableStateOf(0) }
     var state by remember(message.id, attachment.path) {
@@ -690,7 +742,7 @@ private fun SharedImageAttachment(
 }
 
 @Composable
-private fun AttachmentLoadFailure(label: String, foreground: Color = BubbleColor.mineText, onRetry: () -> Unit) {
+private fun AttachmentLoadFailure(label: String, foreground: Color, onRetry: () -> Unit) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Icon(
             imageVector = Icons.Filled.Warning,
@@ -698,8 +750,8 @@ private fun AttachmentLoadFailure(label: String, foreground: Color = BubbleColor
             tint = foreground.copy(alpha = 0.70f),
             modifier = Modifier.size(20.dp),
         )
-        Text(label, fontSize = 13.sp, color = foreground.copy(alpha = 0.80f))
-        TextButton(onClick = onRetry) { Text("Retry") }
+        Text(label, fontSize = 13.sp, color = foreground)
+        TextButton(onClick = onRetry) { Text("Retry", color = foreground) }
     }
 }
 
@@ -728,13 +780,14 @@ private fun voiceNoteClock(ms: Long): String {
  * authenticated file route as image thumbnails, but only on first play — a
  * note nobody opens costs no request, and a replay never refetches.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun VoiceNoteAttachmentView(
     threadId: String,
     message: Message,
     note: DisplayedMessageAttachment,
+    foreground: Color,
 ) {
-    val foreground = if (message.role == Message.Role.USER) BubbleColor.mineText else MaterialTheme.colorScheme.onSurface
     val session = LocalCompanion.current.session
     val player = LocalCompanion.current.voiceNotes
     val scope = rememberCoroutineScope()
@@ -802,47 +855,53 @@ private fun VoiceNoteAttachmentView(
             .widthIn(max = 360.dp)
             .clip(RoundedCornerShape(16.dp))
             .background(foreground.copy(alpha = 0.10f))
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(start = 4.dp, end = 11.dp, top = 4.dp, bottom = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .size(28.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primary)
-                .clickable(role = Role.Button) {
-                    when {
-                        playing -> player.pause()
-                        clip is VoiceNoteClipState.Loading -> Unit
-                        active != null && player.resumable(key) ->
-                            if (player.resume() != null) clip = VoiceNoteClipState.Failed
-                        clip is VoiceNoteClipState.Ready ->
-                            startPlayback((clip as VoiceNoteClipState.Ready).data)
-                        else -> loadAndPlay()
-                    }
+        val colors = MaterialTheme.colorScheme
+        val playTint = colors.onPrimary
+        TouchTarget(
+            contentDescription = if (playing) "Pause voice note" else "Play voice note",
+            onClick = {
+                when {
+                    playing -> player.pause()
+                    clip is VoiceNoteClipState.Loading -> Unit
+                    active != null && player.resumable(key) ->
+                        if (player.resume() != null) clip = VoiceNoteClipState.Failed
+                    clip is VoiceNoteClipState.Ready -> startPlayback((clip as VoiceNoteClipState.Ready).data)
+                    else -> loadAndPlay()
                 }
-                .semantics {
-                    contentDescription = if (playing) "Pause voice note" else "Play voice note"
-                },
-            contentAlignment = Alignment.Center,
+            },
         ) {
-            when {
-                clip is VoiceNoteClipState.Loading && active == null ->
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(14.dp),
-                        strokeWidth = 2.dp,
-                        color = Color.White,
+            Box(
+                modifier = Modifier.size(36.dp).background(colors.primary, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                when {
+                    clip is VoiceNoteClipState.Loading && active == null ->
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = playTint,
+                        )
+                    playing -> VoiceNotePauseGlyph(playTint)
+                    else -> Icon(
+                        imageVector = Icons.Filled.PlayArrow,
+                        contentDescription = null,
+                        tint = playTint,
+                        modifier = Modifier.size(20.dp),
                     )
-                playing -> VoiceNotePauseGlyph(Color.White)
-                else -> Icon(
-                    imageVector = Icons.Filled.PlayArrow,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(20.dp),
-                )
+                }
             }
         }
+        val canSeek = active != null && durationMs != null
+        val seekColors = SliderDefaults.colors(
+            activeTrackColor = foreground,
+            inactiveTrackColor = foreground.copy(alpha = 0.30f),
+            disabledActiveTrackColor = foreground.copy(alpha = 0.55f),
+            disabledInactiveTrackColor = foreground.copy(alpha = 0.30f),
+        )
         Slider(
             // The slider works in seconds; without an explicit range Compose clamps
             // it to 0f..1f and scrubs can only land inside the first second.
@@ -855,7 +914,24 @@ private fun VoiceNoteAttachmentView(
                 if (target != null && active != null) player.seek(key, target.toLong())
             },
             // Like the desktop range input: no scrubbing until the length is known.
-            enabled = active != null && durationMs != null,
+            enabled = canSeek,
+            colors = seekColors,
+            thumb = {
+                Box(
+                    Modifier.size(10.dp)
+                        .background(foreground.copy(alpha = if (canSeek) 1f else 0.55f), CircleShape),
+                )
+            },
+            track = { slider ->
+                SliderDefaults.Track(
+                    sliderState = slider,
+                    modifier = Modifier.height(4.dp),
+                    enabled = canSeek,
+                    colors = seekColors,
+                    drawStopIndicator = null,
+                    thumbTrackGapSize = 0.dp,
+                )
+            },
             modifier = Modifier
                 .weight(1f)
                 .semantics { contentDescription = "Seek voice note" },
@@ -863,7 +939,7 @@ private fun VoiceNoteAttachmentView(
         Text(
             voiceNoteClock(positionMs) + " / " + (durationMs?.let(::voiceNoteClock) ?: "--:--"),
             fontSize = 11.sp,
-            color = foreground.copy(alpha = 0.80f),
+            color = foreground,
         )
     }
 }
@@ -1177,7 +1253,11 @@ private fun CardView(chat: Chat, message: Message, haptics: Haptics) {
         }
 
         if (card.isPending) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 // The buttons are the card's own options, never a string
                 // invented here. Session maps the choice to allow/deny/answer.
                 card.options.forEach { option ->
@@ -1343,7 +1423,7 @@ fun StreamingBubble(text: String?, reasoning: String?) {
                 .weight(1f, fill = false)
                 .padding(bottom = SpeechBubble.tailDrop())
                 .background(BubbleColor.theirs, SpeechBubbleShape.of(BubbleTail.LEADING))
-                .padding(horizontal = 15.dp, vertical = 11.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (!reasoning.isNullOrEmpty() && text.isNullOrEmpty()) {
@@ -1408,7 +1488,7 @@ fun WorkingBubble(name: String, color: String) {
             modifier = Modifier
                 .padding(bottom = SpeechBubble.tailDrop())
                 .background(BubbleColor.theirs, SpeechBubbleShape.of(BubbleTail.LEADING))
-                .padding(horizontal = 15.dp, vertical = 11.dp)
+                .padding(horizontal = 14.dp, vertical = 10.dp)
                 .semantics {
                     contentDescription = label
                     liveRegion = LiveRegionMode.Polite

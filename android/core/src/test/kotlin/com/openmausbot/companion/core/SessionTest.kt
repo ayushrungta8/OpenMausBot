@@ -2,6 +2,7 @@ package com.openmausbot.companion.core
 
 import java.net.ConnectException
 import java.net.UnknownHostException
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.CoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -33,6 +34,7 @@ import kotlinx.coroutines.yield
 import kotlinx.serialization.encodeToString
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SessionTest {
@@ -1374,6 +1376,34 @@ class SessionTest {
         assertEquals(Session.Status.Unpaired, session.status.value)
         assertNull(connections.saved)
         assertTrue(tokens.saved.isEmpty())
+    }
+
+    @Test
+    fun replacingAnInFlightSearchDoesNotReportAnError() = runTest {
+        MockWebServer().use { server ->
+            server.start()
+            val connection = requireNotNull(Connection.parse(server.url("/").toString()))
+            val tokens = FakeTokenStore().apply { saved[connection.id] = "tok" }
+            val session = session(
+                connectionStore = FakeConnectionStore(connection),
+                tokenStore = tokens,
+            )
+            session.awaitRestored()
+
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+            val previous = launch { session.search("pix") }
+            runCurrent()
+            assertEquals("/api/search?q=pix&limit=40", server.takeRequest(5, TimeUnit.SECONDS)?.path)
+
+            previous.cancel()
+            previous.join()
+            assertNull(session.actionError)
+
+            server.enqueue(MockResponse().setBody("""{"hits":[]}"""))
+            assertEquals(emptyList(), session.search("pixel"))
+            assertEquals("/api/search?q=pixel&limit=40", server.takeRequest(5, TimeUnit.SECONDS)?.path)
+            assertNull(session.actionError)
+        }
     }
 
     @Test
