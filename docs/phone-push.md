@@ -112,8 +112,14 @@ person.
 
 ## What a push contains
 
-Never message text. The control plane's schema refuses any field that could
-carry it (`400 invalid_request`, not silently dropped).
+Pushes are title-only by default. Android Preview can opt in to a finished
+reply excerpt under Settings → Notifications → Push reply previews. A server
+advertises this option when `OMB_PHONE_PUSH_REPLY_PREVIEWS=1` and an
+installation relay that supports excerpts is configured. Only an opted-in
+Firebase registration can receive the excerpt, which is limited to 160
+characters. Approvals, questions and sign-in requests stay title-only. When
+Android hides sensitive notification content on the lock screen, Preview
+supplies a title-only public version.
 
 | Field | Example | Notes |
 | --- | --- | --- |
