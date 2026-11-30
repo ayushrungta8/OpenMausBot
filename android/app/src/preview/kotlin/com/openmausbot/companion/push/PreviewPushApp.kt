@@ -29,16 +29,23 @@ class PreviewPushApp : OpenMausApp() {
         val firebase = FirebaseMessaging.getInstance()
         appScope.launch {
             ProcessLifecycleOwner.get().lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                combine(session.connection, session.status, refreshedToken) { connection, status, token ->
-                    connection?.id?.takeIf { status == Session.Status.Live } to token
-                }.collectLatest { (pairingId, token) ->
-                    if (pairingId != null) syncPushRegistration(firebase, pairingId, token)
+                combine(
+                    session.connection, session.status, refreshedToken, chatPreferences.pushReplyPreviews,
+                ) { connection, status, token, previews ->
+                    Triple(connection?.id?.takeIf { status == Session.Status.Live }, token, previews)
+                }.collectLatest { (pairingId, token, previews) ->
+                    if (pairingId != null) syncPushRegistration(firebase, pairingId, token, previews)
                 }
             }
         }
     }
 
-    private suspend fun syncPushRegistration(firebase: FirebaseMessaging, pairingId: String, refreshed: String?) {
+    private suspend fun syncPushRegistration(
+        firebase: FirebaseMessaging,
+        pairingId: String,
+        refreshed: String?,
+        previews: Boolean,
+    ) {
         while (true) {
             try {
                 val complete = session.withShareClient(pairingId) { client ->
@@ -50,7 +57,11 @@ class PreviewPushApp : OpenMausApp() {
                         return@withShareClient true
                     }
                     if (status["push"] != JsonPrimitive("on")) return@withShareClient true
-                    val answer = client.registerPushDevice(refreshed ?: firebase.registrationToken(), pairingId)
+                    val answer = client.registerPushDevice(
+                        refreshed ?: firebase.registrationToken(),
+                        pairingId,
+                        replyPreviews = previews.takeIf { status["replyPreviews"] == JsonPrimitive(true) },
+                    )
                     answer["relay"] == JsonPrimitive("registered") || answer["relay"] == JsonPrimitive("off")
                 }
                 if (complete) return
