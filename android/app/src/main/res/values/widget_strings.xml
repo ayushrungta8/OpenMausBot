@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_needs_you">Needs you</string>
+    <string name="widget_open_to_update">Open MausBot to update</string>
+    <string name="widget_nothing_needs_you">You’re all caught up</string>
+    <plurals name="widget_needs_you_count">
+        <item quantity="one">%d conversation needs you</item>
+        <item quantity="other">%d conversations need you</item>
+    </plurals>
+</resources>
