@@ -26,6 +26,47 @@ class ChatPreferencesTest {
     )
 
     @Test
+    fun `haptics default to on and can be turned off persistently`() {
+        val name = "haptic-feedback"
+        val preferences = store(name)
+        assertEquals(true, preferences.hapticsEnabled.value)
+        preferences.setHapticsEnabled(false)
+        assertEquals(false, preferences.hapticsEnabled.value)
+        val reopened = store(name)
+        assertEquals(false, reopened.hapticsEnabled.value)
+        reopened.setHapticsEnabled(true)
+        assertEquals(true, store(name).hapticsEnabled.value)
+    }
+
+    @Test
+    fun `message color and list density preserve defaults and explicit preferences`() {
+        val name = "chat-presentation"
+        val preferences = store(name)
+        assertEquals(true, preferences.colorMyMessages.value)
+        assertEquals(ListDensity.STANDARD, preferences.listDensity.value)
+        preferences.setColorMyMessages(false)
+        preferences.setListDensity(ListDensity.COMPACT)
+        val reopened = store(name)
+        assertEquals(false, reopened.colorMyMessages.value)
+        assertEquals(ListDensity.COMPACT, reopened.listDensity.value)
+    }
+
+    @Test
+    fun `theme follows the system by default and persists explicit choices`() {
+        val name = "appearance-theme"
+        val preferences = store(name)
+        assertEquals(ThemePreference.SYSTEM, preferences.theme.value)
+
+        preferences.setTheme(ThemePreference.DARK)
+        assertEquals(ThemePreference.DARK, preferences.theme.value)
+        val reopened = store(name)
+        assertEquals(ThemePreference.DARK, reopened.theme.value)
+
+        reopened.setTheme(ThemePreference.SYSTEM)
+        assertEquals(ThemePreference.SYSTEM, store(name).theme.value)
+    }
+
+    @Test
     fun `activity detail survives a new preferences instance`() {
         val name = "chat-activity-detail"
         store(name).setActivityDetail(ActivityDetail.HIDDEN)

@@ -12,6 +12,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
@@ -26,7 +27,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.openmausbot.companion.R
 import com.openmausbot.companion.core.BotOverview
 import kotlinx.coroutines.launch
@@ -59,7 +59,7 @@ fun BotOverviewScreen(botId: String, onBack: () -> Unit) {
     suspend fun refresh(showProgress: Boolean = false) {
         if (showProgress) refreshing = true
         try {
-            val loaded = session.loadOverview(botId)
+            val loaded = session.loadOverview(botId, reportError = false)
             failed = loaded == null
             if (loaded != null) overview = loaded
         } finally {
@@ -80,16 +80,7 @@ fun BotOverviewScreen(botId: String, onBack: () -> Unit) {
     val title = OverviewRules.title(name)
 
     Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            HeaderBackButton(onBack)
-            Text(title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-        }
+        SettingsHeader(title, onBack)
         HorizontalDivider()
 
         PullToRefreshBox(
@@ -107,14 +98,32 @@ fun BotOverviewScreen(botId: String, onBack: () -> Unit) {
                 val current = overview
                 when {
                     loading -> Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.fillMaxWidth().padding(20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
+                        CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                        Text("Loading overview…")
                     }
-                    current != null -> OverviewBody(current)
-                    failed -> FormSection(header = null) {
-                        Text(OverviewRules.FAILED, color = secondaryTint)
+                    else -> {
+                        if (failed) {
+                            FormSection(header = null) {
+                                Text(
+                                    if (current == null) OverviewRules.FAILED else "Couldn’t refresh the overview",
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    if (current == null) "Check the connection to your computer and try again."
+                                    else "Showing the last loaded details.",
+                                    color = secondaryTint,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                ActionRow("Try again", enabled = !refreshing) {
+                                    scope.launch { refresh(showProgress = true) }
+                                }
+                            }
+                        }
+                        if (current != null) OverviewBody(current)
                     }
                 }
             }
@@ -124,6 +133,7 @@ fun BotOverviewScreen(botId: String, onBack: () -> Unit) {
 
 @Composable
 private fun OverviewBody(overview: BotOverview) {
+    val instructions = remember(overview.who.soulLead) { OverviewRules.instructions(overview.who.soulLead) }
     FormSection(header = OverviewRules.WHO) {
         Text(overview.who.name, fontWeight = FontWeight.SemiBold)
         if (overview.who.title.isNotBlank()) {
@@ -132,8 +142,10 @@ private fun OverviewBody(overview: BotOverview) {
         if (overview.who.blurb.isNotBlank()) {
             Text(overview.who.blurb)
         }
-        if (overview.who.soulLead.isNotBlank()) {
-            Text(overview.who.soulLead, color = secondaryTint, fontSize = 13.sp)
+        if (instructions.isNotBlank()) {
+            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+            Text("Standing instructions", style = MaterialTheme.typography.labelLarge)
+            Text(instructions, color = secondaryTint, style = MaterialTheme.typography.bodyMedium)
         }
     }
 
@@ -147,18 +159,18 @@ private fun OverviewBody(overview: BotOverview) {
         }
     }
 
-    // No empty-state copy on either phone: the server sends this only when
-    // there is something to say, and an empty list here is just a header
-    // with nothing under it (`ios/App/BotOverviewView.swift:39-43`).
-    FormSection(header = OverviewRules.REACHES) {
-        overview.reaches.forEach { line ->
-            IconNote(text = line, painter = R.drawable.ic_hub)
+    if (overview.reaches.isNotEmpty()) {
+        FormSection(header = OverviewRules.REACHES) {
+            overview.reaches.forEach { line ->
+                IconNote(text = line, painter = R.drawable.ic_hub)
+            }
         }
     }
-
-    FormSection(header = OverviewRules.WONT) {
-        overview.wont.forEach { line ->
-            IconNote(text = line, painter = R.drawable.ic_block)
+    if (overview.wont.isNotEmpty()) {
+        FormSection(header = OverviewRules.WONT) {
+            overview.wont.forEach { line ->
+                IconNote(text = line, painter = R.drawable.ic_block)
+            }
         }
     }
 
@@ -168,11 +180,15 @@ private fun OverviewBody(overview: BotOverview) {
         } else {
             overview.recent.forEach { entry ->
                 Column {
-                    Text(entry.summary)
                     Text(
-                        RelativeStamp.dateAndTime(entry.at),
+                        OverviewRules.changeSummary(entry.summary),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        RelativeStamp.dateAndTime(entry.at, keepTimeTogether = true),
                         color = secondaryTint,
-                        fontSize = 12.sp,
+                        style = MaterialTheme.typography.bodySmall,
                     )
                 }
             }

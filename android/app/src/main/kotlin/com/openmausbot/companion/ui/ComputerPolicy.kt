@@ -1,6 +1,9 @@
 package com.openmausbot.companion.ui
 
 import com.openmausbot.companion.core.Bot
+import com.openmausbot.companion.core.Session
+
+internal enum class ComputerPreview { IDLE, CONNECTING, WAITING, LIVE, LAST_FRAME, UNAVAILABLE, INVALID_FRAME }
 
 /**
  * A bot's computer, watch-only — the rules behind `ios/App/ComputerView.swift`.
@@ -11,14 +14,12 @@ import com.openmausbot.companion.core.Bot
  * what it is doing, not to do it yourself on a screen the size of a playing card.
  */
 object ComputerPolicy {
-    const val IDLE_EXPLANATION = "This bot's computer is only captured while it is working."
     const val CONFIRM_TITLE = "Open live cloud desktop?"
     const val CONFIRM_MESSAGE =
         "This gives this phone full control of the cloud computer, including anything " +
             "signed in inside it."
     const val VNC_NOTE =
-        "Interactive VNC session. Access must be enabled for this phone in the computer's " +
-            "Phone settings."
+        "Allow this phone in the computer’s Phone settings."
     const val OPEN_DESKTOP = "Open live cloud desktop"
 
     /**
@@ -31,18 +32,22 @@ object ComputerPolicy {
     fun showsCloudDesktop(bot: Bot): Boolean =
         bot.computer == "cloud" && bot.cloudBackend != "vps"
 
-    /**
-     * Busy is the difference between "the picture is a moment old" and "the
-     * picture is however it was left" — worth saying, because a still frame looks
-     * identical either way.
-     */
-    fun statusLabel(bot: Bot): String = if (bot.busy == true) "Preview" else "Idle"
+    internal fun preview(
+        bot: Bot,
+        status: Session.Status,
+        hasImage: Boolean,
+        invalidFrame: Boolean = false,
+    ): ComputerPreview = when {
+        hasImage && (status != Session.Status.Live || isIdle(bot)) -> ComputerPreview.LAST_FRAME
+        hasImage -> ComputerPreview.LIVE
+        status == Session.Status.Connecting -> ComputerPreview.CONNECTING
+        status != Session.Status.Live -> ComputerPreview.UNAVAILABLE
+        invalidFrame -> ComputerPreview.INVALID_FRAME
+        isIdle(bot) -> ComputerPreview.IDLE
+        else -> ComputerPreview.WAITING
+    }
 
-    fun waitingHeadline(bot: Bot): String =
-        if (bot.busy == true) "Waiting for a frame…" else "Nothing to show yet"
-
-    /** An idle bot is not being screenshotted at all, so say so. */
-    fun explainsIdle(bot: Bot): Boolean = bot.busy != true
+    fun isIdle(bot: Bot): Boolean = bot.busy != true
 }
 
 /**

@@ -1,8 +1,10 @@
 package com.openmausbot.companion.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -15,16 +17,14 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.openmausbot.companion.core.QueuedSend
 
 /**
@@ -45,6 +45,7 @@ import com.openmausbot.companion.core.QueuedSend
  * them.
  */
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 fun QueuedSendRow(
     send: QueuedSend,
     /**
@@ -63,71 +64,43 @@ fun QueuedSendRow(
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(
+    Column(
         modifier = modifier
             .clip(RoundedCornerShape(18.dp))
-            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
-            .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 3.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
+        Text("Queued", style = MaterialTheme.typography.labelLarge, color = secondaryTint)
         Text(
             text = send.text,
-            fontSize = 15.sp,
+            style = MaterialTheme.typography.bodyMedium,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
         )
-        if (onSteer != null) {
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
-                    .clickable(enabled = !steering, role = Role.Button, onClick = onSteer)
-                    .padding(horizontal = 11.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (steering) {
-                    CircularProgressIndicator(
-                        strokeWidth = 1.5.dp,
-                        modifier = Modifier.size(12.dp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Send,
-                        contentDescription = null,
-                        modifier = Modifier.size(13.dp),
-                    )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (onSteer != null) {
+                TextButton(onClick = onSteer, enabled = !steering) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (steering) {
+                            CircularProgressIndicator(strokeWidth = 1.5.dp, modifier = Modifier.size(14.dp))
+                        } else {
+                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                        Text(if (steering) "Stopping…" else "Stop & send", fontWeight = FontWeight.Medium)
+                    }
                 }
-                Text(
-                    text = if (steering) "Steering…" else "Steer",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                )
+            }
+            TouchTarget(onClick = onEdit, contentDescription = "Edit this queued message") {
+                Icon(Icons.Filled.Edit, contentDescription = null, tint = secondaryTint, modifier = Modifier.size(18.dp))
+            }
+            TouchTarget(onClick = onCancel, contentDescription = "Delete this queued message") {
+                Icon(Icons.Filled.Delete, contentDescription = null, tint = secondaryTint, modifier = Modifier.size(18.dp))
             }
         }
-        Icon(
-            imageVector = Icons.Filled.Edit,
-            contentDescription = "Edit this queued message",
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier
-                .clip(RoundedCornerShape(50))
-                .clickable(role = Role.Button, onClick = onEdit)
-                .padding(6.dp)
-                .size(16.dp),
-        )
-        Icon(
-            imageVector = Icons.Filled.Delete,
-            contentDescription = "Delete this queued message",
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier
-                .clip(RoundedCornerShape(50))
-                .clickable(role = Role.Button, onClick = onCancel)
-                .padding(6.dp)
-                .size(16.dp),
-        )
     }
 }
 
