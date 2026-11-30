@@ -1,6 +1,7 @@
 package com.openmausbot.companion.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -36,6 +38,7 @@ import com.openmausbot.companion.core.OnboardingPairingState
 import com.openmausbot.companion.core.OnboardingRoute
 import com.openmausbot.companion.core.OnboardingRouter
 import com.openmausbot.companion.core.Session
+import com.openmausbot.companion.storage.ThemePreference
 import kotlinx.coroutines.launch
 
 /**
@@ -60,6 +63,7 @@ import kotlinx.coroutines.launch
 fun CompanionRoot(
     pendingNotification: NotificationTarget?,
     onPendingTargetConsumed: (NotificationTarget) -> Unit,
+    onThemeChanged: (isDark: Boolean) -> Unit = {},
 ) {
     val environment = LocalCompanion.current
     val session = environment.session
@@ -73,6 +77,7 @@ fun CompanionRoot(
     val invite by session.pairingInvite.collectAsState()
     val restoreState by session.restoreState.collectAsState()
     val notificationAccess by environment.notifications.access.collectAsState()
+    val theme by environment.chatPreferences.theme.collectAsState()
     val welcomeSeen by onboarding.welcomeSeen.collectAsState()
     val notificationPromptSeen by onboarding.notificationPromptSeen.collectAsState()
     val notificationPending by onboarding.notificationPending.collectAsState()
@@ -192,13 +197,19 @@ fun CompanionRoot(
         tapCoordinator.onPending(session, target, onPendingTargetConsumed)
     }
 
-    CompanionTheme {
+    val darkTheme = when (theme) {
+        ThemePreference.SYSTEM -> isSystemInDarkTheme()
+        ThemePreference.LIGHT -> false
+        ThemePreference.DARK -> true
+    }
+    SideEffect { onThemeChanged(darkTheme) }
+    CompanionTheme(darkTheme = darkTheme) {
         // One place for system insets: the app draws edge to edge, and every
         // screen wants the same answer — keep content clear of the status bar,
         // the gesture bar, and the keyboard.
         Box(modifier = Modifier.fillMaxSize()) {
-            Surface(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
-                Box(modifier = Modifier.fillMaxSize()) {
+            Surface(modifier = Modifier.fillMaxSize()) {
+                Box(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
                     when (route) {
                         OnboardingRoute.WELCOME -> WelcomeScreen(
                             onConnect = ::startPairing,
@@ -349,6 +360,7 @@ private fun PairedScreen(
     onCommit: (NotificationTapCoordinator.Resolution, CompanionNavigator) -> Unit,
 ) {
     val navigator = rememberCompanionNavigator(bondGeneration)
+    val botCreation = rememberHomeBotCreation(bondGeneration)
 
     // Session already resolved the exact task; the coordinator records the
     // stack and consumes in one commit — keyed on generation so a superseded
@@ -360,45 +372,61 @@ private fun PairedScreen(
 
     BackHandler(enabled = navigator.canGoBack) { navigator.pop() }
 
-    when (val destination = navigator.current) {
-        Destination.Roster -> RosterScreen(navigator)
-        Destination.Settings -> SettingsScreen(
-            onBack = navigator::pop,
-            onOpenRoutines = { navigator.push(Destination.Routines) },
-            onOpenConnectedApps = { navigator.push(Destination.ConnectedApps) },
-            onOpenVoice = { navigator.push(Destination.Voice) },
-        )
-        Destination.Routines -> TasksRoutinesScreen(
-            onBack = navigator::pop,
-            // A receipt's "Open task" pushes the chat above this screen, the way
-            // iOS appends it to the same navigation path.
-            onOpenChat = navigator::open,
-        )
-        Destination.ConnectedApps -> ConnectedAppsScreen(onBack = navigator::pop)
-        Destination.Voice -> VoiceSettingsScreen(onBack = navigator::pop)
-        // One branch for both shapes of chat address, so a notification's thread
-        // becoming an addressed chat re-reads the same screen instead of
-        // rebuilding it.
-        is Destination.Conversation -> ChatScreen(
-            destination = destination,
-            onResolved = { target ->
-                navigator.selectTask(destination, target)
-            },
-            onBack = navigator::pop,
-            onOpenComputer = { navigator.push(Destination.Computer(it)) },
-            onOpenOverview = { navigator.push(Destination.Overview(it)) },
-            // Push Computer keeps the chat under the top; pop to roster does not.
-            retainsDraft = navigator::retainsChatDraft,
-            onOpenChat = navigator::open,
-        )
-        is Destination.Computer -> ComputerScreen(
-            botId = destination.botId,
-            onBack = navigator::pop,
-        )
-        is Destination.Overview -> BotOverviewScreen(
-            botId = destination.botId,
-            onBack = navigator::pop,
-        )
+    val destination = navigator.current
+    val tasksTab = destination == Destination.Routines &&
+        navigator.stack.size == 2 && navigator.stack.first() == Destination.Roster
+    Column(Modifier.fillMaxSize()) {
+        Box(Modifier.weight(1f)) {
+            when (destination) {
+                Destination.Roster -> RosterScreen(navigator, botCreation)
+                Destination.Settings -> SettingsScreen(
+                    onBack = navigator::pop,
+                    onOpenRoutines = { navigator.push(Destination.Routines) },
+                    onOpenConnectedApps = { navigator.push(Destination.ConnectedApps) },
+                    onOpenVoice = { navigator.push(Destination.Voice) },
+                )
+                Destination.Routines -> TasksRoutinesScreen(
+                    onBack = if (tasksTab) null else navigator::pop,
+                    // A receipt's "Open task" pushes the chat above this screen, the way
+                    // iOS appends it to the same navigation path.
+                    onOpenChat = navigator::open,
+                )
+                Destination.ConnectedApps -> ConnectedAppsScreen(onBack = navigator::pop)
+                Destination.Voice -> VoiceSettingsScreen(onBack = navigator::pop)
+                // One branch for both shapes of chat address, so a notification's thread
+                // becoming an addressed chat re-reads the same screen instead of
+                // rebuilding it.
+                is Destination.Conversation -> ChatScreen(
+                    destination = destination,
+                    onResolved = { target ->
+                        navigator.selectTask(destination, target)
+                    },
+                    onBack = navigator::pop,
+                    onOpenComputer = { navigator.push(Destination.Computer(it)) },
+                    onOpenOverview = { navigator.push(Destination.Overview(it)) },
+                    onOpenVoiceSettings = { navigator.push(Destination.Voice) },
+                    // Push Computer keeps the chat under the top; pop to roster does not.
+                    retainsDraft = navigator::retainsChatDraft,
+                    onOpenChat = navigator::open,
+                )
+                is Destination.Computer -> ComputerScreen(
+                    botId = destination.botId,
+                    onBack = navigator::pop,
+                )
+                is Destination.Overview -> BotOverviewScreen(
+                    botId = destination.botId,
+                    onBack = navigator::pop,
+                )
+            }
+        }
+        if (tasksTab) {
+            WorkspaceTabs(
+                tasksSelected = true,
+                onHome = navigator::pop,
+                onTasks = {},
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+            )
+        }
     }
 }
 
@@ -438,7 +466,7 @@ private fun UnpairedScreen(onPairAgain: () -> Unit, onChooseAnother: (() -> Unit
 @Composable
 fun EmptyState(
     title: String,
-    description: String,
+    description: String? = null,
     modifier: Modifier = Modifier,
     actions: @Composable () -> Unit = {},
 ) {
@@ -454,12 +482,14 @@ fun EmptyState(
             style = MaterialTheme.typography.titleMedium,
             textAlign = TextAlign.Center,
         )
-        Text(
-            text = description,
-            style = MaterialTheme.typography.bodyMedium,
-            color = secondaryTint,
-            textAlign = TextAlign.Center,
-        )
+        if (description != null) {
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodyMedium,
+                color = secondaryTint,
+                textAlign = TextAlign.Center,
+            )
+        }
         actions()
     }
 }

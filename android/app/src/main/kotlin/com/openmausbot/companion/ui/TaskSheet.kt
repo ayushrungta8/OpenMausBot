@@ -2,23 +2,31 @@ package com.openmausbot.companion.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BasicAlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -34,9 +42,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
@@ -150,85 +162,87 @@ fun TaskSheet(
     // A timed snooze can end while the sheet is open; the rows and the Stop
     // snoozing offer must notice without waiting for the next snapshot.
     val now = rememberSnoozeNow(groups.flatMap { it.tasks })
+    val listState = rememberLazyListState()
+    val surfaceColor = MaterialTheme.colorScheme.surfaceContainerLow
+    val snoozing = pendingSnooze?.let { snoozeTarget((current as? Chat.BotChat)?.bot, it) }
+    if (pendingSnooze != null && snoozing == null) {
+        LaunchedEffect(pendingSnooze) {
+            pendingSnooze = null
+            error = null
+        }
+    }
 
-    BasicAlertDialog(
+    // Keep the picker state while showing just one focusable dialog at a time.
+    if (renaming == null && pendingDelete == null && snoozing == null) BasicAlertDialog(
         onDismissRequest = { if (!saving) onDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = true),
+        properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Surface(
-            shape = MaterialTheme.shapes.extraLarge,
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp,
+            modifier = Modifier.padding(horizontal = 20.dp).widthIn(max = 440.dp).fillMaxWidth(),
+            shape = RoundedCornerShape(28.dp),
+            color = surfaceColor,
         ) {
-            Column(modifier = Modifier.padding(vertical = 16.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp)) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
                         text = "${current.name}'s threads",
-                        fontSize = 18.sp,
+                        style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f),
                     )
-                    Icon(
-                        imageVector = Icons.Filled.Add,
+                    ChromeButton(
+                        icon = Icons.Filled.Add,
                         contentDescription = "New thread",
-                        tint = if (TaskRules.canCreate(current)) {
-                            MaterialTheme.colorScheme.onSurface
-                        } else {
-                            secondaryTint.copy(alpha = 0.4f)
-                        },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clickable(enabled = !saving && TaskRules.canCreate(current)) {
-                                saving = true
-                                error = null
-                                scope.launch {
-                                    val created = createTask(session, current, null)
-                                    saving = false
-                                    if (created == null) failed() else {
-                                        onSelectTask(created.target)
-                                        onDismiss()
-                                    }
+                        size = 38.dp,
+                        enabled = !saving && TaskRules.canCreate(current),
+                        onClick = {
+                            saving = true
+                            error = null
+                            scope.launch {
+                                val created = createTask(session, current, null)
+                                saving = false
+                                if (created == null) failed() else {
+                                    onSelectTask(created.target)
+                                    onDismiss()
                                 }
                             }
-                            .padding(12.dp),
+                        },
                     )
                 }
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    ChatAvatar(chat = current, size = 48.dp, state = MausState.IDLE, animated = false)
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(current.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                        Text(TaskRules.subtitle(current), fontSize = 14.sp, color = secondaryTint)
-                    }
-                }
-                Text(
-                    text = TaskRules.CONTEXT_FOOTER,
-                    fontSize = 13.sp,
-                    color = secondaryTint,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
-                )
                 error?.let {
-                    Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+                    Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(vertical = 8.dp))
                 }
 
-                LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 360.dp).drawWithCache {
+                        val edge = 20.dp.toPx().coerceAtMost(size.height)
+                        val top = size.height - edge
+                        val fade = Brush.verticalGradient(
+                            colors = listOf(surfaceColor.copy(alpha = 0f), surfaceColor),
+                            startY = top,
+                            endY = size.height,
+                        )
+                        onDrawWithContent {
+                            drawContent()
+                            if (listState.canScrollForward && edge > 0f) {
+                                drawRect(fade, topLeft = Offset(0f, top), size = Size(size.width, edge))
+                            }
+                        }
+                    },
+                    state = listState,
+                    contentPadding = PaddingValues(bottom = 8.dp),
+                ) {
                     groups.forEach { group ->
                         group.project?.let { project ->
                             item(key = group.id) {
                                 Text(
                                     "${project.emoji ?: "📁"} ${project.name}", color = secondaryTint,
-                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                                    modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
                                 )
                             }
                         }
@@ -274,7 +288,7 @@ fun TaskSheet(
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = secondaryTint,
-                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                                modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
                             )
                         }
                         items(archived, key = { it.threadId }) { task ->
@@ -310,13 +324,19 @@ fun TaskSheet(
                     }
                 }
 
+                if (listState.canScrollBackward || listState.canScrollForward) {
+                    HorizontalDivider()
+                }
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
                     horizontalArrangement = Arrangement.End,
                 ) {
-                    TextButton(onClick = onDismiss, enabled = !saving) { Text("Done") }
+                    TextButton(
+                        onClick = onDismiss,
+                        enabled = !saving,
+                        modifier = Modifier.widthIn(min = MIN_TOUCH_TARGET),
+                        contentPadding = PaddingValues(0.dp),
+                    ) { Text("Done", maxLines = 1) }
                 }
             }
         }
@@ -332,6 +352,7 @@ fun TaskSheet(
             // An empty rename is allowed: the server labels it the untitled task,
             // and iOS submits the field as typed.
             confirmEnabled = !saving && TaskDialogRules.renameEnabled(current, title),
+            editingEnabled = !saving,
             error = error,
             onConfirm = {
                 val requested = TaskDialogRules.renameTitle(title)
@@ -347,13 +368,23 @@ fun TaskSheet(
         )
     }
     pendingDelete?.let { task ->
+        val cancel = { if (!saving) { pendingDelete = null; error = null } }
         AlertDialog(
-            onDismissRequest = { if (!saving) pendingDelete = null },
-            title = { Text("Delete ${TaskRules.title(task)}?") },
-            text = { Text(error ?: "This conversation will be deleted. Generated files are kept.") },
+            onDismissRequest = cancel,
+            title = { Text("Delete thread?") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(TaskRules.title(task), style = MaterialTheme.typography.titleMedium)
+                    Text("This conversation will be deleted. Generated files are kept.")
+                    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                }
+            },
             confirmButton = {
-                TextButton(enabled = !saving && TaskRules.canDelete(task, current), onClick = {
-                    if (!TaskRules.canDelete(task, current)) return@TextButton
+                Button(enabled = !saving && TaskRules.canDelete(task, current), onClick = {
+                    if (!TaskRules.canDelete(task, current)) return@Button
                     saving = true
                     error = null
                     scope.launch {
@@ -367,23 +398,32 @@ fun TaskSheet(
                             }
                         }
                     }
-                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                }, colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                )) { Text(if (saving) "Deleting…" else "Delete") }
             },
-            dismissButton = { TextButton(enabled = !saving, onClick = { pendingDelete = null; error = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(enabled = !saving, onClick = cancel) { Text("Cancel") } },
         )
     }
 
-    pendingSnooze?.let { threadId ->
+    snoozing?.let { task ->
+        val threadId = task.threadId
         // Resolved from the live record, never the tapped snapshot: a task
         // that started working over SSE disables the actions, and one deleted
         // underneath closes the dialog.
-        val task = snoozeTarget((current as? Chat.BotChat)?.bot, threadId) ?: return@let
         val working = TaskRules.isWorking(task)
+        val cancel = { if (!saving) { pendingSnooze = null; error = null } }
         AlertDialog(
-            onDismissRequest = { if (!saving) pendingSnooze = null },
-            title = { Text("Snooze ${TaskRules.title(task)}") },
+            onDismissRequest = cancel,
+            title = { Text("Snooze thread") },
             text = {
-                Column {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        TaskRules.title(task),
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
                     error?.let {
                         Text(it, color = MaterialTheme.colorScheme.error)
                     }
@@ -409,8 +449,9 @@ fun TaskSheet(
                                         if (snoozed) pendingSnooze = null else failed()
                                     }
                                 },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) { Text(preset.label) }
+                                modifier = Modifier.fillMaxWidth().heightIn(min = MIN_TOUCH_TARGET),
+                                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 8.dp),
+                            ) { Text(preset.label, modifier = Modifier.fillMaxWidth()) }
                         }
                         if (task.isSnoozed(now)) {
                             TextButton(
@@ -427,15 +468,16 @@ fun TaskSheet(
                                         if (woken) pendingSnooze = null else failed()
                                     }
                                 },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) { Text(SnoozeRules.STOP_SNOOZING) }
+                                modifier = Modifier.fillMaxWidth().heightIn(min = MIN_TOUCH_TARGET),
+                                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 8.dp),
+                            ) { Text(SnoozeRules.STOP_SNOOZING, modifier = Modifier.fillMaxWidth()) }
                         }
                     }
                 }
             },
             confirmButton = {},
             dismissButton = {
-                TextButton(enabled = !saving, onClick = { pendingSnooze = null; error = null }) {
+                TextButton(enabled = !saving, onClick = cancel) {
                     Text("Cancel")
                 }
             },
@@ -465,79 +507,72 @@ private fun TaskRow(
     onArchive: ((BotTask) -> Unit)? = null,
     onPin: (BotTask) -> Unit,
 ) {
-    val current = TaskRules.isCurrent(task, chat)
-    val canSwitch = enabled && TaskRules.canSwitch(task, chat)
+    var menuOpen by remember { mutableStateOf(false) }
+    val title = TaskRules.title(task)
     val canDelete = enabled && TaskRules.canDelete(task, chat)
-    val canArchive = enabled && TaskRules.canArchive(task, chat)
+    fun runAction(action: () -> Unit) {
+        menuOpen = false
+        action()
+    }
 
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = canSwitch, onClick = onSwitch)
-            .padding(horizontal = 20.dp, vertical = 10.dp),
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        BotThreadRow(task, selected = current, modifier = Modifier.weight(1f), now = now, queued = queued)
-
-        val pinLabel = if (task.pinned == true) "Unpin" else "Pin"
-        Text(
-            text = pinLabel,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            color = if (enabled) secondaryTint else secondaryTint.copy(alpha = 0.4f),
-            modifier = Modifier
-                .clickable(enabled = enabled) { onPin(task) }
-                .semantics { contentDescription = "$pinLabel ${TaskRules.title(task)}" }
-                .padding(horizontal = 8.dp),
+        BotThreadRow(
+            task,
+            selected = TaskRules.isCurrent(task, chat),
+            modifier = Modifier.weight(1f)
+                .heightIn(min = MIN_TOUCH_TARGET)
+                .clickable(enabled = enabled && TaskRules.canSwitch(task, chat), onClick = onSwitch)
+                .padding(vertical = 9.dp),
+            now = now,
+            queued = queued,
+            titleMaxLines = if (LocalDensity.current.fontScale >= 1.5f) 3 else 2,
         )
 
-        if (onArchive != null) {
-            val label = if (task.isArchived) "Unarchive" else "Archive"
-            Text(
-                text = label,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                color = if (canArchive) secondaryTint else secondaryTint.copy(alpha = 0.4f),
-                modifier = Modifier
-                    .clickable(enabled = canArchive) { onArchive(task) }
-                    .semantics { contentDescription = "$label ${TaskRules.title(task)}" }
-                    .padding(horizontal = 8.dp),
+        Box {
+            ChromeButton(
+                icon = Icons.Filled.MoreVert,
+                contentDescription = "Actions for $title",
+                size = 38.dp,
+                tint = secondaryTint,
+                enabled = enabled,
+                onClick = { menuOpen = true },
             )
+            CompanionDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(
+                    text = { Text(if (task.pinned == true) "Unpin" else "Pin") },
+                    enabled = enabled,
+                    onClick = { runAction { onPin(task) } },
+                )
+                if (onArchive != null) {
+                    DropdownMenuItem(
+                        text = { Text(if (task.isArchived) "Unarchive" else "Archive") },
+                        enabled = enabled && TaskRules.canArchive(task, chat),
+                        onClick = { runAction { onArchive(task) } },
+                    )
+                }
+                DropdownMenuItem(
+                    text = { Text("Rename") },
+                    enabled = enabled && TaskRules.canRename(chat),
+                    onClick = { runAction(onRename) },
+                )
+                if (onSnooze != null) {
+                    DropdownMenuItem(
+                        text = { Text("Snooze") },
+                        enabled = enabled && !TaskRules.isWorking(task),
+                        onClick = { runAction(onSnooze) },
+                    )
+                }
+                DropdownMenuItem(
+                    text = { Text("Delete", color = if (canDelete) MaterialTheme.colorScheme.error else secondaryTint) },
+                    enabled = canDelete,
+                    onClick = { runAction(onDelete) },
+                )
+            }
         }
-
-        Icon(
-            imageVector = Icons.Filled.Edit,
-            contentDescription = "Rename ${TaskRules.title(task)}",
-            tint = secondaryTint,
-            modifier = Modifier
-                .size(48.dp)
-                .clickable(enabled = enabled && TaskRules.canRename(chat), onClick = onRename)
-                .padding(14.dp),
-        )
-
-        if (onSnooze != null) {
-            Icon(
-                imageVector = Icons.Filled.Notifications,
-                contentDescription = "Snooze ${TaskRules.title(task)}",
-                tint = if (enabled && !TaskRules.isWorking(task)) secondaryTint
-                else secondaryTint.copy(alpha = 0.4f),
-                modifier = Modifier
-                    .size(48.dp)
-                    .clickable(enabled = enabled && !TaskRules.isWorking(task), onClick = onSnooze)
-                    .padding(14.dp),
-            )
-        }
-
-        Icon(
-            imageVector = Icons.Filled.Delete,
-            contentDescription = "Delete ${TaskRules.title(task)}",
-            tint = if (canDelete) MaterialTheme.colorScheme.error else secondaryTint.copy(alpha = 0.4f),
-            modifier = Modifier
-                .size(48.dp)
-                .clickable(enabled = canDelete, onClick = onDelete)
-                .padding(14.dp),
-        )
     }
 }
 
@@ -588,6 +623,7 @@ private fun TaskTitleDialog(
     onTitleChange: (String) -> Unit,
     confirmText: String,
     confirmEnabled: Boolean,
+    editingEnabled: Boolean,
     error: String? = null,
     onConfirm: () -> Unit,
     onCancel: () -> Unit,
@@ -596,20 +632,26 @@ private fun TaskTitleDialog(
         onDismissRequest = onCancel,
         title = { Text(heading) },
         text = {
-            Column {
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 OutlinedTextField(
-                value = title,
-                onValueChange = onTitleChange,
-                label = { Text(label) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
+                    value = title,
+                    onValueChange = onTitleChange,
+                    label = { Text(label) },
+                    enabled = editingEnabled,
+                    maxLines = 4,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
                 )
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         },
         confirmButton = {
-            TextButton(onClick = onConfirm, enabled = confirmEnabled) { Text(confirmText) }
+            Button(onClick = onConfirm, enabled = confirmEnabled) { Text(confirmText) }
         },
-        dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onCancel, enabled = editingEnabled) { Text("Cancel") } },
     )
 }

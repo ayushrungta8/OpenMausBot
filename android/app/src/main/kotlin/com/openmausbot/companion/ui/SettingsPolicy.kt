@@ -1,10 +1,18 @@
 package com.openmausbot.companion.ui
 
+import com.openmausbot.companion.core.APIError
 import com.openmausbot.companion.core.Connection
 import com.openmausbot.companion.core.Session
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+
+internal fun writeFailureText(error: Throwable, fallback: String): String {
+    if (error is APIError.Status && error.code in 500..599 && error.serverMessage.isNullOrBlank()) {
+        return fallback
+    }
+    return error.message?.takeIf { it.isNotBlank() } ?: fallback
+}
 
 /**
  * What little the phone gets to configure — `ios/App/SettingsView.swift`.
@@ -15,9 +23,8 @@ import kotlinx.coroutines.flow.asStateFlow
  */
 object SettingsPolicy {
     const val NOTIFICATIONS_FOOTER =
-        "Approvals and finished work appear while MausBot is connected, including " +
-            "frames replayed after a short background pause. Closed-app push needs a " +
-            "separate push-relay release that does not exist yet."
+        "Alerts arrive while this phone is connected to your computer. " +
+            "Turn on Stay connected in Settings to keep the connection in the background."
 
     const val WORKSPACE_FOOTER =
         "Routine schedules are safe to manage here. Provider keys, webhook secrets, " +
