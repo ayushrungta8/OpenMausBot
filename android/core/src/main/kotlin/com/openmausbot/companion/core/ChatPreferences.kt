@@ -144,7 +144,7 @@ internal fun previewText(message: Message): String = when (message.kind) {
     Message.Kind.SCREEN -> "Screenshot"
     Message.Kind.DIGEST -> ""
     Message.Kind.COMPACTION -> message.compaction?.chipText ?: message.text.orEmpty()
-    Message.Kind.UNKNOWN -> message.text.orEmpty()
+    Message.Kind.WIDGET, Message.Kind.UNKNOWN -> message.text.orEmpty()
 }
 
 /**
