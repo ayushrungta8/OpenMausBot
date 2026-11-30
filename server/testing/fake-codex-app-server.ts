@@ -756,6 +756,10 @@ process.stdin.on("data", (chunk) => {
         }
         out({ jsonrpc: "2.0", id: msg.id, result: {} });
         break;
+      case "thread/approveGuardianDeniedAction":
+        dump();
+        out({ jsonrpc: "2.0", id: msg.id, result: {} });
+        break;
       case "turn/steer": {
         dump();
         const refused = (message: string) =>
