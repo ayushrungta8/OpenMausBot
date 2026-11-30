@@ -1,7 +1,6 @@
 package com.openmausbot.companion.core
 
 import java.io.IOException
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
@@ -12,7 +11,6 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.decodeFromString
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
 
 data class SSEEvent(val id: String? = null, val data: String)
 
@@ -65,25 +63,24 @@ fun eventStream(
     client: OkHttpClient,
 ): Flow<StreamFrame> = callbackFlow {
     val call = client.newCall(request)
-    val responseRef = AtomicReference<Response?>(null)
     val reader = launch(Dispatchers.IO) {
         try {
-            val response = call.execute()
-            responseRef.set(response)
-            if (response.code != 200) throw APIError.Status(response.code)
-            val body = response.body ?: throw APIError.Transport("The computer sent an empty event stream.")
-            val source = body.source()
-            val parser = SSEParser()
+            call.execute().use { response ->
+                if (response.code != 200) throw APIError.Status(response.code)
+                val body = response.body ?: throw APIError.Transport("The computer sent an empty event stream.")
+                val source = body.source()
+                val parser = SSEParser()
 
-            while (isActive) {
-                val line = source.readUtf8Line() ?: break
-                val event = parser.line(line) ?: continue
-                val frame = runCatching {
-                    CompanionJson.decodeFromString<StreamFrame>(event.data)
-                }.getOrNull() ?: continue
-                send(frame)
+                while (isActive) {
+                    val line = source.readUtf8Line() ?: break
+                    val event = parser.line(line) ?: continue
+                    val frame = runCatching {
+                        CompanionJson.decodeFromString<StreamFrame>(event.data)
+                    }.getOrNull() ?: continue
+                    send(frame)
+                }
+                parser.reset()
             }
-            parser.reset()
             close()
         } catch (_: CancellationException) {
             // A collector leaving the flow deliberately tears down the call.
@@ -91,13 +88,11 @@ fun eventStream(
             close(error)
         } catch (error: IOException) {
             close(APIError.Transport(error.message ?: "Could not reach the computer.", error))
-        } finally {
-            responseRef.getAndSet(null)?.close()
         }
     }
 
     awaitClose {
-        responseRef.getAndSet(null)?.close()
+        // Cancellation interrupts the socket read. The reader owns and closes the body.
         call.cancel()
         reader.cancel()
     }
