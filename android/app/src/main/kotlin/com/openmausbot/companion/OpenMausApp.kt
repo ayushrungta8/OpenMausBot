@@ -37,6 +37,8 @@ class OpenMausApp : Application() {
 
     lateinit var session: Session
         private set
+    lateinit var phoneLocation: PhoneLocation
+        private set
     lateinit var notifications: LocalNotificationPoster
         private set
     lateinit var discovery: NsdDiscovery
@@ -88,6 +90,7 @@ class OpenMausApp : Application() {
             },
             notificationSink = notifications,
         )
+        phoneLocation = PhoneLocation(this, session, appScope)
         avatars = AvatarImageStore(fetch = session::avatarData)
         voicePreview = VoicePreviewPlayer(this)
         voiceNotes = VoiceNotePlayer(this)
