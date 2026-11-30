@@ -1,5 +1,6 @@
 package com.openmausbot.companion.ui
 
+import com.openmausbot.companion.core.APIError
 import com.openmausbot.companion.core.Connection
 import com.openmausbot.companion.core.ExportedTranscript
 import com.openmausbot.companion.core.Session
@@ -10,6 +11,14 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 class SettingsPolicyTest {
+
+    @Test
+    fun `writes use retry copy for generic server errors and retain actionable errors`() {
+        val retry = "Couldn’t save the routine. Try again."
+        assertEquals(retry, writeFailureText(APIError.Status(503), retry))
+        assertEquals("Choose a bot.", writeFailureText(APIError.Status(422, "Choose a bot."), retry))
+        assertEquals("Reconnect to your computer.", writeFailureText(APIError.Transport("Reconnect to your computer."), retry))
+    }
 
     @Test
     fun `every connection state has words for it`() {

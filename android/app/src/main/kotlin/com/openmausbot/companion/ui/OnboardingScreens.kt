@@ -65,12 +65,7 @@ object OnboardingCopy {
 
     const val NOTIFICATIONS_TITLE = "Stay in the loop"
 
-    /**
-     * The limit is stated here rather than softened, and it is the same sentence
-     * Settings shows, from [SettingsPolicy.NOTIFICATIONS_FOOTER]: someone
-     * deciding whether to grant this should be told what it can and cannot do
-     * before the system sheet appears, not after.
-     */
+    /** Explain delivery before Android asks for permission. */
     const val NOTIFICATIONS_BODY = SettingsPolicy.NOTIFICATIONS_FOOTER
     const val NOTIFICATIONS_APPROVALS = "Approvals that are waiting for you"
     const val NOTIFICATIONS_FINISHED = "Finished work and important updates"
@@ -89,7 +84,7 @@ fun WelcomeScreen(onConnect: () -> Unit, onSkip: () -> Unit) {
     OnboardingLayout(
         actions = {
             Button(onClick = onConnect, modifier = Modifier.fillMaxWidth()) {
-                Text(OnboardingCopy.WELCOME_CONNECT)
+                Text(OnboardingCopy.WELCOME_CONNECT, textAlign = TextAlign.Center)
             }
             TextButton(onClick = onSkip, modifier = Modifier.fillMaxWidth()) {
                 Text(OnboardingCopy.NOT_NOW)
@@ -159,7 +154,7 @@ fun UnpairedHomeScreen(onConnect: () -> Unit, onOpenSettings: () -> Unit) {
         OnboardingLayout(
             actions = {
                 Button(onClick = onConnect, modifier = Modifier.fillMaxWidth()) {
-                    Text(OnboardingCopy.UNPAIRED_HOME_CONNECT)
+                    Text(OnboardingCopy.UNPAIRED_HOME_CONNECT, textAlign = TextAlign.Center)
                 }
             },
         ) {
@@ -209,9 +204,15 @@ fun NotificationOnboardingScreen(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 if (enabling) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Text("Waiting for Android…", textAlign = TextAlign.Center)
+                    }
                 } else {
-                    Text(OnboardingCopy.NOTIFICATIONS_ENABLE)
+                    Text(OnboardingCopy.NOTIFICATIONS_ENABLE, textAlign = TextAlign.Center)
                 }
             }
             TextButton(

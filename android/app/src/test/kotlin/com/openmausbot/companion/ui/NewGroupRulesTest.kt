@@ -58,24 +58,21 @@ class NewGroupRulesTest {
 
     @Test
     fun `create needs at least one member`() {
-        assertFalse(NewGroupRules.canCreate(emptySet(), creating = false))
-        assertTrue(NewGroupRules.canCreate(setOf("bot-1"), creating = false))
-        assertTrue(NewGroupRules.canCreate(setOf("bot-1", "bot-3"), creating = false))
+        assertFalse(NewGroupRules.canCreate(emptyList(), creating = false))
+        assertTrue(NewGroupRules.canCreate(listOf("bot-1"), creating = false))
+        assertTrue(NewGroupRules.canCreate(listOf("bot-1", "bot-3"), creating = false))
     }
 
     @Test
     fun `create goes quiet while a room is already being made`() {
-        assertFalse(NewGroupRules.canCreate(setOf("bot-1"), creating = true))
+        assertFalse(NewGroupRules.canCreate(listOf("bot-1"), creating = true))
     }
 
     @Test
-    fun `a selection the fleet has dropped still leaves create lit, as on iOS`() {
-        // `NewGroupSheet.swift:67` disables Create on the raw set and recomputes
-        // the members only at press time, so a pick that has left the fleet keeps
-        // the button lit over a request that goes out empty. Pinned as the source
-        // behaves, not as this port would prefer.
+    fun `create is disabled if no selected bots are still available`() {
         val bots = NewGroupRules.selectable(fleet)
-        assertEquals(emptyList(), NewGroupRules.members(bots, setOf("bot-2")))
-        assertTrue(NewGroupRules.canCreate(setOf("bot-2"), creating = false))
+        val available = NewGroupRules.members(bots, setOf("bot-2"))
+        assertEquals(emptyList(), available)
+        assertFalse(NewGroupRules.canCreate(available, creating = false))
     }
 }

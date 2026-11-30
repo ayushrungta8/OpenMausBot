@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -450,21 +451,19 @@ internal fun FilePreviewSheet(
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
             Column(modifier = Modifier.fillMaxSize().systemBarsPadding()) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                        .padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TextButton(onClick = onDismiss) { Text("Done") }
                     Text(
                         text = item.filename,
-                        fontSize = 17.sp,
+                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
+                        maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
                     )
-                    TextButton(onClick = { actionError = onShare() }) { Text("Share") }
-                    TextButton(onClick = { actionError = onOpen() }) { Text("Open") }
+                    TextButton(onClick = onDismiss) { Text("Done") }
                 }
                 HorizontalDivider()
                 actionError?.let { message ->
@@ -475,45 +474,55 @@ internal fun FilePreviewSheet(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                     )
                 }
-                when (item.kind) {
-                    FilePreviewKind.IMAGE -> FullScreenImage(item)
-                    FilePreviewKind.MARKDOWN -> {
-                        val text = remember(item.file.absolutePath) { FilePreviewRules.text(item.data) }
-                        SelectionContainer(modifier = Modifier.weight(1f)) {
-                            MarkdownText(
-                                source = text,
-                                openLink = { raw ->
-                                    val web = LocalMessageLink.resolve(raw) as? LocalMessageLink.Web
-                                    if (web == null) {
-                                        actionError = "Open links to other computer files from the original message."
-                                    } else {
-                                        runCatching { uriHandler.openUri(web.url) }
-                                            .onFailure { actionError = "That link couldn't be opened on this phone." }
-                                    }
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .verticalScroll(rememberScrollState())
-                                    .padding(20.dp),
-                            )
+                Box(Modifier.fillMaxWidth().weight(1f)) {
+                    when (item.kind) {
+                        FilePreviewKind.IMAGE -> FullScreenImage(item)
+                        FilePreviewKind.MARKDOWN -> {
+                            val text = remember(item.file.absolutePath) { FilePreviewRules.text(item.data) }
+                            SelectionContainer(modifier = Modifier.fillMaxSize()) {
+                                MarkdownText(
+                                    source = text,
+                                    openLink = { raw ->
+                                        val web = LocalMessageLink.resolve(raw) as? LocalMessageLink.Web
+                                        if (web == null) {
+                                            actionError = "Open links to other computer files from the original message."
+                                        } else {
+                                            runCatching { uriHandler.openUri(web.url) }
+                                                .onFailure { actionError = "That link couldn't be opened on this phone." }
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(20.dp),
+                                )
+                            }
                         }
-                    }
-                    FilePreviewKind.TEXT -> {
-                        val text = remember(item.file.absolutePath) { FilePreviewRules.text(item.data) }
-                        SelectionContainer(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = text,
-                                fontSize = 14.sp,
-                                fontFamily = FontFamily.Monospace,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .verticalScroll(rememberScrollState())
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(20.dp),
-                            )
+                        FilePreviewKind.TEXT -> {
+                            val text = remember(item.file.absolutePath) { FilePreviewRules.text(item.data) }
+                            SelectionContainer(modifier = Modifier.fillMaxSize()) {
+                                Text(
+                                    text = text,
+                                    fontSize = 14.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .verticalScroll(rememberScrollState())
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(20.dp),
+                                )
+                            }
                         }
+                        FilePreviewKind.OTHER -> GenericFilePreview(item)
                     }
-                    FilePreviewKind.OTHER -> GenericFilePreview(item)
+                }
+                HorizontalDivider()
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(onClick = { actionError = onShare() }) { Text("Share") }
+                    TextButton(onClick = { actionError = onOpen() }) { Text("Open") }
                 }
             }
         }

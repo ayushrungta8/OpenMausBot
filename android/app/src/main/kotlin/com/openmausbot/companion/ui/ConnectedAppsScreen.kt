@@ -4,17 +4,25 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -55,7 +63,7 @@ import kotlinx.coroutines.launch
  * desktop owns provider credentials and revocation, and the paired phone only
  * starts an authorization flow and reports the inventory it was given.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ConnectedAppsScreen(onBack: () -> Unit) {
     val environment = LocalCompanion.current
@@ -68,6 +76,7 @@ fun ConnectedAppsScreen(onBack: () -> Unit) {
     // Everything typed, and the dialog holding it, outlive a rotation: this
     // Activity is recreated on one, and the catalog behind them is re-fetched.
     var query by rememberSaveable { mutableStateOf("") }
+    var connectedOnly by rememberSaveable { mutableStateOf(false) }
     var loading by remember { mutableStateOf(true) }
     var refreshing by remember { mutableStateOf(false) }
     var aliasTarget by rememberSaveable(stateSaver = AliasTargetSaver) {
@@ -124,20 +133,22 @@ fun ConnectedAppsScreen(onBack: () -> Unit) {
         onPauseOrDispose {}
     }
 
+    val statuses = inventory.statuses
+    val matches = remember(catalog, query, statuses, connectedOnly) {
+        ConnectedAppsPolicy.filterCards(catalog?.cards.orEmpty(), query).filter { card ->
+            !connectedOnly || statuses?.get(card.slug)?.connected == true
+        }
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            HeaderBackButton(onBack)
-            Text("Connected Apps", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            TextButton(
-                onClick = { scope.launch { refresh(showProgress = true) } },
+        SettingsHeader("Connected Apps", onBack) {
+            ChromeButton(
+                icon = Icons.Filled.Refresh,
+                contentDescription = if (refreshing) "Refreshing" else "Refresh",
                 enabled = !refreshing,
-            ) { Text(if (refreshing) "Refreshing…" else "Refresh") }
+                size = 32.dp,
+                onClick = { scope.launch { refresh(showProgress = true) } },
+            )
         }
         HorizontalDivider()
 
@@ -148,46 +159,68 @@ fun ConnectedAppsScreen(onBack: () -> Unit) {
             onRefresh = { scope.launch { refresh(showProgress = true) } },
             modifier = Modifier.fillMaxSize(),
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    label = { Text("Search apps") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                if (inventory.credentialStoreUnreadable) {
-                    CredentialStoreWarning(hasLastKnownInventory = inventory.statuses != null)
-                }
-
-                if (ConnectedAppsPolicy.showSetupNotice(catalog, inventory.credentialStoreUnreadable)) {
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text("Connected apps need setup", fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "Configure Composio on your computer first. Provider credentials are never returned to this phone.",
-                                color = secondaryTint,
-                                fontSize = 13.sp,
-                            )
+                item(key = "app-filters") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            placeholder = { Text("Search apps") },
+                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                            singleLine = true,
+                            shape = SettingsFieldShape,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (statuses != null) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilterChip(selected = !connectedOnly, onClick = { connectedOnly = false }, label = { Text("All apps") })
+                                FilterChip(
+                                    selected = connectedOnly,
+                                    onClick = { connectedOnly = true },
+                                    label = { Text("Connected · ${statuses.values.count { it.connected }}") },
+                                )
+                            }
                         }
                     }
                 }
 
-                ConnectedAppsPolicy.filterCards(catalog?.cards.orEmpty(), query).forEach { card ->
-                    ConnectorCardView(
+                if (inventory.credentialStoreUnreadable) {
+                    item(key = "store-warning") {
+                        CredentialStoreWarning(hasLastKnownInventory = statuses != null)
+                    }
+                }
+                if (statuses == null && !loading && !inventory.credentialStoreUnreadable && catalog?.configured == true) {
+                    item(key = "inventory-unavailable") {
+                        Text("Connection status is unavailable. Refresh to try again.", color = secondaryTint)
+                    }
+                }
+                if (ConnectedAppsPolicy.showSetupNotice(catalog, inventory.credentialStoreUnreadable)) {
+                    item(key = "setup") {
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text("Connected apps need setup", fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "Configure Composio on your computer first. Provider credentials are never returned to this phone.",
+                                    color = secondaryTint,
+                                    fontSize = 13.sp,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                items(matches, key = { "connector-${it.slug}" }) { card ->
+                    ConnectorListRow(
                         card = card,
-                        status = inventory.statuses?.get(card.slug),
-                        hasAuthoritativeInventory = inventory.statuses != null,
+                        status = statuses?.get(card.slug),
+                        hasAuthoritativeInventory = statuses != null,
                         configured = catalog?.configured == true,
                         onConnect = { authorize(card.slug, ConnectedAppsRules.firstAccountAlias) },
                         onAddAccount = {
@@ -197,13 +230,23 @@ fun ConnectedAppsScreen(onBack: () -> Unit) {
                     )
                 }
 
-                if (!loading && catalog?.cards.isNullOrEmpty()) {
-                    Text("No connected apps are available from this computer.", color = secondaryTint)
+                if (!loading && matches.isEmpty()) {
+                    item(key = "empty") {
+                        val message = when {
+                            catalog?.cards.isNullOrEmpty() -> "No connected apps are available from this computer."
+                            query.isNotBlank() -> "No apps match your search."
+                            connectedOnly -> "No apps are connected yet."
+                            else -> "No apps to show."
+                        }
+                        Text(message, color = secondaryTint, modifier = Modifier.padding(vertical = 8.dp))
+                    }
                 }
 
                 if (loading) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                        CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
+                    item(key = "loading") {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                            CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
+                        }
                     }
                 }
             }
@@ -219,6 +262,7 @@ fun ConnectedAppsScreen(onBack: () -> Unit) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = alias,
+                        shape = SettingsFieldShape,
                         onValueChange = { alias = it },
                         label = { Text("Work, Personal, Client…") },
                         singleLine = true,
@@ -262,22 +306,28 @@ private val AliasTargetSaver = listSaver<AliasTarget?, String>(
 private fun CredentialStoreWarning(hasLastKnownInventory: Boolean) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Accounts could not be re-checked", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.tertiary)
+            Text(
+                "Connection status unavailable",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.tertiary,
+            )
             Text(
                 if (hasLastKnownInventory) {
-                    "Showing what was connected last time. Your computer could not open its credential store just now, so these accounts could not be re-checked. Nothing has been disconnected — restarting OpenMausBot on your computer usually clears this."
+                    "Showing the last known connections. Restart OpenMausBot on your computer, then refresh."
                 } else {
-                    "Your computer could not open its credential store, so it cannot say which accounts are connected. Nothing has been disconnected — restarting OpenMausBot on your computer usually clears this."
+                    "Restart OpenMausBot on your computer, then refresh."
                 },
                 color = secondaryTint,
-                fontSize = 13.sp,
+                style = MaterialTheme.typography.bodySmall,
             )
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ConnectorCardView(
+private fun ConnectorListRow(
     card: ConnectorCard,
     status: ConnectorStatus?,
     hasAuthoritativeInventory: Boolean,
@@ -289,53 +339,57 @@ private fun ConnectorCardView(
     val connected = status?.connected == true
     val pending = status?.pending == true
 
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(card.label, fontWeight = FontWeight.SemiBold)
-                    Text(card.blurb, color = secondaryTint, fontSize = 13.sp)
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    card.label,
+                    Modifier.padding(end = 12.dp),
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                when {
+                    pending -> Text("Connecting…", color = secondaryTint, style = MaterialTheme.typography.bodySmall)
+                    connected -> Text("Connected", color = successTint, style = MaterialTheme.typography.bodySmall)
+                    hasAuthoritativeInventory && accounts.isEmpty() -> FilledTonalButton(
+                        onClick = onConnect,
+                        enabled = configured,
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                    ) { Text("Connect") }
                 }
-                if (pending) Text("Connecting…", color = secondaryTint, fontSize = 13.sp)
             }
-
-            when {
-                !hasAuthoritativeInventory -> Text("Connection unknown", color = secondaryTint)
-                accounts.isEmpty() && !connected && !pending -> Button(onClick = onConnect, enabled = configured) {
-                    Text("Connect ${card.label}")
-                }
-                accounts.isEmpty() -> {
-                    Text(if (pending) "Connecting…" else "Connected")
-                    Text(
-                        "Account details are unavailable from this provider. Refresh after authorization finishes.",
-                        color = secondaryTint,
-                        fontSize = 13.sp,
-                    )
-                }
-                else -> {
-                    accounts.forEach { account -> ConnectorAccountRow(account) }
-                    // Kept and disabled at the limit, so the limit is legible
-                    // (`ios/App/ConnectedAppsView.swift:159-163`); hiding the
-                    // button leaves the ceiling to be guessed at.
-                    TextButton(
-                        onClick = onAddAccount,
-                        enabled = ConnectedAppsRules.canAddAnotherAccount(accounts),
-                    ) { Text("Add another account") }
-                }
+            val summary = ConnectedAppsPolicy.summary(card.blurb)
+            if (summary.isNotEmpty()) {
+                Text(summary, color = secondaryTint, style = MaterialTheme.typography.bodySmall)
+            }
+            if (accounts.isNotEmpty()) {
+                accounts.forEach { account -> ConnectorAccountRow(account) }
+                TextButton(
+                    onClick = onAddAccount,
+                    enabled = ConnectedAppsRules.canAddAnotherAccount(accounts),
+                ) { Text("Add another account") }
             }
         }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     }
 }
 
 @Composable
 private fun ConnectorAccountRow(account: ConnectorAccount) {
-    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(account.displayName)
-            Text(ConnectedAppsPolicy.statusLabel(account.status), color = secondaryTint, fontSize = 12.sp)
-            SelectionContainer { Text(account.id, color = secondaryTint, fontSize = 11.sp) }
+    Column(modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 7.dp)) {
+        Text(account.displayName, style = MaterialTheme.typography.bodyMedium)
+        Text(ConnectedAppsPolicy.statusLabel(account.status), color = secondaryTint, style = MaterialTheme.typography.bodySmall)
+        SelectionContainer {
+            Text(account.id, color = secondaryTint, style = MaterialTheme.typography.bodySmall)
         }
-        Text(if (account.isActive) "Active" else "Pending", color = secondaryTint, fontSize = 12.sp)
     }
 }
 
@@ -363,6 +417,15 @@ object ConnectedAppsPolicy {
         status.replace('_', ' ').split(' ').joinToString(" ") { word ->
             word.lowercase().replaceFirstChar(Char::uppercaseChar)
         }
+
+    fun summary(blurb: String): String {
+        val firstSentence = blurb.trim().lineSequence().first().substringBefore(". ")
+        if (firstSentence.length <= 84) return firstSentence
+        val clauseEnd = firstSentence.lastIndexOf(", ", startIndex = 84)
+        val end = if (clauseEnd >= 36) clauseEnd else firstSentence.lastIndexOf(' ', startIndex = 84)
+        if (end <= 0) return firstSentence
+        return firstSentence.take(end).trimEnd(',', ':', ';') + "…"
+    }
 
     fun showSetupNotice(catalog: ConnectorCatalog?, credentialStoreUnreadable: Boolean): Boolean =
         catalog?.configured == false && !credentialStoreUnreadable
