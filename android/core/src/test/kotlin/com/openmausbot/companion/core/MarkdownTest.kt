@@ -6,6 +6,40 @@ import kotlin.test.assertTrue
 
 class MarkdownTest {
     @Test
+    fun tablesKeepAlignmentAndInlineContent() {
+        assertEquals(
+            listOf(
+                MarkdownBlock.Paragraph("Results"),
+                MarkdownBlock.Table(
+                    header = listOf("Name", "Notes", "Count"),
+                    alignments = listOf(TableAlignment.START, TableAlignment.CENTER, TableAlignment.END),
+                    rows = listOf(listOf("**Scout**", "`a|b`", "10"), listOf("Brief", "A | B", "")),
+                ),
+                MarkdownBlock.Paragraph("Next steps"),
+            ),
+            Markdown.blocks("Results\nName | Notes | Count\n:--- | :---: | ---:\n| **Scout** | `a\\|b` | 10 |\nBrief | A \\| B\n\nNext steps"),
+        )
+    }
+
+    @Test
+    fun pipesWithoutMatchingDelimitersStayInProse() {
+        assertEquals(listOf(MarkdownBlock.Paragraph("a | b --- | --- | ---")), Markdown.blocks("a | b\n--- | --- | ---"))
+    }
+
+    @Test
+    fun hardBreaksAndTaskMarkersAreRecognized() {
+        assertEquals(
+            listOf(MarkdownBlock.Paragraph("First\nSecond\nThird"), MarkdownBlock.Bullet(0, "Done", true), MarkdownBlock.Bullet(0, "Open", false)),
+            Markdown.blocks("First  \nSecond\\\nThird\n\n- [x] Done\n- [ ] Open"),
+        )
+    }
+
+    @Test
+    fun longerFencesKeepEmbeddedTripleBackticks() {
+        assertEquals(listOf(MarkdownBlock.Code("md", "```sh\necho hello\n```")), Markdown.blocks("````md\n```sh\necho hello\n```\n````"))
+    }
+
+    @Test
     fun plainTextIsOneParagraph() {
         assertEquals(listOf(MarkdownBlock.Paragraph("just a reply")), Markdown.blocks("just a reply"))
     }
@@ -179,6 +213,7 @@ class MarkdownTest {
         is MarkdownBlock.Heading -> block.text
         is MarkdownBlock.Code -> block.language.orEmpty() + block.text
         is MarkdownBlock.Quote -> block.text
+        is MarkdownBlock.Table -> (listOf(block.header) + block.rows).flatten().joinToString(" ")
         MarkdownBlock.Rule -> ""
     }
 }
