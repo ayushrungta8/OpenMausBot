@@ -11,15 +11,20 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -34,20 +39,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.openmausbot.companion.R
 import com.openmausbot.companion.audio.CallSpeaker
 import com.openmausbot.companion.core.Bot
 import com.openmausbot.companion.core.Chat
-import com.openmausbot.companion.core.Message
+import com.openmausbot.companion.dictation.SpeechDictation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+
+private enum class CallSetup { CHECKING, READY, NEEDS_PROVIDER, NEEDS_VOICE, UNAVAILABLE }
 
 /**
  * Call mode — the bot on the line, on the phone. The port of
@@ -63,7 +70,12 @@ import kotlinx.coroutines.launch
  * announced, not answered by voice; answering them happens in the chat.
  */
 @Composable
-internal fun CallScreen(bot: Bot, onDismiss: () -> Unit) {
+internal fun CallScreen(
+    bot: Bot,
+    onOpenVoiceSettings: (() -> Unit)? = null,
+    onOpenBotSettings: (() -> Unit)? = null,
+    onDismiss: () -> Unit,
+) {
     val environment = LocalCompanion.current
     val session = environment.session
     val microphone = environment.dictation
@@ -75,8 +87,12 @@ internal fun CallScreen(bot: Bot, onDismiss: () -> Unit) {
     val messages = remember(state, current.threadId) { state.visibleTranscript(current.threadId) }
     val transcript by microphone.transcript.collectAsState()
     val microphoneError by microphone.error.collectAsState()
+    val micStarting by microphone.isStarting.collectAsState()
+    val micListening by microphone.isListening.collectAsState()
     val speaking by speaker.isSpeaking.collectAsState()
 
+    var setup by remember { mutableStateOf(CallSetup.CHECKING) }
+    var setupAttempt by remember { mutableStateOf(0) }
     var phase by remember { mutableStateOf(CallPhase.LISTENING) }
     var note by remember { mutableStateOf<String?>(null) }
     // Everything already on screen when the call starts has been read or
@@ -88,14 +104,20 @@ internal fun CallScreen(bot: Bot, onDismiss: () -> Unit) {
 
     fun listen() {
         phase = CallPhase.LISTENING
-        note = null
         microphone.listenForTurn(CallRules.ENDPOINT_GAP_MILLIS) { heard ->
             val said = heard.trim()
             if (said.isEmpty()) {
                 listen()
             } else {
                 phase = CallPhase.SENDING
-                scope.launch { session.send(said, Chat.BotChat(current)) }
+                note = null
+                scope.launch {
+                    if (!session.send(said, emptyList(), Chat.BotChat(current))) {
+                        note = session.actionError ?: "Couldn’t send what you said."
+                        session.actionError = null
+                        if (phase == CallPhase.SENDING) listen()
+                    }
+                }
             }
         }
     }
@@ -108,6 +130,7 @@ internal fun CallScreen(bot: Bot, onDismiss: () -> Unit) {
         sayGeneration += 1
         val mine = sayGeneration
         phase = CallPhase.SPEAKING
+        note = null
         microphone.stop()
         return try {
             val prepared = session.prepareSpeech(text, current.voice)
@@ -137,14 +160,23 @@ internal fun CallScreen(bot: Bot, onDismiss: () -> Unit) {
         }
     }
 
-    LaunchedEffect(Unit) {
-        if (started) return@LaunchedEffect
-        started = true
-        spokenIds += messages.map { it.id }
-        if (current.busy == true) phase = CallPhase.WORKING else listen()
+    LaunchedEffect(setupAttempt) {
+        setup = CallSetup.CHECKING
+        val config = session.configStatus()
+        setup = when {
+            config == null -> CallSetup.UNAVAILABLE
+            !config.isTTSConfigured -> CallSetup.NEEDS_PROVIDER
+            config.canSpeak(current.voice) -> CallSetup.READY
+            else -> CallSetup.NEEDS_VOICE
+        }
+        if (setup == CallSetup.READY) {
+            started = true
+            spokenIds += messages.map { it.id }
+            if (current.busy == true) phase = CallPhase.WORKING else listen()
+        }
     }
 
-    LaunchedEffect(messages, current.busy) {
+    LaunchedEffect(started, messages, current.busy) {
         if (!started) return@LaunchedEffect
         val fresh = messages.filter { it.id !in spokenIds }
         spokenIds += fresh.map { it.id }
@@ -175,8 +207,6 @@ internal fun CallScreen(bot: Bot, onDismiss: () -> Unit) {
             CallAction.None -> Unit
         }
     }
-
-    LaunchedEffect(microphoneError) { microphoneError?.let { note = it } }
 
     fun hangUp() {
         sayGeneration += 1
@@ -212,23 +242,36 @@ internal fun CallScreen(bot: Bot, onDismiss: () -> Unit) {
             animationSpec = infiniteRepeatable(tween(600), RepeatMode.Reverse),
             label = "breathe",
         )
-        val (leftIcon, leftLabel, leftEnabled) = Triple(R.drawable.ic_pan_tool, "Interrupt and speak", phase == CallPhase.SPEAKING)
-        Box(
+        val permissionDenied = microphoneError == SpeechDictation.MIC_DENIED_MESSAGE
+        val phaseLabel = when {
+            setup == CallSetup.CHECKING -> "Checking voice setup…"
+            setup == CallSetup.NEEDS_PROVIDER -> "Voice isn’t set up"
+            setup == CallSetup.NEEDS_VOICE -> "Choose a voice for ${current.name}"
+            setup == CallSetup.UNAVAILABLE -> "Couldn’t check voice setup"
+            phase == CallPhase.LISTENING && permissionDenied -> "Microphone access needed"
+            phase == CallPhase.LISTENING && microphoneError != null -> "Microphone unavailable"
+            phase == CallPhase.LISTENING && micStarting -> "Starting microphone…"
+            phase == CallPhase.LISTENING && !micListening -> "Microphone paused"
+            else -> CallRules.phaseText(phase, current.name)
+        }
+        val avatarSize = if (LocalDensity.current.fontScale >= 1.5f) 112.dp else 152.dp
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.surface)
-                .background(tint.copy(alpha = 0.18f))
+                .background(tint.copy(alpha = 0.12f))
                 .systemBarsPadding(),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Column(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp, vertical = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
             ) {
-                Spacer(Modifier.weight(1f))
                 BotAvatar(
                     bot = current,
-                    size = 160.dp,
+                    size = avatarSize,
                     state = if (phase == CallPhase.SPEAKING) MausState.HAPPY else MausState.forChat(Chat.BotChat(current), messages.lastOrNull()),
                     contentDescription = "${current.name} avatar",
                     modifier = Modifier.graphicsLayer {
@@ -237,68 +280,110 @@ internal fun CallScreen(bot: Bot, onDismiss: () -> Unit) {
                         scaleY = scale
                     },
                 )
-                Text(text = current.name, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
-                Text(text = CallRules.phaseText(phase, current.name), fontSize = 17.sp, color = secondaryTint)
-                if (transcript.isNotEmpty() && phase == CallPhase.LISTENING) {
-                    Text(
-                        text = transcript,
-                        fontSize = 17.sp,
-                        textAlign = TextAlign.Center,
-                        maxLines = 4,
-                        modifier = Modifier.padding(horizontal = 28.dp),
-                    )
-                }
-                note?.let {
-                    Text(
-                        text = it,
-                        fontSize = 14.sp,
-                        color = Color(0xFFFF9800),
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(horizontal = 28.dp),
-                    )
-                }
-                Spacer(Modifier.weight(1f))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(40.dp),
-                    modifier = Modifier.padding(bottom = 36.dp),
-                ) {
-                    TouchTarget(
-                        onClick = ::interrupt,
-                        enabled = leftEnabled,
-                        size = 68.dp,
-                        contentDescription = leftLabel,
-                        modifier = Modifier.graphicsLayer { alpha = if (leftEnabled) 1f else 0.35f },
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(68.dp)
-                                .background(secondaryTint.copy(alpha = 0.18f), CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                painter = painterResource(leftIcon),
-                                contentDescription = null,
-                                modifier = Modifier.size(26.dp),
-                            )
+                Text(
+                    text = current.name,
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    phaseLabel,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center,
+                )
+                when (setup) {
+                    CallSetup.CHECKING -> CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                    CallSetup.NEEDS_PROVIDER -> {
+                        CallHint(CallRules.noVoiceNote(current.name))
+                        if (onOpenVoiceSettings != null) {
+                            Button(onClick = {
+                                hangUp()
+                                onOpenVoiceSettings()
+                            }) { Text("Open Voice settings", textAlign = TextAlign.Center) }
                         }
                     }
-                    TouchTarget(onClick = ::hangUp, size = 68.dp, contentDescription = "End call") {
-                        Box(
-                            modifier = Modifier
-                                .size(68.dp)
-                                .background(Color(0xFFD94B52), CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_call_end),
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(28.dp),
+                    CallSetup.NEEDS_VOICE -> {
+                        CallHint("Choose a voice in this bot’s settings to hear replies.")
+                        if (onOpenBotSettings != null) {
+                            Button(onClick = {
+                                hangUp()
+                                onOpenBotSettings()
+                            }) { Text("Open bot settings", textAlign = TextAlign.Center) }
+                        }
+                    }
+                    CallSetup.UNAVAILABLE -> {
+                        CallHint("Check the connection to your computer and try again.")
+                        Button(onClick = { setupAttempt += 1 }) { Text("Try again") }
+                    }
+                    CallSetup.READY -> {
+                        if (phase == CallPhase.LISTENING && !micListening && !micStarting) {
+                            if (permissionDenied) {
+                                CallHint("Allow microphone access in Android settings to speak.")
+                                TextButton(onClick = environment.openAppSettings) { Text("Open app settings") }
+                            } else {
+                                microphoneError?.let { CallHint(it) }
+                            }
+                            Button(onClick = ::listen) { Text("Try microphone again", textAlign = TextAlign.Center) }
+                        }
+                        if (transcript.isNotEmpty() && phase == CallPhase.LISTENING && micListening) {
+                            Text(
+                                text = transcript,
+                                style = MaterialTheme.typography.bodyLarge,
+                                textAlign = TextAlign.Center,
+                                maxLines = 4,
                             )
                         }
+                        note?.let { CallHint(it) }
+                    }
+                }
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(32.dp),
+                modifier = Modifier.padding(vertical = 20.dp),
+            ) {
+                if (setup == CallSetup.READY && (microphoneError == null || phase == CallPhase.SPEAKING)) {
+                    val canInterrupt = phase == CallPhase.SPEAKING
+                    TouchTarget(
+                        onClick = ::interrupt,
+                        enabled = canInterrupt,
+                        size = 68.dp,
+                        contentDescription = "Interrupt and speak",
+                        modifier = Modifier.graphicsLayer { alpha = if (canInterrupt) 1f else 0.35f },
+                    ) {
+                        Box(
+                            modifier = Modifier.size(68.dp).background(secondaryTint.copy(alpha = 0.18f), CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(painterResource(R.drawable.ic_pan_tool), null, Modifier.size(26.dp))
+                        }
+                    }
+                }
+                TouchTarget(onClick = ::hangUp, size = 68.dp, contentDescription = "End call") {
+                    Box(
+                        modifier = Modifier.size(68.dp).background(Color(0xFFD94B52), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_call_end),
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(28.dp),
+                        )
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun CallHint(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.bodyMedium,
+        color = secondaryTint,
+        textAlign = TextAlign.Center,
+    )
 }

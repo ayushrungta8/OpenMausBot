@@ -1,13 +1,16 @@
 package com.openmausbot.companion.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -16,25 +19,26 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -55,10 +59,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -81,6 +91,10 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private enum class BotSettingsWrite { MODEL, PROFILE }
+
+private data class BotSettingsFeedback(val text: String, val error: Boolean = false)
+
 /**
  * The paired-safe subset of bot settings — the port of
  * `ios/App/AgentProfileView.swift`.
@@ -92,7 +106,13 @@ import kotlinx.coroutines.withContext
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun AgentProfileSheet(bot: Bot, onDismiss: () -> Unit, onOpenOverview: (String) -> Unit) {
+internal fun AgentProfileSheet(
+    bot: Bot,
+    onDismiss: () -> Unit,
+    onOpenOverview: (String) -> Unit,
+    onOpenThreads: (() -> Unit)?,
+    onShareTranscript: () -> Unit,
+) {
     val environment = LocalCompanion.current
     val session = environment.session
     val state by session.state.collectAsState()
@@ -118,6 +138,16 @@ internal fun AgentProfileSheet(bot: Bot, onDismiss: () -> Unit, onOpenOverview: 
     var config by remember { mutableStateOf<ConfigStatus?>(null) }
     var busy by remember { mutableStateOf(false) }
     var switchingEngine by remember { mutableStateOf(false) }
+    var pendingWrite by remember { mutableStateOf<BotSettingsWrite?>(null) }
+    var modelFeedback by remember { mutableStateOf<BotSettingsFeedback?>(null) }
+    var profileFeedback by remember { mutableStateOf<BotSettingsFeedback?>(null) }
+    val controlsEnabled = !busy && pendingWrite == null
+    val profileDirty = form != ProfileRules.applyLoadedConfig(baseline, config)
+
+    fun editProfile(next: ProfileForm) {
+        form = next
+        profileFeedback = null
+    }
 
     // The Model section. The draft survives rotation; the catalog is reloaded.
     var instances by remember { mutableStateOf<List<Instance>>(emptyList()) }
@@ -133,6 +163,7 @@ internal fun AgentProfileSheet(bot: Bot, onDismiss: () -> Unit, onOpenOverview: 
     fun liveBot(): Bot = session.state.value.bot(opened.id) ?: opened
 
     fun showModel(selection: ModelSelection) {
+        modelFeedback = null
         selectedInstanceId = selection.instanceId
         selectedModelId = selection.model
         selectedEffort = selection.effort.orEmpty()
@@ -193,196 +224,292 @@ internal fun AgentProfileSheet(bot: Bot, onDismiss: () -> Unit, onOpenOverview: 
         }
     }
 
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    val dismiss = { if (pendingWrite == null) onDismiss() }
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = remember { { value: SheetValue -> value != SheetValue.Hidden || pendingWrite == null } },
+    )
+    ModalBottomSheet(
+        onDismissRequest = dismiss,
+        sheetState = sheetState,
+        sheetGesturesEnabled = pendingWrite == null,
+    ) {
+        val focus = LocalFocusManager.current
         Box {
-            Column(
-                modifier = Modifier
-                    .verticalScroll(rememberScrollState())
-                    .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
-            ) {
-                Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+            Column {
+                Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                     TextButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.align(Alignment.CenterStart),
+                        onClick = dismiss,
+                        enabled = pendingWrite == null,
+                        modifier = Modifier.align(Alignment.CenterEnd),
                     ) {
                         Text("Done")
                     }
                     Text(
                         text = "Bot settings",
-                        fontSize = 17.sp,
+                        style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.align(Alignment.Center),
+                        modifier = Modifier.align(Alignment.CenterStart).padding(start = 8.dp, end = 74.dp),
                     )
                 }
 
-                FormSection(header = null) {
-                    ActionRow(
-                        text = "What this bot does",
-                        icon = Icons.Filled.Info,
-                        onClick = { onOpenOverview(bot.id) },
-                    )
-                }
-
-                FormSection(header = "Model", footer = ModelRules.FOOTER) {
-                    val instanceChoices = ModelRules.instanceChoices(instances, savedModel)
-                    if (!modelsLoaded) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().heightIn(min = MIN_TOUCH_TARGET),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(ModelRules.LOADING, fontSize = 15.sp, modifier = Modifier.weight(1f))
-                            CircularProgressIndicator(modifier = Modifier.size(20.dp))
-                        }
-                    } else if (instanceChoices.isEmpty()) {
-                        IconNote(text = ModelRules.NONE_AVAILABLE, icon = Icons.Filled.Warning)
-                    } else {
-                        val providerRows = buildList {
-                            if (ModelRules.providerMissing(instances, selectedInstanceId)) {
-                                add(
-                                    VoiceChoice(
-                                        id = selectedInstanceId,
-                                        label = ModelRules.CURRENT_PROVIDER_UNAVAILABLE,
-                                        detail = null,
-                                        enabled = false,
-                                    ),
-                                )
-                            }
-                            instanceChoices.forEach {
-                                add(
-                                    VoiceChoice(
-                                        id = it.instanceId,
-                                        label = ModelRules.instanceLabel(it),
-                                        detail = null,
-                                        enabled = it.snapshot.isAvailable,
-                                    ),
-                                )
-                            }
-                        }
-                        ChoicePicker(
-                            label = "Provider",
-                            choices = providerRows,
-                            selected = selectedInstanceId,
-                            onSelect = { id ->
-                                val instance = instances.firstOrNull { it.instanceId == id }
-                                if (instance != null) showModel(ModelRules.defaultsFor(instance, savedModel))
-                            },
-                        )
-                        ChoicePicker(
-                            label = "Model",
-                            choices = ModelRules.modelChoices(selectedInstance, selectedModelId).map {
-                                VoiceChoice(id = it.id, label = it.label, detail = null, enabled = true)
-                            },
-                            selected = selectedModelId,
-                            enabled = selectedInstance?.snapshot?.isAvailable == true,
-                            onSelect = { selectedModelId = it },
-                        )
-                        val effortLevels = ModelRules.effortLevels(selectedInstance)
-                        if (effortLevels.isNotEmpty()) {
-                            ChoicePicker(
-                                label = "Reasoning effort",
-                                choices = buildList {
-                                    add(VoiceChoice(id = "", label = ModelRules.DEFAULT_EFFORT_LABEL, detail = null, enabled = true))
-                                    effortLevels.forEach {
-                                        add(VoiceChoice(id = it, label = ModelRules.effortLabel(it), detail = null, enabled = true))
-                                    }
-                                },
-                                selected = selectedEffort,
-                                onSelect = { selectedEffort = it },
-                            )
-                        }
-                        ModelRules.note(currentTask?.busy, selectedInstance)?.let { note ->
-                            IconNote(text = note, icon = Icons.Filled.Info)
-                        }
-                        ActionRow(
-                            text = "Apply model",
-                            icon = Icons.Filled.Check,
-                            enabled = !busy && currentTask != null && ModelRules.canApply(
-                                loaded = modelsLoaded,
-                                botBusy = currentTask?.busy,
-                                instance = selectedInstance,
-                                draft = modelDraft,
-                                saved = savedModel,
-                            ),
-                            onClick = {
-                                scope.launch {
-                                    busy = true
-                                    try {
-                                        val target = liveBot().forTask(opened.threadId) ?: return@launch
-                                        val updated = session.updateModel(modelDraft, target)
-                                        if (updated != null) {
-                                            savedModel = updated.modelSelection
-                                            showModel(updated.modelSelection)
-                                        }
-                                    } finally {
-                                        busy = false
-                                    }
-                                }
-                            },
-                        )
-                    }
-                }
-
-                FormSection(header = "Avatar", footer = ProfileRules.AVATAR_FOOTER) {
-                    Box(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                        contentAlignment = Alignment.Center,
+                Column(
+                    modifier = Modifier.weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .padding(top = 6.dp, bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(20.dp))
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         BotAvatar(
-                            bot = current,
-                            size = 112.dp,
+                            bot = current.copy(avatarCrop = form.crop),
+                            size = 58.dp,
                             state = MausState.HAPPY,
                             contentDescription = "${current.name} avatar",
                         )
-                    }
-
-                    SingleChoiceSegmentedButtonRow(
-                        modifier = Modifier.fillMaxWidth().height(MIN_TOUCH_TARGET),
-                    ) {
-                        AvatarCrop.entries.forEachIndexed { index, option ->
-                            SegmentedButton(
-                                selected = form.crop == option,
-                                onClick = { form = form.copy(crop = option) },
-                                shape = SegmentedButtonDefaults.itemShape(
-                                    index = index,
-                                    count = AvatarCrop.entries.size,
-                                ),
-                            ) {
-                                Text(ProfileRules.cropLabel(option))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(current.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            if (current.title.isNotBlank()) {
+                                Text(current.title, style = MaterialTheme.typography.bodyMedium, color = secondaryTint)
                             }
                         }
                     }
 
-                    ActionRow(
-                        text = "Upload image",
-                        icon = Icons.Filled.AddCircle,
-                        enabled = !busy,
-                        onClick = { pickImage.launch(AvatarImagePicker.request()) },
-                    )
-
-                    if (current.avatarUrl != null) {
+                    FormSection(header = null) {
                         ActionRow(
-                            text = "Use mascot",
-                            icon = Icons.Filled.Delete,
-                            enabled = !busy,
-                            destructive = true,
+                            text = "What this bot does",
+                            icon = Icons.Filled.Info,
+                            enabled = pendingWrite == null,
+                            onClick = { onOpenOverview(bot.id) },
+                        )
+                    }
+
+                    FormSection(header = "Conversation") {
+                        if (onOpenThreads != null) {
+                            ActionRow("Threads", icon = Icons.AutoMirrored.Filled.List, enabled = pendingWrite == null, onClick = onOpenThreads)
+                        }
+                        ActionRow("Share transcript", icon = Icons.Filled.Share, enabled = pendingWrite == null, onClick = onShareTranscript)
+                    }
+
+                    FormSection(header = "Thread model", footer = ModelRules.FOOTER) {
+                        val instanceChoices = ModelRules.instanceChoices(instances, savedModel)
+                        if (!modelsLoaded) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().heightIn(min = MIN_TOUCH_TARGET),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(ModelRules.LOADING, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                                CircularProgressIndicator(modifier = Modifier.size(20.dp))
+                            }
+                        } else if (instanceChoices.isEmpty()) {
+                            IconNote(text = ModelRules.NONE_AVAILABLE, icon = Icons.Filled.Warning)
+                        } else {
+                            val providerRows = buildList {
+                                if (ModelRules.providerMissing(instances, selectedInstanceId)) {
+                                    add(
+                                        VoiceChoice(
+                                            id = selectedInstanceId,
+                                            label = ModelRules.CURRENT_PROVIDER_UNAVAILABLE,
+                                            detail = null,
+                                            enabled = false,
+                                        ),
+                                    )
+                                }
+                                instanceChoices.forEach {
+                                    add(
+                                        VoiceChoice(
+                                            id = it.instanceId,
+                                            label = ModelRules.instanceLabel(it),
+                                            detail = null,
+                                            enabled = it.snapshot.isAvailable,
+                                        ),
+                                    )
+                                }
+                            }
+                            ChoicePicker(
+                                label = "Provider",
+                                choices = providerRows,
+                                selected = selectedInstanceId,
+                                enabled = controlsEnabled,
+                                markSelection = true,
+                                onSelect = { id ->
+                                    val instance = instances.firstOrNull { it.instanceId == id }
+                                    if (instance != null) showModel(ModelRules.defaultsFor(instance, savedModel))
+                                },
+                            )
+                            ChoicePicker(
+                                label = "Model",
+                                choices = ModelRules.modelChoices(selectedInstance, selectedModelId).map {
+                                    VoiceChoice(id = it.id, label = it.label, detail = null, enabled = true)
+                                },
+                                selected = selectedModelId,
+                                enabled = controlsEnabled && selectedInstance?.snapshot?.isAvailable == true,
+                                markSelection = true,
+                                onSelect = { showModel(modelDraft.copy(model = it)) },
+                            )
+                            val effortLevels = ModelRules.effortLevels(selectedInstance)
+                            if (effortLevels.isNotEmpty()) {
+                                ChoicePicker(
+                                    label = "Reasoning effort",
+                                    choices = buildList {
+                                        add(VoiceChoice(id = "", label = ModelRules.DEFAULT_EFFORT_LABEL, detail = null, enabled = true))
+                                        effortLevels.forEach {
+                                            add(VoiceChoice(id = it, label = ModelRules.effortLabel(it), detail = null, enabled = true))
+                                        }
+                                    },
+                                    selected = selectedEffort,
+                                    enabled = controlsEnabled,
+                                    markSelection = true,
+                                    onSelect = { showModel(modelDraft.copy(effort = it.ifEmpty { null })) },
+                                )
+                            }
+                            ModelRules.note(currentTask?.busy, selectedInstance)?.let { note ->
+                                IconNote(text = note, icon = Icons.Filled.Info)
+                            }
+                            modelFeedback?.let { WriteFeedback(it) }
+                            if (modelDraft != savedModel || pendingWrite == BotSettingsWrite.MODEL) {
+                                Button(
+                                    modifier = Modifier.align(Alignment.End),
+                                    enabled = controlsEnabled && currentTask != null && ModelRules.canApply(
+                                        loaded = modelsLoaded,
+                                        botBusy = currentTask?.busy,
+                                        instance = selectedInstance,
+                                        draft = modelDraft,
+                                        saved = savedModel,
+                                    ),
+                                    onClick = {
+                                        val target = liveBot().forTask(opened.threadId)
+                                        if (pendingWrite == null && target != null) {
+                                            pendingWrite = BotSettingsWrite.MODEL
+                                            modelFeedback = null
+                                            focus.clearFocus()
+                                            scope.launch {
+                                                try {
+                                                    val updated = session.updateModel(modelDraft, target) { error ->
+                                                        modelFeedback = BotSettingsFeedback(
+                                                            writeFailureText(error, "Couldn’t apply the model. Try again."),
+                                                            error = true,
+                                                        )
+                                                    }
+                                                    if (updated != null) {
+                                                        savedModel = updated.modelSelection
+                                                        showModel(updated.modelSelection)
+                                                        modelFeedback = BotSettingsFeedback("Model applied")
+                                                    } else if (modelFeedback == null) {
+                                                        modelFeedback = BotSettingsFeedback("Couldn’t apply the model. Check the connection and try again.", error = true)
+                                                    }
+                                                } finally {
+                                                    pendingWrite = null
+                                                }
+                                            }
+                                        }
+                                    },
+                                ) {
+                                    Text(if (pendingWrite == BotSettingsWrite.MODEL) "Applying…" else "Apply model")
+                                }
+                            }
+                        }
+                    }
+
+                    FormSection(header = "Avatar", footer = ProfileRules.AVATAR_FOOTER) {
+                        ChoicePicker(
+                            label = "Avatar shape",
+                            choices = AvatarCrop.entries.map { option ->
+                                VoiceChoice(id = option.name, label = ProfileRules.cropLabel(option), detail = null, enabled = true)
+                            },
+                            selected = form.crop.name,
+                            enabled = controlsEnabled,
+                            markSelection = true,
+                            onSelect = { editProfile(form.copy(crop = AvatarCrop.valueOf(it))) },
+                        )
+
+                        ActionRow(
+                            text = "Upload image",
+                            icon = Icons.Filled.AddCircle,
+                            enabled = controlsEnabled,
+                            onClick = { pickImage.launch(AvatarImagePicker.request()) },
+                        )
+
+                        if (current.avatarUrl != null) {
+                            ActionRow(
+                                text = "Use mascot",
+                                icon = Icons.Filled.Delete,
+                                enabled = controlsEnabled,
+                                destructive = true,
+                                onClick = {
+                                    scope.launch {
+                                        busy = true
+                                        try {
+                                            val updated = session.updateProfile(
+                                                BotProfilePatch(
+                                                    avatarUrl = BotProfilePatch.AvatarURL.Clear,
+                                                    avatarCrop = AvatarCrop.MASCOT,
+                                                ),
+                                                liveBot(),
+                                            )
+                                            if (updated != null) {
+                                                val crop = updated.avatarCrop ?: AvatarCrop.MASCOT
+                                                form = form.copy(crop = crop)
+                                                baseline = baseline.copy(crop = crop)
+                                            }
+                                        } finally {
+                                            busy = false
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    }
+
+                    FormSection(
+                        header = "Generate an avatar",
+                        footer = ProfileRules.generateFooter(config),
+                    ) {
+                        OutlinedTextField(
+                            value = prompt,
+                            onValueChange = { prompt = it },
+                            label = { Text("Art direction") },
+                            minLines = 2,
+                            maxLines = 5,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        ActionRow(
+                            text = "Generate on computer",
+                            painter = R.drawable.ic_sparkles,
+                            enabled = controlsEnabled && ProfileRules.canGenerate(busy, config, prompt),
                             onClick = {
                                 scope.launch {
                                     busy = true
                                     try {
-                                        val updated = session.updateProfile(
-                                            BotProfilePatch(
-                                                avatarUrl = BotProfilePatch.AvatarURL.Clear,
-                                                avatarCrop = AvatarCrop.MASCOT,
-                                            ),
+                                        val intended = AvatarImageRules.intendedUploadCrop(form.crop)
+                                        val generated = session.generateAvatar(
+                                            ProfileRules.generatePrompt(prompt),
                                             liveBot(),
+                                        ) ?: return@launch
+                                        // Generation picks a safe crop server-side;
+                                        // the selector is the user's explicit choice,
+                                        // so persist it against the returned
+                                        // attachment rather than leaving the two out
+                                        // of sync.
+                                        val updated = session.updateProfile(
+                                            BotProfilePatch(avatarCrop = intended),
+                                            generated,
                                         )
-                                        if (updated != null) {
-                                            val crop = updated.avatarCrop ?: AvatarCrop.MASCOT
-                                            form = form.copy(crop = crop)
-                                            baseline = baseline.copy(crop = crop)
+                                        val crop = if (updated != null) {
+                                            updated.avatarCrop ?: intended
+                                        } else {
+                                            // Generation itself succeeded: reflect its
+                                            // authoritative fallback rather than
+                                            // claiming the requested crop was saved.
+                                            generated.avatarCrop ?: AvatarCrop.MASCOT
                                         }
+                                        form = form.copy(crop = crop)
+                                        baseline = baseline.copy(crop = crop)
                                     } finally {
                                         busy = false
                                     }
@@ -390,194 +517,172 @@ internal fun AgentProfileSheet(bot: Bot, onDismiss: () -> Unit, onOpenOverview: 
                             },
                         )
                     }
-                }
 
-                FormSection(
-                    header = "Generate an avatar",
-                    footer = ProfileRules.generateFooter(config),
-                ) {
-                    OutlinedTextField(
-                        value = prompt,
-                        onValueChange = { prompt = it },
-                        label = { Text("Art direction") },
-                        minLines = 2,
-                        maxLines = 5,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    ActionRow(
-                        text = "Generate on computer",
-                        painter = R.drawable.ic_sparkles,
-                        enabled = ProfileRules.canGenerate(busy, config, prompt),
-                        onClick = {
+                    FormSection(header = "Identity") {
+                        OutlinedTextField(
+                            value = form.name,
+                            enabled = controlsEnabled,
+                            onValueChange = { editProfile(form.copy(name = it)) },
+                            label = { Text("Name") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Words,
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = form.title,
+                            enabled = controlsEnabled,
+                            onValueChange = { editProfile(form.copy(title = it)) },
+                            label = { Text("Title") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = form.description,
+                            enabled = controlsEnabled,
+                            onValueChange = { editProfile(form.copy(description = it)) },
+                            label = { Text("What this agent does") },
+                            minLines = 3,
+                            maxLines = 8,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        SwitchRow(
+                            label = "Agent notifications",
+                            checked = form.notifications,
+                            enabled = controlsEnabled,
+                            onCheckedChange = { editProfile(form.copy(notifications = it)) },
+                        )
+                    }
+
+                    VoiceSection(
+                        config = config,
+                        enabled = controlsEnabled,
+                        switching = switchingEngine,
+                        onSwitchEngine = { next ->
+                            // The desktop's Voice engine group: one field of the
+                            // ordinary config write, then a fresh voice list,
+                            // because every engine names its own voices.
+                            if (!controlsEnabled || switchingEngine || config?.voiceProvider == next) return@VoiceSection
                             scope.launch {
-                                busy = true
+                                switchingEngine = true
                                 try {
-                                    val intended = AvatarImageRules.intendedUploadCrop(form.crop)
-                                    val generated = session.generateAvatar(
-                                        ProfileRules.generatePrompt(prompt),
-                                        liveBot(),
-                                    ) ?: return@launch
-                                    // Generation picks a safe crop server-side;
-                                    // the selector is the user's explicit choice,
-                                    // so persist it against the returned
-                                    // attachment rather than leaving the two out
-                                    // of sync.
-                                    val updated = session.updateProfile(
-                                        BotProfilePatch(avatarCrop = intended),
-                                        generated,
-                                    )
-                                    val crop = if (updated != null) {
-                                        updated.avatarCrop ?: intended
-                                    } else {
-                                        // Generation itself succeeded: reflect its
-                                        // authoritative fallback rather than
-                                        // claiming the requested crop was saved.
-                                        generated.avatarCrop ?: AvatarCrop.MASCOT
+                                    val updated = session.switchVoiceProvider(next)
+                                    if (updated != null) {
+                                        val (resetForm, resetBaseline) = ProfileRules.afterVoiceProviderSwitch(
+                                            form = form,
+                                            baseline = baseline,
+                                            config = updated,
+                                        )
+                                        form = resetForm
+                                        baseline = resetBaseline
+                                        config = updated
+                                        // Never render or preview the previous
+                                        // provider's identifiers while reloading.
+                                        voices = emptyList()
+                                        voices = session.voiceOptions()
                                     }
-                                    form = form.copy(crop = crop)
-                                    baseline = baseline.copy(crop = crop)
                                 } finally {
-                                    busy = false
+                                    switchingEngine = false
                                 }
                             }
                         },
-                    )
-                }
-
-                FormSection(header = "Identity") {
-                    OutlinedTextField(
-                        value = form.name,
-                        onValueChange = { form = form.copy(name = it) },
-                        label = { Text("Name") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(
-                            capitalization = KeyboardCapitalization.Words,
-                        ),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = form.title,
-                        onValueChange = { form = form.copy(title = it) },
-                        label = { Text("Title") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = form.description,
-                        onValueChange = { form = form.copy(description = it) },
-                        label = { Text("What this agent does") },
-                        minLines = 3,
-                        maxLines = 8,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    SwitchRow(
-                        label = "Agent notifications",
-                        checked = form.notifications,
-                        onCheckedChange = { form = form.copy(notifications = it) },
-                    )
-                }
-
-                VoiceSection(
-                    config = config,
-                    switching = switchingEngine,
-                    onSwitchEngine = { next ->
-                        // The desktop's Voice engine group: one field of the
-                        // ordinary config write, then a fresh voice list,
-                        // because every engine names its own voices.
-                        if (switchingEngine || config?.voiceProvider == next) return@VoiceSection
-                        scope.launch {
-                            switchingEngine = true
-                            try {
-                                val updated = session.switchVoiceProvider(next)
-                                if (updated != null) {
-                                    val (resetForm, resetBaseline) = ProfileRules.afterVoiceProviderSwitch(
-                                        form = form,
-                                        baseline = baseline,
-                                        config = updated,
-                                    )
-                                    form = resetForm
-                                    baseline = resetBaseline
-                                    config = updated
-                                    // Never render or preview the previous
-                                    // provider's identifiers while reloading.
-                                    voices = emptyList()
-                                    voices = session.voiceOptions()
+                    ) {
+                        ChoicePicker(
+                            label = "Voice",
+                            choices = ProfileRules.voiceChoices(config, voices, form.voice),
+                            selected = form.voice,
+                            enabled = controlsEnabled,
+                            onSelect = { editProfile(form.copy(voice = it)) },
+                        )
+                        SwitchRow(
+                            label = "Speak replies",
+                            checked = form.speakReplies,
+                            enabled = controlsEnabled && ProfileRules.selectedVoiceCanSpeak(config, form.voice),
+                            onCheckedChange = { editProfile(form.copy(speakReplies = it)) },
+                        )
+                        ActionRow(
+                            text = "Preview voice",
+                            painter = R.drawable.ic_volume_up,
+                            enabled = controlsEnabled && ProfileRules.canPreview(busy, config, form.voice),
+                            onClick = {
+                                scope.launch {
+                                    if (!ProfileRules.selectedVoiceCanSpeak(config, form.voice)) {
+                                        session.actionError = ProfileRules.PREVIEW_REFUSED
+                                        return@launch
+                                    }
+                                    busy = true
+                                    try {
+                                        val data = session.previewVoice(form.voice, liveBot())
+                                            ?: return@launch
+                                        // `rememberCoroutineScope` dispatches on
+                                        // main, and starting a preview reaches
+                                        // MediaPlayer.prepare(), which blocks
+                                        // until the source is decodable. The
+                                        // controller serialises every transition
+                                        // on its own lock and its callbacks are
+                                        // delivered on the main Looper, so it is
+                                        // safe to start from a worker; the result
+                                        // lands back on main to be reported.
+                                        val failure = withContext(Dispatchers.IO) {
+                                            player.play(data)
+                                        }
+                                        failure?.let { session.actionError = it }
+                                    } finally {
+                                        busy = false
+                                    }
                                 }
-                            } finally {
-                                switchingEngine = false
-                            }
+                            },
+                        )
+                        ProfileRules.pickAVoiceHint(config, form.voice)?.let { hint ->
+                            IconNote(text = hint, icon = Icons.Filled.Info)
                         }
-                    },
-                ) {
-                    ChoicePicker(
-                        label = "Voice",
-                        choices = ProfileRules.voiceChoices(config, voices, form.voice),
-                        selected = form.voice,
-                        onSelect = { form = form.copy(voice = it) },
-                    )
-                    SwitchRow(
-                        label = "Speak replies",
-                        checked = form.speakReplies,
-                        enabled = ProfileRules.selectedVoiceCanSpeak(config, form.voice),
-                        onCheckedChange = { form = form.copy(speakReplies = it) },
-                    )
-                    ActionRow(
-                        text = "Preview voice",
-                        painter = R.drawable.ic_volume_up,
-                        enabled = ProfileRules.canPreview(busy, config, form.voice),
-                        onClick = {
-                            scope.launch {
-                                if (!ProfileRules.selectedVoiceCanSpeak(config, form.voice)) {
-                                    session.actionError = ProfileRules.PREVIEW_REFUSED
-                                    return@launch
-                                }
-                                busy = true
-                                try {
-                                    val data = session.previewVoice(form.voice, liveBot())
-                                        ?: return@launch
-                                    // `rememberCoroutineScope` dispatches on
-                                    // main, and starting a preview reaches
-                                    // MediaPlayer.prepare(), which blocks
-                                    // until the source is decodable. The
-                                    // controller serialises every transition
-                                    // on its own lock and its callbacks are
-                                    // delivered on the main Looper, so it is
-                                    // safe to start from a worker; the result
-                                    // lands back on main to be reported.
-                                    val failure = withContext(Dispatchers.IO) {
-                                        player.play(data)
-                                    }
-                                    failure?.let { session.actionError = it }
-                                } finally {
-                                    busy = false
-                                }
-                            }
-                        },
-                    )
-                    ProfileRules.pickAVoiceHint(config, form.voice)?.let { hint ->
-                        IconNote(text = hint, icon = Icons.Filled.Info)
                     }
                 }
-
-                FormSection(header = null) {
-                    ActionRow(
-                        text = "Save profile changes",
-                        enabled = ProfileRules.canSave(form, busy),
-                        onClick = {
-                            scope.launch {
-                                busy = true
-                                val updated = session.updateProfile(
-                                    ProfileRules.patch(form, baseline, config),
-                                    liveBot(),
-                                )
-                                if (updated != null) {
-                                    form = ProfileForm.of(updated)
-                                    baseline = ProfileForm.of(updated)
-                                }
-                                busy = false
+                if (profileDirty || profileFeedback != null || pendingWrite == BotSettingsWrite.PROFILE) {
+                    HorizontalDivider()
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        profileFeedback?.let { WriteFeedback(it) }
+                        if (profileDirty || pendingWrite == BotSettingsWrite.PROFILE) {
+                            Button(
+                                modifier = Modifier.align(Alignment.End),
+                                enabled = controlsEnabled && !switchingEngine && ProfileRules.canSave(form, busy),
+                                onClick = {
+                                    if (pendingWrite == null) {
+                                        val patch = ProfileRules.patch(form, baseline, config)
+                                        val target = liveBot()
+                                        pendingWrite = BotSettingsWrite.PROFILE
+                                        profileFeedback = null
+                                        focus.clearFocus()
+                                        scope.launch {
+                                            try {
+                                                val updated = session.updateProfile(patch, target) { error ->
+                                                    profileFeedback = BotSettingsFeedback(
+                                                        writeFailureText(error, "Couldn’t save the profile. Try again."),
+                                                        error = true,
+                                                    )
+                                                }
+                                                if (updated != null) {
+                                                    baseline = ProfileForm.of(updated)
+                                                    form = ProfileRules.applyLoadedConfig(baseline, config)
+                                                    profileFeedback = BotSettingsFeedback("Profile saved")
+                                                } else if (profileFeedback == null) {
+                                                    profileFeedback = BotSettingsFeedback("Couldn’t save the profile. Check the connection and try again.", error = true)
+                                                }
+                                            } finally {
+                                                pendingWrite = null
+                                            }
+                                        }
+                                    }
+                                },
+                            ) {
+                                Text(if (pendingWrite == BotSettingsWrite.PROFILE) "Saving…" else "Save profile changes")
                             }
-                        },
-                    )
+                        }
+                    }
                 }
             }
 
@@ -593,6 +698,16 @@ internal fun AgentProfileSheet(bot: Bot, onDismiss: () -> Unit, onOpenOverview: 
     }
 }
 
+@Composable
+private fun WriteFeedback(feedback: BotSettingsFeedback) {
+    Text(
+        text = feedback.text,
+        style = MaterialTheme.typography.bodySmall,
+        color = if (feedback.error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.padding(vertical = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 /** A SwiftUI `Picker` as Material draws one: a read-only field that opens a menu. */
 @Composable
@@ -602,6 +717,7 @@ internal fun ChoicePicker(
     selected: String,
     onSelect: (String) -> Unit,
     enabled: Boolean = true,
+    markSelection: Boolean = false,
 ) {
     var expanded by remember { mutableStateOf(false) }
     val selectedLabel = choices.firstOrNull { it.id == selected }?.label.orEmpty()
@@ -615,15 +731,26 @@ internal fun ChoicePicker(
             onValueChange = {},
             readOnly = true,
             enabled = enabled,
+            shape = if (markSelection) RoundedCornerShape(12.dp) else MaterialTheme.shapes.extraSmall,
             label = { Text(label) },
             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
             modifier = Modifier
-                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable, enabled = enabled)
                 .fillMaxWidth(),
         )
-        ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+        ExposedDropdownMenu(
+            expanded = expanded && enabled,
+            onDismissRequest = { expanded = false },
+            shape = if (markSelection) RoundedCornerShape(16.dp) else MaterialTheme.shapes.extraSmall,
+            border = if (markSelection) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
+        ) {
             choices.forEach { choice ->
+                val checked = choice.id == selected
                 DropdownMenuItem(
+                    modifier = if (markSelection) Modifier.semantics { this.selected = checked } else Modifier,
+                    trailingIcon = if (markSelection && checked) {
+                        { Icon(Icons.Filled.Check, contentDescription = null) }
+                    } else null,
                     text = {
                         Column {
                             Text(choice.label)
@@ -660,6 +787,7 @@ internal fun ChoicePicker(
 @Composable
 internal fun VoiceSection(
     config: ConfigStatus?,
+    enabled: Boolean = true,
     switching: Boolean = false,
     onSwitchEngine: (VoiceProvider) -> Unit = {},
     canSpeak: @Composable () -> Unit,
@@ -671,7 +799,7 @@ internal fun VoiceSection(
             choices = ProfileRules.providerChoices(),
             selected = (config?.voiceProvider ?: VoiceProvider.ELEVENLABS).wire,
             onSelect = { next -> onSwitchEngine(VoiceProvider.fromWire(next)) },
-            enabled = !switching,
+            enabled = enabled && !switching,
         )
         if (copy.unconfiguredNotice != null) {
             IconNote(text = copy.unconfiguredNotice, painter = R.drawable.ic_volume_off)
@@ -681,15 +809,12 @@ internal fun VoiceSection(
     }
 }
 
-/**
- * A SwiftUI `Form` section, as Material draws one: a quiet heading, a rule, the
- * rows, and the explanatory line underneath.
- */
 @Composable
 internal fun FormSection(
     header: String?,
     footer: String? = null,
-    content: @Composable () -> Unit,
+    contentHorizontalPadding: Dp = 12.dp,
+    content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(
         modifier = Modifier.padding(horizontal = 20.dp),
@@ -703,8 +828,12 @@ internal fun FormSection(
                 color = secondaryTint,
             )
         }
-        HorizontalDivider()
-        content()
+        Column(
+            modifier = Modifier.fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(16.dp))
+                .padding(horizontal = contentHorizontalPadding, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) { content() }
         footer?.let { Text(text = it, fontSize = 13.sp, color = secondaryTint) }
     }
 }

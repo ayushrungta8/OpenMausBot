@@ -80,9 +80,15 @@ object RelativeStamp {
         atMillis: Double,
         zone: ZoneId = ZoneId.systemDefault(),
         locale: Locale = Locale.getDefault(),
-    ): String = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
-        .withLocale(locale)
-        .format(zoned(atMillis, zone))
+        keepTimeTogether: Boolean = false,
+    ): String {
+        val stamp = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
+            .withLocale(locale)
+            .format(zoned(atMillis, zone))
+        if (!keepTimeTogether) return stamp
+        val clock = time(atMillis, zone, locale)
+        return stamp.replace(clock, clock.replace(' ', '\u00a0'))
+    }
 
     private fun zoned(millis: Double, zone: ZoneId): ZonedDateTime =
         ZonedDateTime.ofInstant(Instant.ofEpochMilli(millis.toLong()), zone)

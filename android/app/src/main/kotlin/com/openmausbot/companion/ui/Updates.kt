@@ -29,6 +29,7 @@ internal data class ChatUpdate(
     val line: String,
     /** The card to answer, when [kind] is [UpdateKind.NEEDS_YOU]. */
     val card: OptionCard? = null,
+    val queued: Boolean = false,
 ) {
     val id: String get() = chat.conversationId
 }
@@ -74,6 +75,7 @@ internal fun CompanionState.updates(pending: List<PendingApproval>): List<ChatUp
                     out += ChatUpdate(
                         chat, UpdateKind.WORKING,
                         if (held == 1) "Queued — waiting for an available slot" else "$held messages queued",
+                        queued = true,
                     )
                 conversation.busy == true ->
                     out += ChatUpdate(chat, UpdateKind.WORKING, workingLine(chat.threadId))
@@ -93,6 +95,7 @@ internal fun CompanionState.updates(pending: List<PendingApproval>): List<ChatUp
                     out += ChatUpdate(
                         chat, UpdateKind.WORKING,
                         if (held == 1) "Queued — waiting for an available slot" else "$held messages queued",
+                        queued = true,
                     )
                 }
                 room.busyBotId != null -> {
@@ -171,7 +174,11 @@ internal object UpdatesSummary {
 
     /** The sheet's header, beside the title. */
     fun count(updates: List<ChatUpdate>): String =
-        if (updates.isEmpty()) "All quiet" else "${updates.size} active"
+        when (updates.size) {
+            0 -> "All quiet"
+            1 -> "1 update"
+            else -> "${updates.size} updates"
+        }
 
     fun section(kind: UpdateKind): String = when (kind) {
         UpdateKind.NEEDS_YOU -> "Needs you"

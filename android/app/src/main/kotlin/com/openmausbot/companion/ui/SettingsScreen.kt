@@ -1,19 +1,32 @@
 package com.openmausbot.companion.ui
 
+import android.Manifest
 import android.content.ClipData
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -21,6 +34,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -29,13 +43,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -43,10 +62,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.openmausbot.companion.R
+import com.openmausbot.companion.OpenMausApp
 import com.openmausbot.companion.core.ActivityDetail
 import com.openmausbot.companion.core.Connection
 import com.openmausbot.companion.core.Session
+import com.openmausbot.companion.storage.ThemePreference
+import com.openmausbot.companion.storage.ListDensity
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -81,6 +102,11 @@ fun SettingsScreen(
     val status by session.status.collectAsState()
     val notifications by environment.notifications.access.collectAsState()
     val activityDetail by environment.chatPreferences.activityDetail.collectAsState()
+    val theme by environment.chatPreferences.theme.collectAsState()
+    val showBotCards by environment.chatPreferences.showBotCards.collectAsState()
+    val hapticsEnabled by environment.chatPreferences.hapticsEnabled.collectAsState()
+    val colorMyMessages by environment.chatPreferences.colorMyMessages.collectAsState()
+    val listDensity by environment.chatPreferences.listDensity.collectAsState()
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboard.current
     val haptics = rememberHaptics()
@@ -91,35 +117,48 @@ fun SettingsScreen(
     var showingFullAddress by remember { mutableStateOf(false) }
     var addressCopied by remember { mutableStateOf(false) }
     var reconnecting by remember { mutableStateOf(false) }
+    var showingConnectionHelp by rememberSaveable { mutableStateOf(false) }
     var confirmingUnpair by remember { mutableStateOf(false) }
     var pendingComputerRemoval by remember { mutableStateOf<Connection?>(null) }
     var choosingActivity by remember { mutableStateOf(false) }
+    var choosingTheme by rememberSaveable { mutableStateOf(false) }
+    var choosingListDensity by rememberSaveable { mutableStateOf(false) }
     var editingQuickReplies by remember { mutableStateOf(false) }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            HeaderBackButton(onBack)
-            Text("Settings", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-        }
-        HorizontalDivider()
+    val showRecovery = status is Session.Status.Offline || status == Session.Status.Unauthorized ||
+        (!showingConnectionHelp && (status != Session.Status.Live || reconnecting))
 
+    fun reconnect() {
+        if (reconnecting) return
+        reconnecting = true
+        scope.launch {
+            try {
+                session.refresh()
+            } finally {
+                reconnecting = false
+            }
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        SettingsHeader("Settings", onBack, prominent = true)
         Column(
             modifier = Modifier
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(22.dp),
         ) {
             SettingsSection("Computer") {
                 val bound = connection
                 if (bound != null) {
                     val address = SettingsPolicy.addressText(bound)
-                    SettingsRow("Name", bound.name)
+                    SettingsRow(
+                        bound.name,
+                        SettingsPolicy.statusText(status),
+                        statusIndicator = successTint.takeIf { status == Session.Status.Live },
+                    )
+                    SettingsDivider()
                     AddressRow(
                         address = address,
                         expanded = showingFullAddress,
@@ -135,19 +174,22 @@ fun SettingsScreen(
                                 addressCopied = false
                             }
                         },
+                        onEdit = {
+                            addressText = address
+                            addressError = null
+                            editingAddress = true
+                        },
                     )
-                    // The stored address can simply go stale. Editing it here
-                    // keeps the pairing and its token (§7).
-                    SettingsButton("Edit address") {
-                        addressText = address
-                        addressError = null
-                        editingAddress = true
-                    }
-                } else if (onConnect != null) {
-                    SettingsButton("Connect a computer", onClick = onConnect)
+                } else {
+                    SettingsRow("Connection", SettingsPolicy.statusText(status))
+                    if (onConnect != null) SettingsButton("Connect a computer", onClick = onConnect)
                 }
-                SettingsRow("Connection", SettingsPolicy.statusText(status))
+                if (bound != null && showRecovery) {
+                    Footnote(troubleshootingText(status))
+                    ReconnectButton(reconnecting, ::reconnect)
+                }
                 if (bound != null) {
+                    SettingsDivider()
                     SettingsButton("Connect another computer") {
                         haptics.play(TactileAction.CONNECT_ANOTHER_COMPUTER)
                         session.beginPairing()
@@ -171,28 +213,33 @@ fun SettingsScreen(
                 }
             }
 
-            if (connection != null) {
-                SettingsSection("Troubleshooting") {
-                    Footnote(troubleshootingText(status))
-                    SettingsButton(
-                        text = "Try reconnecting",
-                        enabled = !reconnecting,
-                        trailing = {
-                            if (reconnecting) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                )
-                            }
-                        },
-                    ) {
-                        scope.launch {
-                            reconnecting = true
-                            // Waits until the stream leaves connecting (or 10s),
-                            // so the spinner means what it appears to mean.
-                            session.refresh()
-                            reconnecting = false
-                        }
+            // Routine schedules live on the computer this phone is bound to.
+            // With no binding there is nothing to schedule against, so the row
+            // is absent rather than present and dead.
+            if (onOpenRoutines != null || onOpenConnectedApps != null || onOpenVoice != null) {
+                SettingsSection("Workspace") {
+                    onOpenRoutines?.let { openRoutines ->
+                        SettingsButton(
+                            text = "Threads & Routines",
+                            disclosure = true,
+                            onClick = openRoutines,
+                        )
+                    }
+                    onOpenConnectedApps?.let { openConnectedApps ->
+                        if (onOpenRoutines != null) SettingsDivider()
+                        SettingsButton(
+                            text = "Connected Apps",
+                            disclosure = true,
+                            onClick = openConnectedApps,
+                        )
+                    }
+                    onOpenVoice?.let { openVoice ->
+                        if (onOpenRoutines != null || onOpenConnectedApps != null) SettingsDivider()
+                        SettingsButton(
+                            text = "Voice",
+                            disclosure = true,
+                            onClick = openVoice,
+                        )
                     }
                 }
             }
@@ -202,68 +249,64 @@ fun SettingsScreen(
                     "Status",
                     NotificationPermissionController.statusText(notifications),
                 )
-                SettingsButton(
-                    text = NotificationPermissionController.buttonText(notifications),
-                    enabled = NotificationPermissionController.buttonEnabled(notifications),
-                    onClick = environment.notifications::act,
-                )
-                Footnote(SettingsPolicy.NOTIFICATIONS_FOOTER)
-            }
-
-            SettingsSection("Background connection") {
+                if (NotificationPermissionController.buttonEnabled(notifications)) {
+                    SettingsButton(
+                        text = NotificationPermissionController.buttonText(notifications),
+                        onClick = environment.notifications::act,
+                    )
+                }
+                SettingsDivider()
                 val alwaysOnEnabled by environment.alwaysOnEnabled.collectAsState()
-                SettingsRow("Status", if (alwaysOnEnabled) "Always on" else "Only while open")
-                SettingsButton(
-                    text = if (alwaysOnEnabled) "Turn off" else "Turn on",
-                    onClick = environment.onToggleAlwaysOn,
-                )
-                Footnote(
-                    if (alwaysOnEnabled) {
-                        "OpenMausBot keeps a permanent notification while this is on, so scheduled " +
-                            "reminders and routine results reach you even with the app fully closed."
-                    } else {
-                        "Notifications only arrive while the app is open or was recently backgrounded. " +
-                            "Turn this on if you rely on scheduled routines to notify you later — it adds " +
-                            "a permanent low-priority notification and uses a little more battery."
-                    },
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Stay connected", style = MaterialTheme.typography.bodyLarge)
+                        Footnote(
+                            if (alwaysOnEnabled) {
+                                "Reminders can arrive while the app is closed. A connection notification stays visible."
+                            } else {
+                                "Alerts arrive while MausBot is open or recently in the background."
+                            },
+                        )
+                    }
+                    Switch(
+                        checked = alwaysOnEnabled,
+                        onCheckedChange = { environment.onToggleAlwaysOn() },
+                        modifier = Modifier.semantics { contentDescription = "Stay connected" },
+                    )
+                }
             }
 
             SettingsSection("Chat") {
-                SettingsRow("Activity", activityDetail.label)
-                SettingsButton("Change activity detail") { choosingActivity = true }
-                SettingsButton("Quick replies") { editingQuickReplies = true }
+                SwitchRow("Color my messages", colorMyMessages, onCheckedChange = environment.chatPreferences::setColorMyMessages)
+                SettingsDivider()
+                SettingsButton("Activity detail", value = activityDetail.label) { choosingActivity = true }
                 Footnote(activityDetail.caption)
+                SettingsDivider()
+                SettingsButton("Quick replies", disclosure = true) { editingQuickReplies = true }
             }
 
-            // Routine schedules live on the computer this phone is bound to.
-            // With no binding there is nothing to schedule against, so the row
-            // is absent rather than present and dead.
-            if (onOpenRoutines != null || onOpenConnectedApps != null || onOpenVoice != null) {
-                SettingsSection("Workspace") {
-                    onOpenRoutines?.let { openRoutines ->
-                        SettingsButton(
-                            text = "Threads & Routines",
-                            icon = R.drawable.ic_schedule,
-                            onClick = openRoutines,
-                        )
-                    }
-                    onOpenConnectedApps?.let { openConnectedApps ->
-                        SettingsButton(
-                            text = "Connected Apps",
-                            onClick = openConnectedApps,
-                        )
-                    }
-                    onOpenVoice?.let { openVoice ->
-                        SettingsButton(
-                            text = "Voice",
-                            icon = R.drawable.ic_phone,
-                            onClick = openVoice,
-                        )
-                    }
-                    Footnote(SettingsPolicy.WORKSPACE_FOOTER)
+            SettingsSection("Appearance") {
+                SettingsButton("Theme", value = theme.label) { choosingTheme = true }
+                SettingsDivider()
+                SettingsButton("Chat layout", value = if (showBotCards) "Cards" else "List") {
+                    environment.chatPreferences.setShowBotCards(!showBotCards)
                 }
+                SettingsDivider()
+                SettingsButton("List density", value = listDensity.label) { choosingListDensity = true }
             }
+
+            SettingsSection("Feedback") {
+                SwitchRow(
+                    label = "Haptics",
+                    checked = hapticsEnabled,
+                    onCheckedChange = environment.chatPreferences::setHapticsEnabled,
+                )
+            }
+
 
             if (connection != null) {
                 SettingsSection(null) {
@@ -272,6 +315,19 @@ fun SettingsScreen(
                         destructive = true,
                     ) { confirmingUnpair = true }
                     Footnote(SettingsPolicy.UNPAIR_FOOTER)
+                }
+            }
+
+            if (connection != null && !showRecovery) {
+                SettingsSection("Help") {
+                    SettingsButton(
+                        text = if (showingConnectionHelp) "Hide connection help" else "Connection help",
+                        disclosure = !showingConnectionHelp,
+                    ) { showingConnectionHelp = !showingConnectionHelp }
+                    if (showingConnectionHelp) {
+                        Footnote(troubleshootingText(status))
+                        ReconnectButton(reconnecting, ::reconnect)
+                    }
                 }
             }
 
@@ -290,6 +346,7 @@ fun SettingsScreen(
                     Text(SettingsPolicy.EDIT_ADDRESS_MESSAGE, fontSize = 14.sp)
                     OutlinedTextField(
                         value = addressText,
+                        shape = SettingsFieldShape,
                         onValueChange = {
                             addressText = it
                             addressError = null
@@ -380,6 +437,62 @@ fun SettingsScreen(
         )
     }
 
+    if (choosingTheme) {
+        AlertDialog(
+            onDismissRequest = { choosingTheme = false },
+            title = { Text("Theme") },
+            text = {
+                Column {
+                    ThemePreference.entries.forEach { option ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = MIN_TOUCH_TARGET)
+                                .selectable(selected = theme == option, role = Role.RadioButton) {
+                                    environment.chatPreferences.setTheme(option)
+                                    choosingTheme = false
+                                },
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = theme == option, onClick = null)
+                            Text(option.label)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { choosingTheme = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (choosingListDensity) {
+        AlertDialog(
+            onDismissRequest = { choosingListDensity = false },
+            title = { Text("List density") },
+            text = {
+                Column {
+                    ListDensity.entries.forEach { option ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().heightIn(min = MIN_TOUCH_TARGET)
+                                .selectable(selected = listDensity == option, role = Role.RadioButton) {
+                                    environment.chatPreferences.setListDensity(option)
+                                    choosingListDensity = false
+                                },
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = listDensity == option, onClick = null)
+                            Text(option.label)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { choosingListDensity = false }) { Text("Cancel") } },
+        )
+    }
+
     if (choosingActivity) {
         AlertDialog(
             onDismissRequest = { choosingActivity = false },
@@ -428,33 +541,45 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SettingsSection(title: String?, content: @Composable () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+internal fun SettingsSection(title: String?, content: @Composable () -> Unit) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         title?.let {
             Text(
-                text = it.uppercase(),
-                fontSize = 12.sp,
+                text = it,
+                style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
-                color = secondaryTint,
+                modifier = Modifier.padding(horizontal = 4.dp),
             )
         }
-        HorizontalDivider()
-        content()
+        Column(
+            modifier = Modifier.fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(22.dp))
+                .padding(horizontal = 16.dp, vertical = 5.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+            content = { content() },
+        )
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SettingsRow(label: String, value: String) {
-    Row(modifier = Modifier.fillMaxWidth()) {
-        Text(label, fontSize = 15.sp, color = secondaryTint)
-        Text(
-            text = value,
-            fontSize = 15.sp,
-            textAlign = TextAlign.End,
-            modifier = Modifier
-                .weight(1f)
-                .padding(start = 12.dp),
-        )
+internal fun SettingsRow(
+    label: String,
+    value: String,
+    valueColor: Color = secondaryTint,
+    statusIndicator: Color? = null,
+) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp).padding(vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.Center,
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, Modifier.padding(end = 12.dp), style = MaterialTheme.typography.bodyLarge)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            statusIndicator?.let { Box(Modifier.size(6.dp).background(it, CircleShape)) }
+            Text(value, style = MaterialTheme.typography.bodyMedium, color = valueColor)
+        }
     }
 }
 
@@ -469,82 +594,101 @@ private fun AddressRow(
     copied: Boolean,
     onToggle: () -> Unit,
     onCopy: () -> Unit,
+    onEdit: () -> Unit,
 ) {
-    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("Address", fontSize = 15.sp, color = secondaryTint)
+    Column(Modifier.fillMaxWidth()) {
+        SettingsButton(
+            text = if (expanded) "Hide address" else "Address",
+            value = if (expanded) null else shortenedAddress(address),
+            disclosure = !expanded,
+            onClick = onToggle,
+        )
         if (expanded) {
-            // Selectable, because the reason to show it in full is to take it away.
             SelectionContainer {
                 Text(
                     text = address,
-                    fontSize = 13.sp,
+                    style = MaterialTheme.typography.bodySmall,
                     fontFamily = FontFamily.Monospace,
                     color = secondaryTint,
+                    modifier = Modifier.padding(vertical = 4.dp),
                 )
             }
-        } else {
-            Text(
-                text = shortenedAddress(address),
-                fontSize = 13.sp,
-                fontFamily = FontFamily.Monospace,
-                color = secondaryTint,
-                maxLines = 1,
-                overflow = TextOverflow.MiddleEllipsis,
-            )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            TextButton(onClick = onToggle) {
-                Text(if (expanded) "Hide full address" else "Show full address")
-            }
-            TextButton(onClick = onCopy) {
-                Text(if (copied) "Copied" else "Copy")
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = onCopy) { Text(if (copied) "Copied" else "Copy") }
+                TextButton(onClick = onEdit) { Text("Edit address") }
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SettingsButton(
     text: String,
     enabled: Boolean = true,
     destructive: Boolean = false,
-    icon: Int? = null,
+    value: String? = null,
+    disclosure: Boolean = value != null,
     /** Drawn at the end of the row — a progress indicator while one is running. */
     trailing: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
 ) {
-    val tint = if (destructive) {
-        MaterialTheme.colorScheme.error
-    } else {
-        MaterialTheme.colorScheme.primary
+    val tint = when {
+        !enabled -> secondaryTint
+        destructive -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.primary
     }
-    TextButton(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = Modifier.fillMaxWidth().heightIn(min = MIN_TOUCH_TARGET),
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = MIN_TOUCH_TARGET)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        FlowRow(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
-            icon?.let {
-                Icon(
-                    painter = painterResource(it),
-                    contentDescription = null,
-                    tint = tint,
-                    modifier = Modifier.size(20.dp),
+            Text(
+                text,
+                Modifier.padding(end = if (value != null) 12.dp else 0.dp),
+                color = tint,
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            if (value != null) {
+                Text(
+                    text = value,
+                    color = secondaryTint,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.widthIn(max = 180.dp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            Text(
-                text = text,
-                modifier = Modifier.weight(1f),
-                textAlign = TextAlign.Start,
-                color = tint,
-            )
-            trailing?.invoke()
         }
+        if (disclosure) {
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(18.dp), tint = secondaryTint)
+        }
+        trailing?.invoke()
     }
+}
+
+@Composable
+private fun ReconnectButton(reconnecting: Boolean, onClick: () -> Unit) {
+    SettingsButton(
+        text = "Try reconnecting",
+        enabled = !reconnecting,
+        trailing = {
+            if (reconnecting) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+        },
+        onClick = onClick,
+    )
+}
+
+@Composable
+private fun SettingsDivider() {
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
 }
 
 @Composable
