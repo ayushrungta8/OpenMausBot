@@ -19,7 +19,7 @@ cd android
 ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug
 ```
 
-CI also builds the preview APK described below (`.github/workflows/ci.yml`).
+The unified workflow also builds the preview APK described below (`.github/workflows/unified-preview.yml`).
 Gradle caches aggressively — a suspiciously fast `BUILD SUCCESSFUL` usually means nothing ran.
 Prefix `cleanTest` when a test count matters:
 
@@ -188,3 +188,34 @@ Turning it on means writing keep rules *and testing them* against a real pairing
 and a real session, because no unit test reaches that failure mode and a
 minified APK that launches proves nothing. Until someone does that work, `false`
 is the tested state, and roughly 34 MB is its price.
+
+## Updating from upstream
+
+The unified fork builds the server and native Android Preview from the same
+commit. Upstream removed its native phone projects, so the Android import
+and custom changes are commits carried by this fork.
+
+In a full-history clone of the fork, use a temporary branch to test an upstream update:
+
+```sh
+git remote add upstream https://github.com/milind-soni/OpenMausBot.git
+git fetch upstream main
+git switch -c sync/upstream origin/ayush/unified
+git rebase upstream/main
+```
+
+Add the upstream remote only the first time. Keep each conflict resolution in
+the commit that introduced the affected feature.
+
+Run the server checks and Android tests from the rebased checkout. With the
+repository's Node dependencies, JDK and Android SDK installed:
+
+```sh
+pnpm exec vitest run server/codex-review.e2e.test.ts server/phone-push.e2e.test.ts
+(cd android && ./gradlew :core:test :app:testDebugUnitTest :app:assemblePreview)
+node --experimental-strip-types scripts/verify-android-server.ts
+```
+
+The last command launches a disposable server from the same checkout. It pairs
+the native Android client, loads a fixture bot, reads an event from the server
+and checks the push status API. It uses a separate, empty data directory.
