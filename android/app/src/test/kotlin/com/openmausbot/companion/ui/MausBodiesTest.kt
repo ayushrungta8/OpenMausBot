@@ -64,6 +64,23 @@ class MausBodiesTest {
     }
 
     @Test
+    fun `desktop object IDs draw distinct silhouettes instead of the cursor`() {
+        val ids = listOf("obj-brain", "obj-magnifier", "obj-sprout", "obj-chat")
+        val poses = ids.map { id ->
+            val path = MausSilhouette.inFaceBox(id)
+            assertFalse(path.isEmpty, "$id parsed to nothing")
+            assertNotSame(MausSilhouette.inFaceBox("cursor"), path)
+            assertSame(path, MausSilhouette.inFaceBox(id))
+            val anchor = MausSilhouette.anchor(id)
+            val bounds = MausSilhouette.faceBoxBounds(id)
+            assertTrue(anchor.x in bounds.left..bounds.right)
+            assertTrue(anchor.y in bounds.top..bounds.bottom)
+            bounds
+        }
+        assertEquals(ids.size, poses.toSet().size)
+    }
+
+    @Test
     fun `every anchor places a face inside its body`() {
         for (id in MausBodies.order) {
             val anchor = MausSilhouette.anchor(id)
