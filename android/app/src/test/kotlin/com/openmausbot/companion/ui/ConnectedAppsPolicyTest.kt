@@ -12,6 +12,17 @@ import kotlin.test.assertTrue
 
 class ConnectedAppsPolicyTest {
     @Test
+    fun `catalog summaries stop at a clause before a clipped description`() {
+        assertEquals(
+            "GitHub is a code hosting platform for version control and collaboration…",
+            ConnectedAppsPolicy.summary(
+                "GitHub is a code hosting platform for version control and collaboration, offering Git-base",
+            ),
+        )
+        assertEquals("", ConnectedAppsPolicy.summary(" "))
+    }
+
+    @Test
     fun `unavailable credential store preserves the last authoritative inventory`() {
         val known = ConnectedAppsInventory(
             statuses = mapOf("gmail" to ConnectorStatus(connected = true)),

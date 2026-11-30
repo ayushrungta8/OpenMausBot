@@ -52,6 +52,7 @@ internal fun BotThreadRow(
      * The harness reports this out-of-band; the activity string never says
      * it, so the row derives it here rather than parsing activity. */
     queued: Boolean = false,
+    titleMaxLines: Int = 2,
 ) {
     val runtime = task.runtimeLabel(queued)
     val snoozed = task.isSnoozed(now)
@@ -79,7 +80,7 @@ internal fun BotThreadRow(
                 fontSize = 16.sp,
                 fontWeight = if (task.unread == true) FontWeight.SemiBold else FontWeight.Normal,
                 color = if (dimmed) secondaryTint else MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
+                maxLines = titleMaxLines,
                 overflow = TextOverflow.Ellipsis,
             )
             if (runtime != null || task.unread == true) {
