@@ -7,6 +7,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -73,7 +74,7 @@ class SettingsReconnectWiringTest {
         compose.waitForIdle()
         assertEquals(0, scene.streamStarts.get(), "mounting Settings must not dial anything")
 
-        // The section sits below the fold on a phone-sized screen.
+        // A saved computer can be recovered directly before the stream is live.
         compose.onNodeWithText(reconnect).performScrollTo().assertIsEnabled().performClick()
         compose.waitUntil(5_000) { scene.streamStarts.get() == 1 }
 
@@ -81,6 +82,9 @@ class SettingsReconnectWiringTest {
 
         hello.complete(Unit)
         compose.waitUntil(5_000) { scene.session.status.value == Session.Status.Live }
+        // Healthy connections keep manual recovery behind Connection help.
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Connection help").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Connection help").performScrollTo().performClick()
         compose.waitUntil(5_000) { reconnectEnabled() }
         assertEquals(1, scene.streamStarts.get(), "one tap, one reconnect")
     }

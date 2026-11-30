@@ -32,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -102,12 +103,12 @@ fun AssistantTurnChip(
 }
 
 @Composable
-fun WebhookMessageBody(content: WebhookMessageContent) {
+fun WebhookMessageBody(content: WebhookMessageContent, foreground: Color) {
     var expanded by remember(content) { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Webhook task", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = BubbleColor.mineText)
+        Text("Webhook task", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = foreground)
         SelectionContainer {
-            Text(content.task, fontSize = 17.sp, color = BubbleColor.mineText)
+            Text(content.task, fontSize = 17.sp, color = foreground)
         }
         content.payload?.let { payload ->
             Row(
@@ -116,16 +117,16 @@ fun WebhookMessageBody(content: WebhookMessageContent) {
                     .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Event payload", fontSize = 13.sp, color = BubbleColor.mineText, modifier = Modifier.weight(1f))
+                Text("Event payload", fontSize = 13.sp, color = foreground, modifier = Modifier.weight(1f))
                 Icon(
                     if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
-                    contentDescription = null, tint = BubbleColor.mineText,
+                    contentDescription = null, tint = foreground,
                 )
             }
             if (expanded) {
                 SelectionContainer {
                     Text(
-                        payload, fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = BubbleColor.mineText,
+                        payload, fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = foreground,
                         modifier = Modifier.heightIn(max = 180.dp).verticalScroll(rememberScrollState()),
                     )
                 }

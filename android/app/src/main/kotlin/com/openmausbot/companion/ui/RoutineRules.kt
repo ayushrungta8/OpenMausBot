@@ -44,7 +44,6 @@ object RoutineRules {
     const val RECEIPT_LIMIT: Int = 50
 
     /** Sunday-first, exactly as the wire's 0…6 weekdays are indexed. */
-    val DAY_LETTERS: List<String> = listOf("S", "M", "T", "W", "T", "F", "S")
     val DAY_NAMES: List<String> = listOf(
         "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
     )
@@ -66,7 +65,6 @@ object RoutineRules {
     const val NO_RECEIPTS: String =
         "Completed, waiting, failed, and manually started runs appear here."
 
-    const val WEBHOOKS_LABEL: String = "Computer only"
     const val WEBHOOKS_FOOTER: String =
         "Creating or rotating a webhook changes an internet-reachable trigger and signing " +
             "secret, so webhook management remains on the paired computer. Webhook run " +

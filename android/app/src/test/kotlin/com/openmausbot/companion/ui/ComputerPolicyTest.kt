@@ -1,5 +1,6 @@
 package com.openmausbot.companion.ui
 
+import com.openmausbot.companion.core.Session
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -54,28 +55,29 @@ class ComputerPolicyTest {
     @Test
     fun `the VNC note names the desktop section that exists`() {
         assertEquals(
-            "Interactive VNC session. Access must be enabled for this phone in the computer's " +
-                "Phone settings.",
+            "Allow this phone in the computer’s Phone settings.",
             ComputerPolicy.VNC_NOTE,
         )
     }
 
     @Test
-    fun `the status label says whether the picture is still arriving`() {
-        assertEquals("Preview", ComputerPolicy.statusLabel(bot(id = "b", busy = true)))
-        assertEquals("Idle", ComputerPolicy.statusLabel(bot(id = "b", busy = false)))
-        assertEquals("Idle", ComputerPolicy.statusLabel(bot(id = "b", busy = null)))
+    fun `the preview distinguishes missing frames from a lost connection`() {
+        val working = bot(id = "b", busy = true)
+        val offline = Session.Status.Offline("Connection lost.")
+        assertEquals(ComputerPreview.IDLE, ComputerPolicy.preview(working.copy(busy = null), Session.Status.Live, false))
+        assertEquals(ComputerPreview.CONNECTING, ComputerPolicy.preview(working, Session.Status.Connecting, false))
+        assertEquals(ComputerPreview.WAITING, ComputerPolicy.preview(working, Session.Status.Live, false))
+        assertEquals(ComputerPreview.UNAVAILABLE, ComputerPolicy.preview(working, offline, false))
+        assertEquals(ComputerPreview.INVALID_FRAME, ComputerPolicy.preview(working, Session.Status.Live, false, invalidFrame = true))
+        assertEquals(ComputerPreview.LIVE, ComputerPolicy.preview(working, Session.Status.Live, true))
+        assertEquals(ComputerPreview.LAST_FRAME, ComputerPolicy.preview(working, offline, true))
     }
 
     @Test
-    fun `an idle bot explains why there is nothing to watch`() {
-        assertTrue(ComputerPolicy.explainsIdle(bot(id = "b", busy = false)))
-        assertFalse(ComputerPolicy.explainsIdle(bot(id = "b", busy = true)))
-        assertEquals("Nothing to show yet", ComputerPolicy.waitingHeadline(bot(id = "b")))
-        assertEquals(
-            "Waiting for a frame…",
-            ComputerPolicy.waitingHeadline(bot(id = "b", busy = true)),
-        )
+    fun `false or missing busy flag indicates an idle computer`() {
+        assertTrue(ComputerPolicy.isIdle(bot(id = "b", busy = false)))
+        assertTrue(ComputerPolicy.isIdle(bot(id = "b", busy = null)))
+        assertFalse(ComputerPolicy.isIdle(bot(id = "b", busy = true)))
     }
 }
 

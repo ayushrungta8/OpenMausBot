@@ -1,6 +1,8 @@
 package com.openmausbot.companion.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,9 +11,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -23,28 +27,34 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Create
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -54,20 +64,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.openmausbot.companion.R
@@ -78,29 +95,66 @@ import com.openmausbot.companion.core.Room
 import com.openmausbot.companion.core.SearchHit
 import com.openmausbot.companion.core.Session
 import com.openmausbot.companion.core.chat
+import com.openmausbot.companion.core.chatSummary
 import com.openmausbot.companion.core.chatSummaries
 import com.openmausbot.companion.core.forTask
+import com.openmausbot.companion.core.threadGroups
+import com.openmausbot.companion.storage.ListDensity
 import java.util.Locale
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-/**
- * The roster — the port of `ios/App/ChatListView.swift`.
- *
- * Messages-shaped: a header with you on the left and settings on the right, your
- * groups across the top, every bot below with the unread dot in the bot's own
- * colour at the left edge, and a bar floating at the bottom. The bar's pill is
- * Updates — only the bots that need you, are working, or have something you have
- * not read — beside round search and new-bot buttons. Everything scrolls under
- * the bar, which is why the list leaves [BAR_CLEARANCE] below its last row.
- *
- * Ordering is not decided here. `chatSummaries` (`:core`) folds pinned → unread →
- * last activity and hides hidden bots; [RosterLayout] decides which of those are
- * rows and which are tiles; the screen renders what it is handed.
- */
+@Stable
+internal class HomeBotCreation(private val session: Session, private val scope: CoroutineScope) {
+    var pending by mutableStateOf(false)
+        private set
+    var failure by mutableStateOf<String?>(null)
+        private set
+
+    fun create(onCreated: (Bot) -> Unit) {
+        if (pending) return
+        pending = true
+        failure = null
+        scope.launch {
+            try {
+                val bot = session.createBot { error ->
+                    failure = writeFailureText(error, "Couldn’t create a bot.")
+                }
+                if (bot != null) {
+                    onCreated(bot)
+                } else if (failure == null) {
+                    failure = "Couldn’t create a bot. Check the connection and retry."
+                }
+            } finally {
+                pending = false
+            }
+        }
+    }
+
+    fun dismissFailure() {
+        failure = null
+    }
+}
+
+@Composable
+internal fun rememberHomeBotCreation(bondGeneration: Int = 0): HomeBotCreation {
+    val session = LocalCompanion.current.session
+    // A local destination change must not release the duplicate-tap guard
+    // while the computer is still handling the first POST.
+    return key(session, bondGeneration) {
+        val scope = rememberCoroutineScope()
+        remember { HomeBotCreation(session, scope) }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun RosterScreen(navigator: CompanionNavigator) {
+internal fun RosterScreen(
+    navigator: CompanionNavigator,
+    botCreation: HomeBotCreation = rememberHomeBotCreation(),
+) {
     val environment = LocalCompanion.current
     val session = environment.session
     val scope = rememberCoroutineScope()
@@ -111,38 +165,47 @@ fun RosterScreen(navigator: CompanionNavigator) {
     // The same preference the transcript folds by, from the same store: a reader
     // who turned activity off must not still read tool names here.
     val activityDetail by environment.chatPreferences.activityDetail.collectAsState()
+    val showBotCards by environment.chatPreferences.showBotCards.collectAsState()
+    val listDensity by environment.chatPreferences.listDensity.collectAsState()
 
     var bar by rememberSaveable(stateSaver = RosterBarSaver) { mutableStateOf(RosterBar()) }
-    var hits by remember { mutableStateOf<List<SearchHit>>(emptyList()) }
-    var searching by remember { mutableStateOf(false) }
+    var messageResults by remember { mutableStateOf<Pair<String, List<SearchHit>>?>(null) }
     var refreshing by remember { mutableStateOf(false) }
     var showingUpdates by remember { mutableStateOf(false) }
+    var showingCreate by remember { mutableStateOf(false) }
     var showingNewGroup by remember { mutableStateOf(false) }
     var showingNewSection by remember { mutableStateOf(false) }
     var expandedBots by rememberSaveable(stateSaver = StringSetSaver) { mutableStateOf(emptySet<String>()) }
     var collapsedFolders by rememberSaveable(stateSaver = StringSetSaver) { mutableStateOf(emptySet<String>()) }
     var creatingThreads by remember { mutableStateOf(emptySet<String>()) }
-    // One createBot at a time: a second tap while the first is in flight
-    // would race two bots into existence.
-    var creatingBot by remember { mutableStateOf(false) }
     var managingThreads by remember { mutableStateOf<Chat?>(null) }
+    var showingFullHistory by rememberSaveable(connection?.id) { mutableStateOf(false) }
 
-    val query = bar.query
+    val query = bar.query.trim()
+    val density = LocalDensity.current
+    val imeVisible = WindowInsets.ime.getBottom(density) > 0
+    val largeSearch = bar.searchOpen && density.fontScale >= 1.5f
+    val keyboard = LocalSoftwareKeyboardController.current
+    val cancelSearch = {
+        keyboard?.hide()
+        bar = bar.cancelSearch()
+    }
+    BackHandler(enabled = bar.searchOpen && !imeVisible, onBack = cancelSearch)
+    val history = remember(state.bots, state.messages, state.queuedThreadIds, query.isEmpty()) {
+        if (query.isEmpty()) state.recentBotThreads() else emptyList()
+    }
 
     // Local filtering is always on; the computer is only asked past two
     // characters and after a quiet moment (§10).
-    LaunchedEffect(query) {
-        when (val decision = SearchPolicy.decide(query)) {
-            SearchPolicy.Decision.Clear -> {
-                hits = emptyList()
-                searching = false
-            }
-            is SearchPolicy.Decision.Remote -> {
-                searching = true
-                delay(SearchPolicy.DEBOUNCE_MILLIS)
-                hits = session.search(decision.query)
-                searching = false
-            }
+    val remoteQuery = (SearchPolicy.decide(query) as? SearchPolicy.Decision.Remote)?.query
+    val currentResults = messageResults?.takeIf { it.first == remoteQuery }
+    val hits = currentResults?.second.orEmpty()
+    val searching = remoteQuery != null && currentResults == null
+    LaunchedEffect(remoteQuery) {
+        messageResults = null
+        if (remoteQuery != null) {
+            delay(SearchPolicy.DEBOUNCE_MILLIS)
+            messageResults = remoteQuery to session.search(remoteQuery)
         }
     }
 
@@ -169,33 +232,57 @@ fun RosterScreen(navigator: CompanionNavigator) {
     val tiles = remember(state) {
         rooms.associate { it.id to RosterLayout.memberBots(state, it) }
     }
-    // Read by the bar over the list and by nothing inside it, so the rows never
-    // recompose for it. `approvals` is handed over rather than walked again.
-    val updates = remember(state, approvals) { state.updates(approvals) }
-    // The cross-bot Needs attention section rides above every roster section.
-    val attention = remember(state) { state.crossBotAttention() }
+    val needsYou = remember(state, approvals) {
+        state.updates(approvals).count { it.kind == UpdateKind.NEEDS_YOU }
+    }
+    val attention = remember(state) {
+        state.crossBotAttention().filter { it.task.activity == "waiting-on-you" }
+    }
+
+    fun createBot() {
+        val searchAtCreate = bar
+        botCreation.create { bot ->
+            if (scope.isActive && navigator.current == Destination.Roster &&
+                bar == searchAtCreate && !showingCreate && !showingUpdates &&
+                !showingNewGroup && !showingNewSection && managingThreads == null
+            ) {
+                haptics.play(TactileAction.CREATE_BOT_SUCCESS)
+                navigator.open(Chat.BotChat(bot))
+            }
+        }
+    }
 
     val entry: @Composable (ChatSummary, Boolean) -> Unit = { summary, last ->
+        val bot = (summary.chat as? Chat.BotChat)?.bot
+        val expanded = bot != null && bot.id in expandedBots
+        val hasMultipleThreads = remember(bot, state.queuedThreadIds) {
+            bot?.threadGroups(queuedThreadIds = state.queuedThreadIds)?.sumOf { it.tasks.size }?.let { it > 1 } == true
+        }
+        val toggleThreads: (() -> Unit)? = if (bot != null && query.isBlank() && (hasMultipleThreads || expanded)) {
+            {
+                haptics.play(HapticCue.SELECT)
+                expandedBots = if (expanded) expandedBots - bot.id else expandedBots + bot.id
+            }
+        } else null
         Column {
             ChatRow(
                 summary = summary,
                 face = faces[summary.id] ?: MausState.IDLE,
                 waiting = summary.id in waiting,
                 last = last,
+                density = listDensity,
+                onToggleThreads = if (expanded) null else toggleThreads,
                 onClick = { navigator.open(environment.chatPreferences.restoringThread(summary.chat, connection?.id)) },
             )
-            (summary.chat as? Chat.BotChat)?.bot?.let { bot ->
+            if (bot != null && (query.isNotBlank() || expanded)) {
                 BotThreadTree(
                     bot = bot,
                     queuedThreadIds = state.queuedThreadIds,
                     query = query,
-                    expanded = bot.id in expandedBots,
+                    expanded = expanded,
                     collapsedFolders = collapsedFolders,
                     creating = bot.id in creatingThreads,
-                    onToggle = {
-                        haptics.play(HapticCue.SELECT)
-                        expandedBots = if (bot.id in expandedBots) expandedBots - bot.id else expandedBots + bot.id
-                    },
+                    onToggle = { toggleThreads?.invoke() },
                     onToggleFolder = { key ->
                         haptics.play(HapticCue.SELECT)
                         collapsedFolders = if (key in collapsedFolders) collapsedFolders - key else collapsedFolders + key
@@ -228,12 +315,61 @@ fun RosterScreen(navigator: CompanionNavigator) {
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
-            RosterHeader(
+            if (largeSearch) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ChromeButton(
+                        icon = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Cancel search",
+                        onClick = cancelSearch,
+                        size = 38.dp,
+                    )
+                    Text("Search", style = MaterialTheme.typography.titleLarge)
+                }
+            } else RosterHeader(
                 name = connection?.name,
                 status = status,
                 onSettings = { navigator.push(Destination.Settings) },
+                showingCreate = showingCreate,
+                onCreateMenuChange = { showingCreate = it },
+                onCreateBot = ::createBot,
+                canCreateBot = !botCreation.pending,
+                onCreateGroup = {
+                    haptics.play(TactileAction.START_NEW_GROUP)
+                    showingNewGroup = true
+                },
+                onCreateSection = {
+                    haptics.play(TactileAction.START_NEW_SECTION)
+                    showingNewSection = true
+                },
+                canCreateSection = remember(state) { SectionRules.selectable(state).isNotEmpty() },
             )
-            StatusBanner()
+            RosterConnectionIssue(status)
+            RosterSearchBar(
+                needsYou = needsYou,
+                bar = bar,
+                fullWidthSearch = largeSearch,
+                onCancel = cancelSearch,
+                onBar = { bar = it },
+                onOpenUpdates = {
+                    haptics.play(TactileAction.OPEN_UPDATES)
+                    showingUpdates = true
+                },
+                onOpenSearch = {
+                    haptics.play(TactileAction.OPEN_SEARCH)
+                    bar = bar.openSearch()
+                },
+            )
+            if (botCreation.pending || botCreation.failure != null) {
+                NewBotFeedback(
+                    failure = botCreation.failure,
+                    onRetry = ::createBot,
+                    onDismiss = botCreation::dismissFailure,
+                )
+            }
 
             PullToRefreshBox(
                 isRefreshing = refreshing,
@@ -251,23 +387,26 @@ fun RosterScreen(navigator: CompanionNavigator) {
                     .weight(1f),
             ) {
                 // Unsearched, the empty state is about bots: channels are tiles
-                // in the strip, not rows.
-                val nothingToList =
-                    if (query.isEmpty()) !RosterLayout.listsAnyBot(summaries) else rows.isEmpty()
+                // in the strip. The first live status follows fleet hydration.
+                val nothingToList = if (query.isEmpty()) {
+                    status == Session.Status.Live && !RosterLayout.listsAnyBot(summaries)
+                } else {
+                    rows.isEmpty()
+                }
                 if (nothingToList && hits.isEmpty()) {
                     EmptyState(
-                        title = if (query.isEmpty()) "No bots yet" else "Nothing matches",
-                        description = if (query.isEmpty()) {
-                            "Bots you create on your computer show up here."
-                        } else {
-                            "No thread matches “$query”."
+                        title = when {
+                            query.isEmpty() -> "No bots yet"
+                            searching -> "Searching messages…"
+                            else -> "No results"
                         },
+                        description = "Bots you create on your computer show up here.".takeIf { query.isEmpty() },
                     )
                 }
 
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = BAR_CLEARANCE),
+                    contentPadding = PaddingValues(top = 5.dp, bottom = 12.dp),
                 ) {
                     if (RosterLayout.showsGroups(query)) {
                         if (attention.isNotEmpty()) {
@@ -282,33 +421,19 @@ fun RosterScreen(navigator: CompanionNavigator) {
                                 })
                             }
                         }
-                        state.unsectionedChief?.let { chief ->
-                            summariesById[chief.id]?.let { summary ->
-                                item(key = "chief-${chief.id}") {
-                                    entry(summary, true)
-                                }
-                            }
+                        val favorites = buildList {
+                            state.unsectionedChief?.let { summariesById[it.id] }?.let(::add)
+                            addAll(state.pinnedBots.mapNotNull { summariesById[it.id] })
                         }
-                        val pinned = state.pinnedBots.mapNotNull { summariesById[it.id] }
-                        if (pinned.isNotEmpty()) {
-                            item(key = "pinned-label") {
-                                SectionLabel("Pinned", Modifier.padding(top = 2.dp, bottom = 4.dp))
+                        if (state.unsectionedChannels.isNotEmpty()) {
+                            item(key = "channels") {
+                                GroupsStrip(
+                                    title = "Groups",
+                                    rooms = state.unsectionedChannels,
+                                    members = tiles,
+                                    onOpen = { navigator.open(Chat.RoomChat(it)) },
+                                )
                             }
-                            itemsIndexed(pinned, key = { _, summary -> "pinned-${summary.id}" }) { index, summary ->
-                                entry(summary, index == pinned.lastIndex)
-                            }
-                        }
-                        item(key = "channels") {
-                            GroupsStrip(
-                                title = "Groups",
-                                rooms = state.unsectionedChannels,
-                                members = tiles,
-                                onOpen = { navigator.open(Chat.RoomChat(it)) },
-                                onCreate = {
-                                    haptics.play(TactileAction.START_NEW_GROUP)
-                                    showingNewGroup = true
-                                },
-                            )
                         }
                         if (state.botChats.isNotEmpty()) {
                             item(key = "bot-chats") {
@@ -317,19 +442,44 @@ fun RosterScreen(navigator: CompanionNavigator) {
                                     rooms = state.botChats,
                                     members = tiles,
                                     onOpen = { navigator.open(Chat.RoomChat(it)) },
-                                    onCreate = null,
                                 )
                             }
                         }
-                        val unsectioned = state.unsectionedBots.mapNotNull { summariesById[it.id] }
-                        if (unsectioned.isNotEmpty()) {
-                            item(key = "bots-label") {
-                                SectionLabel("Bots", Modifier.padding(top = 18.dp, bottom = 4.dp))
+                        val unsectioned = (favorites + state.unsectionedBots.mapNotNull { summariesById[it.id] })
+                            .distinctBy { it.id }
+                        if (showBotCards) {
+                            items(unsectioned.chunked(2), key = { "cards-${it.first().id}" }) { pair ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 5.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    pair.forEach { summary ->
+                                        BotGridCard(
+                                            chat = summary.chat,
+                                            face = faces[summary.id] ?: MausState.IDLE,
+                                            waiting = summary.id in waiting,
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            navigator.open(
+                                                environment.chatPreferences.restoringThread(summary.chat, connection?.id),
+                                            )
+                                        }
+                                    }
+                                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                                }
                             }
+                        } else {
                             itemsIndexed(unsectioned, key = { _, summary -> "bot-${summary.id}" }) { index, summary ->
                                 entry(summary, index == unsectioned.lastIndex)
                             }
                         }
+                        rosterHistory(
+                            threads = history,
+                            expanded = showingFullHistory,
+                            onExpand = { showingFullHistory = !showingFullHistory },
+                            preview = { state.chatSummary(it, activityDetail)?.preview.orEmpty() },
+                            onOpen = { target -> session.state.value.chat(target)?.let(navigator::open) },
+                        )
                         // Chiefs, then the section's channels, then its bots —
                         // the order of `rosterSections` in `ChatListView.swift`.
                         state.sidebarSections.forEach { section ->
@@ -358,8 +508,7 @@ fun RosterScreen(navigator: CompanionNavigator) {
                                         rooms = section.channels,
                                         members = tiles,
                                         onOpen = { navigator.open(Chat.RoomChat(it)) },
-                                        onCreate = null,
-                                    )
+                                        )
                                 }
                             }
                             itemsIndexed(
@@ -420,45 +569,16 @@ fun RosterScreen(navigator: CompanionNavigator) {
                     }
                 }
             }
-        }
+            if (!bar.searchOpen || !imeVisible) {
+                WorkspaceTabs(
+                    tasksSelected = false,
+                    onHome = {},
+                    onTasks = { navigator.push(Destination.Routines) },
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                )
+            }
 
-        RosterBottomBar(
-            updates = updates,
-            bar = bar,
-            onBar = { bar = it },
-            onOpenUpdates = {
-                haptics.play(TactileAction.OPEN_UPDATES)
-                showingUpdates = true
-            },
-            onOpenSearch = {
-                haptics.play(TactileAction.OPEN_SEARCH)
-                bar = bar.openSearch()
-            },
-            onCreateBot = {
-                if (!creatingBot) {
-                    creatingBot = true
-                    scope.launch {
-                        try {
-                            session.createBot()?.let {
-                                haptics.play(TactileAction.CREATE_BOT_SUCCESS)
-                                navigator.open(Chat.BotChat(it))
-                            }
-                        } finally {
-                            creatingBot = false
-                        }
-                    }
-                }
-            },
-            canCreateBot = !creatingBot,
-            onCreateSection = {
-                haptics.play(TactileAction.START_NEW_SECTION)
-                showingNewSection = true
-            },
-            // The same rule the sheet picks from: two copies of "which bots can
-            // be sectioned" could disagree about a hidden one.
-            canCreateSection = remember(state) { SectionRules.selectable(state).isNotEmpty() },
-            modifier = Modifier.align(Alignment.BottomCenter),
-        )
+        }
     }
 
     if (showingUpdates) {
@@ -497,9 +617,6 @@ fun RosterScreen(navigator: CompanionNavigator) {
     }
 }
 
-/** Room for the floating bar, so the last row can scroll clear of it. */
-private val BAR_CLEARANCE = 96.dp
-
 /** Two flags and a string: enough to survive a rotation with the search still up. */
 private val RosterBarSaver = listSaver<RosterBar, Any>(
     save = { listOf(it.searchOpen, it.query) },
@@ -511,51 +628,117 @@ private val StringSetSaver = listSaver<Set<String>, String>(
     restore = { it.toSet() },
 )
 
-/**
- * You (the computer you are paired with) on the left, settings on the right, and
- * where you are in between. Search and both creations are not here any more —
- * they live in the bar at the bottom and at the end of the groups strip.
- */
 @Composable
-private fun RosterHeader(name: String?, status: Session.Status, onSettings: () -> Unit) {
+private fun RosterHeader(
+    name: String?,
+    status: Session.Status,
+    onSettings: () -> Unit,
+    showingCreate: Boolean,
+    onCreateMenuChange: (Boolean) -> Unit,
+    onCreateBot: () -> Unit,
+    canCreateBot: Boolean,
+    onCreateGroup: () -> Unit,
+    onCreateSection: () -> Unit,
+    canCreateSection: Boolean,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 12.dp),
+            .padding(start = 21.dp, end = 17.dp, top = 15.dp, bottom = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TouchTarget(onClick = onSettings, size = 44.dp, contentDescription = "Settings") {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .chromeCapsule(),
-                contentAlignment = Alignment.Center,
-            ) {
-                ProfileAvatar(name = name ?: "You", size = 30.dp)
-            }
-        }
-
         Column(
             modifier = Modifier.weight(1f),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
         ) {
-            Text("Threads", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
             Text(
-                text = RosterLayout.headerSubtitle(name, status),
-                fontSize = 13.sp,
-                color = secondaryTint,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                text = "Chats",
+                style = MaterialTheme.typography.headlineLarge,
+                fontWeight = FontWeight.SemiBold,
             )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (status == Session.Status.Live) {
+                    Box(Modifier.size(6.dp).background(successTint, CircleShape))
+                }
+                Text(
+                    text = RosterLayout.headerSubtitle(name, status),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = secondaryTint,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
 
         ChromeButton(
             icon = Icons.Filled.Settings,
             contentDescription = "Settings",
             onClick = onSettings,
+            size = 42.dp,
         )
+        Box {
+            TouchTarget(onClick = { onCreateMenuChange(true) }, contentDescription = "Create") {
+                Box(
+                    modifier = Modifier.size(42.dp)
+                        .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(15.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Filled.Add, null, tint = MaterialTheme.colorScheme.onPrimary)
+                }
+            }
+            CompanionDropdownMenu(expanded = showingCreate, onDismissRequest = { onCreateMenuChange(false) }) {
+                DropdownMenuItem(text = { Text("New bot") }, enabled = canCreateBot, onClick = {
+                    onCreateMenuChange(false)
+                    onCreateBot()
+                })
+                DropdownMenuItem(text = { Text("New group") }, onClick = {
+                    onCreateMenuChange(false)
+                    onCreateGroup()
+                })
+                DropdownMenuItem(text = { Text("New section") }, enabled = canCreateSection, onClick = {
+                    onCreateMenuChange(false)
+                    onCreateSection()
+                })
+            }
+        }
+    }
+}
+
+@Composable
+private fun NewBotFeedback(failure: String?, onRetry: () -> Unit, onDismiss: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier.fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 4.dp)
+            .background(colors.surfaceContainerHigh, RoundedCornerShape(16.dp))
+            .heightIn(min = MIN_TOUCH_TARGET)
+            .padding(start = 14.dp, end = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (failure == null) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                strokeWidth = 2.dp,
+            )
+        }
+        Text(
+            text = failure ?: "Creating bot…",
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (failure == null) colors.onSurface else colors.error,
+            modifier = Modifier.weight(1f).padding(vertical = 8.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite },
+        )
+        if (failure != null) {
+            Button(onClick = onRetry) { Text("Retry") }
+            IconButton(onClick = onDismiss) {
+                Icon(Icons.Filled.Close, "Dismiss bot creation error", modifier = Modifier.size(18.dp))
+            }
+        }
     }
 }
 
@@ -572,17 +755,13 @@ private fun SectionLabel(text: String, modifier: Modifier = Modifier) {
     )
 }
 
-/**
- * Every group, across the top, with the tile that makes one at the end — the
- * place iOS puts it, and the reason the header no longer carries a second plus.
- */
+/** Group shortcuts and the action to start a group. */
 @Composable
 private fun GroupsStrip(
     title: String,
     rooms: List<Room>,
     members: Map<String, List<Bot>>,
     onOpen: (Room) -> Unit,
-    onCreate: (() -> Unit)?,
 ) {
     Column(
         modifier = Modifier.padding(top = 2.dp),
@@ -600,9 +779,6 @@ private fun GroupsStrip(
                     onClick = { onOpen(room) },
                 )
             }
-            if (onCreate != null) {
-                item(key = "new-group") { NewGroupTile(onClick = onCreate) }
-            }
         }
     }
 }
@@ -616,6 +792,7 @@ private fun GroupTile(room: Room, members: List<Bot>, onClick: () -> Unit) {
     GroupTileFrame(
         label = room.name,
         labelColor = MaterialTheme.colorScheme.onSurface,
+        wrapLabel = room.dm != true,
         onClick = onClick,
     ) {
         Box(
@@ -650,37 +827,9 @@ private fun GroupTile(room: Room, members: List<Bot>, onClick: () -> Unit) {
                     .size(14.dp)
                     .background(MaterialTheme.colorScheme.surface, CircleShape)
                     .padding(2.dp)
-                    .background(BubbleColor.mine, CircleShape),
+                    .background(MaterialTheme.colorScheme.primary, CircleShape),
             )
         }
-    }
-}
-
-/** The empty tile at the end of the strip: this is where a group is made. */
-@Composable
-private fun NewGroupTile(onClick: () -> Unit) {
-    val outline = secondaryTint.copy(alpha = 0.6f)
-    GroupTileFrame(label = "New group", labelColor = secondaryTint, onClick = onClick) {
-        Spacer(
-            modifier = Modifier
-                .size(64.dp)
-                .drawWithCache {
-                    val width = 1.5.dp.toPx()
-                    val dash = 4.dp.toPx()
-                    val style = Stroke(
-                        width = width,
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(dash, dash), 0f),
-                    )
-                    val radius = size.minDimension / 2f - width / 2f
-                    onDrawBehind { drawCircle(color = outline, radius = radius, style = style) }
-                },
-        )
-        Icon(
-            imageVector = Icons.Filled.Add,
-            contentDescription = null,
-            tint = secondaryTint,
-            modifier = Modifier.size(24.dp),
-        )
     }
 }
 
@@ -688,12 +837,13 @@ private fun NewGroupTile(onClick: () -> Unit) {
 private fun GroupTileFrame(
     label: String,
     labelColor: Color,
+    wrapLabel: Boolean,
     onClick: () -> Unit,
     content: @Composable BoxScope.() -> Unit,
 ) {
     Column(
         modifier = Modifier
-            .width(76.dp)
+            .width(if (wrapLabel) 92.dp else 76.dp)
             .clip(RoundedCornerShape(18.dp))
             .clickable(role = Role.Button, onClick = onClick)
             .padding(vertical = 6.dp),
@@ -706,9 +856,50 @@ private fun GroupTileFrame(
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
             color = labelColor,
-            maxLines = 1,
+            maxLines = if (wrapLabel) 2 else 1,
+            lineHeight = if (wrapLabel) 16.sp else TextUnit.Unspecified,
+            textAlign = TextAlign.Center,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+@Composable
+private fun BotGridCard(
+    chat: Chat,
+    face: MausState,
+    waiting: Boolean,
+    modifier: Modifier,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val accent = remember(chat.color) { Color(MausPalette.argb(chat.color)) }
+    val shape = RoundedCornerShape(24.dp)
+    val tint = remember(accent, colors.surfaceContainer) {
+        Brush.linearGradient(
+            listOf(accent.copy(alpha = 0.28f).compositeOver(colors.surfaceContainer), colors.surfaceContainer),
+        )
+    }
+    Column(
+        modifier = modifier.heightIn(min = 112.dp).clip(shape)
+            .background(tint)
+            .border(1.dp, accent.copy(alpha = 0.15f).compositeOver(colors.outlineVariant), shape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Box(Modifier.fillMaxWidth()) {
+            ChatAvatar(chat, size = 52.dp, state = face, animated = chat.busy)
+            if (chat.unread) {
+                Box(
+                    Modifier.align(Alignment.TopEnd).padding(top = 4.dp).size(8.dp)
+                        .background(accent, CircleShape)
+                        .semantics { contentDescription = "Unread" },
+                )
+            }
+        }
+        Text(chat.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        BotRosterStatus(chat, waiting)
     }
 }
 
@@ -718,186 +909,131 @@ private fun ChatRow(
     face: MausState,
     waiting: Boolean,
     last: Boolean,
+    density: ListDensity,
+    onToggleThreads: (() -> Unit)?,
     onClick: () -> Unit,
 ) {
     val chat = summary.chat
     val now = remember(summary.lastActivity) { System.currentTimeMillis() }
     val accent = remember(chat.color) { Color(MausPalette.argb(chat.color)) }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(start = 6.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        // The unread dot, in the bot's own colour, at the very edge.
-        Box(
-            modifier = Modifier
-                .width(22.dp)
-                .align(Alignment.CenterVertically),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (chat.unread && !chat.busy) {
-                Box(Modifier.size(10.dp).background(accent, CircleShape))
-            }
-        }
-
+    val preview = remember(summary.preview, chat.subtitle) {
+        plainRosterPreview(summary.preview).ifBlank { plainRosterPreview(chat.subtitle) }
+    }
+    Column(Modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalAlignment = Alignment.Top,
+            modifier = Modifier.fillMaxWidth().padding(end = if (onToggleThreads == null) 0.dp else 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            ChatAvatar(
-                chat = chat,
-                size = 52.dp,
-                state = face,
-                modifier = Modifier.padding(top = 12.dp),
-            )
-
-            Box(modifier = Modifier.weight(1f)) {
-                Column(
-                    modifier = Modifier.padding(vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+            Row(
+                modifier = Modifier.weight(1f)
+                    .clickable(role = Role.Button, onClick = onClick)
+                    .padding(horizontal = 20.dp, vertical = when (density) {
+                        ListDensity.COMPACT -> 7.dp
+                        ListDensity.STANDARD -> 12.dp
+                        ListDensity.COMFORTABLE -> 18.dp
+                    }),
+                horizontalArrangement = Arrangement.spacedBy(15.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier.size(48.dp)
+                        .background(accent.copy(alpha = 0.13f), RoundedCornerShape(16.dp)),
+                    contentAlignment = Alignment.Center,
                 ) {
+                    ChatAvatar(chat = chat, size = 37.dp, state = face, animated = chat.busy)
+                }
+
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = chat.name,
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            // The bot's job, the way the desktop shows it.
-                            if (chat.subtitle.isNotEmpty()) {
-                                Text(
-                                    text = chat.subtitle,
-                                    fontSize = 13.sp,
-                                    color = secondaryTint,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .weight(1f, fill = false)
-                                        .background(
-                                            secondaryTint.copy(alpha = 0.15f),
-                                            CircleShape,
-                                        )
-                                        .padding(horizontal = 8.dp, vertical = 3.dp),
-                                )
-                            }
-                        }
                         Text(
-                            text = RelativeStamp.list(
-                                summary.lastActivity,
-                                now,
-                                locale = Locale.getDefault(),
-                            ),
-                            fontSize = 15.sp,
-                            color = secondaryTint,
-                            maxLines = 1,
-                        )
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = null,
-                            tint = secondaryTint.copy(alpha = 0.5f),
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.Top,
-                    ) {
-                        // One line for every bot, so the rows keep one rhythm.
-                        Text(
-                            text = summary.preview.ifEmpty { " " },
-                            fontSize = 15.sp,
-                            color = secondaryTint,
+                            text = chat.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = if (chat.unread) FontWeight.SemiBold else FontWeight.Normal,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        if (chat.busy) {
-                            CircularProgressIndicator(
-                                modifier = Modifier
-                                    .padding(top = 3.dp)
-                                    .size(12.dp),
-                                strokeWidth = 2.dp,
+                        if (chat is Chat.RoomChat) {
+                            Text(
+                                text = RelativeStamp.list(summary.lastActivity, now, locale = Locale.getDefault()),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (chat.unread) MaterialTheme.colorScheme.primary else secondaryTint,
+                                maxLines = 1,
+                            )
+                        }
+                        if (chat.unread) {
+                            Box(
+                                Modifier.align(Alignment.CenterVertically).size(7.dp)
+                                    .background(MaterialTheme.colorScheme.primary, CircleShape)
+                                    .semantics { contentDescription = "Unread" },
                             )
                         }
                     }
-
-                    if (waiting) {
-                        Row(
-                            modifier = Modifier
-                                .padding(top = 4.dp)
-                                .background(accent, CircleShape)
-                                .padding(horizontal = 9.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Notifications,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(12.dp),
-                            )
-                            Text(
-                                text = "Waiting on you",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White,
-                            )
-                        }
+                    if (chat is Chat.RoomChat && !waiting && !chat.busy) {
+                        Text(
+                            text = preview,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = secondaryTint,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    } else {
+                        BotRosterStatus(chat, waiting)
                     }
                 }
-
-                if (!last) HorizontalDivider(modifier = Modifier.align(Alignment.BottomStart))
             }
+            if (onToggleThreads != null) {
+                TouchTarget(onClick = onToggleThreads, contentDescription = "${chat.name}'s threads") {
+                    Icon(Icons.Filled.ArrowDropDown, null, tint = secondaryTint)
+                }
+            }
+        }
+        if (!last) {
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 81.dp, end = 20.dp),
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+            )
         }
     }
 }
 
-/**
- * The bar over the bottom of the list: Updates beside search and new bot, or —
- * once search is open — the field beside Cancel.
- *
- * Cancel is what closes it, and it takes the query with it: that is what puts the
- * groups strip back and returns the list to bots only.
- */
 @Composable
-private fun RosterBottomBar(
-    updates: List<ChatUpdate>,
+private fun BotRosterStatus(chat: Chat, waiting: Boolean) {
+    val status = when {
+        waiting -> "Needs you"
+        chat.busy -> "Working"
+        else -> return
+    }
+    Text(
+        text = status,
+        style = MaterialTheme.typography.bodySmall,
+        color = if (waiting) MaterialTheme.colorScheme.primary else secondaryTint,
+        fontWeight = if (waiting) FontWeight.SemiBold else FontWeight.Normal,
+    )
+}
+
+@Composable
+private fun RosterSearchBar(
+    needsYou: Int,
     bar: RosterBar,
+    fullWidthSearch: Boolean,
+    onCancel: () -> Unit,
     onBar: (RosterBar) -> Unit,
     onOpenUpdates: () -> Unit,
     onOpenSearch: () -> Unit,
-    onCreateBot: () -> Unit,
-    canCreateBot: Boolean,
-    onCreateSection: () -> Unit,
-    canCreateSection: Boolean,
-    modifier: Modifier = Modifier,
 ) {
     val focus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(bar.searchOpen) {
         if (bar.searchOpen) focus.requestFocus() else focusManager.clearFocus()
     }
 
     Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -906,31 +1042,33 @@ private fun RosterBottomBar(
                 modifier = Modifier
                     .weight(1f)
                     .chromeCapsule()
-                    .height(BAR_HEIGHT)
-                    .padding(horizontal = 16.dp),
+                    .heightIn(min = BAR_HEIGHT)
+                    .padding(start = if (fullWidthSearch) 14.dp else 16.dp, end = if (fullWidthSearch) 2.dp else 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    imageVector = Icons.Filled.Search,
-                    contentDescription = null,
-                    tint = secondaryTint,
-                    modifier = Modifier.size(18.dp),
-                )
+                if (!fullWidthSearch) {
+                    Icon(
+                        imageVector = Icons.Filled.Search,
+                        contentDescription = null,
+                        tint = secondaryTint,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                val inputStyle = if (fullWidthSearch) MaterialTheme.typography.bodyMedium
+                    else LocalTextStyle.current.copy(fontSize = 17.sp)
                 Box(modifier = Modifier.weight(1f)) {
                     if (bar.query.isEmpty()) {
-                        Text("Search threads", fontSize = 17.sp, color = secondaryTint)
+                        Text("Search chats", style = inputStyle, color = secondaryTint)
                     }
                     BasicTextField(
                         value = bar.query,
                         onValueChange = { onBar(bar.typed(it)) },
                         singleLine = true,
-                        textStyle = LocalTextStyle.current.copy(
-                            fontSize = 17.sp,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        ),
+                        textStyle = inputStyle.copy(color = MaterialTheme.colorScheme.onSurface),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
                         modifier = Modifier
                             .fillMaxWidth()
                             .focusRequester(focus),
@@ -948,46 +1086,48 @@ private fun RosterBottomBar(
                 }
             }
 
-            Box(
-                modifier = Modifier
-                    .chromeCapsule()
-                    .clip(CircleShape)
-                    .height(BAR_HEIGHT)
-                    .clickable(role = Role.Button, onClick = { onBar(bar.cancelSearch()) })
-                    .padding(horizontal = 16.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("Cancel", fontSize = 17.sp)
+            if (!fullWidthSearch) {
+                Box(
+                    modifier = Modifier
+                        .chromeCapsule()
+                        .clip(CircleShape)
+                        .heightIn(min = BAR_HEIGHT)
+                        .clickable(role = Role.Button, onClick = onCancel)
+                        .padding(horizontal = 16.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("Cancel", fontSize = 17.sp)
+                }
             }
         } else {
-            UpdatesBar(
-                updates = updates,
-                onOpen = onOpenUpdates,
-                modifier = Modifier.weight(1f),
-            )
-            ChromeButton(
-                icon = Icons.Filled.Search,
-                contentDescription = "Search",
-                onClick = onOpenSearch,
-                size = MIN_TOUCH_TARGET,
-            )
-            ChromeButton(
-                icon = Icons.Filled.Add,
-                contentDescription = "Organize bots into a section",
-                onClick = onCreateSection,
-                enabled = canCreateSection,
-                size = MIN_TOUCH_TARGET,
-            )
-            // Writing something new, which is what making a bot is. The empty
-            // tile in the groups strip wears a plus because gathering existing
-            // bots into a room is the other thing — two glyphs, two actions.
-            ChromeButton(
-                icon = Icons.Filled.Create,
-                contentDescription = "New bot",
-                onClick = onCreateBot,
-                enabled = canCreateBot,
-                size = MIN_TOUCH_TARGET,
-            )
+            Box {
+                ChromeButton(
+                    icon = Icons.Filled.Notifications,
+                    contentDescription = if (needsYou > 0) "Updates, $needsYou waiting" else "Updates",
+                    onClick = onOpenUpdates,
+                    size = 48.dp,
+                )
+                if (needsYou > 0) {
+                    Box(
+                        Modifier.align(Alignment.TopEnd).offset(x = (-6).dp, y = 6.dp).size(8.dp)
+                            .background(MaterialTheme.colorScheme.primary, CircleShape),
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.weight(1f)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+                    .heightIn(min = MIN_TOUCH_TARGET)
+                    .clickable(role = Role.Button, onClick = onOpenSearch)
+                    .padding(horizontal = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Filled.Search, null, Modifier.size(18.dp), tint = secondaryTint)
+                Text("Search chats", style = MaterialTheme.typography.bodyMedium, color = secondaryTint)
+            }
         }
     }
 }
@@ -1050,15 +1190,12 @@ private fun SearchHitRow(hit: SearchHit, onClick: () -> Unit) {
     }
 }
 
-/** Connection state, shown only when it is not "fine". */
+/** Keep connection failures visible below the header. */
 @Composable
-fun StatusBanner() {
-    val session = LocalCompanion.current.session
-    val status by session.status.collectAsState()
-    val banner: Pair<String, Color>? = when (val current = status) {
-        Session.Status.Live, Session.Status.Unpaired -> null
-        Session.Status.Connecting -> "Connecting…" to secondaryTint
-        is Session.Status.Offline -> current.message to Color(MausPalette.argb("orange"))
+private fun RosterConnectionIssue(status: Session.Status) {
+    val banner: Pair<String, Color>? = when (status) {
+        Session.Status.Live, Session.Status.Unpaired, Session.Status.Connecting -> null
+        is Session.Status.Offline -> status.message to Color(MausPalette.argb("orange"))
         Session.Status.Unauthorized ->
             "This phone was unpaired on the computer." to MaterialTheme.colorScheme.error
     }
