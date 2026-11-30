@@ -244,6 +244,10 @@ fun SettingsScreen(
                 }
             }
 
+            connection?.let { paired ->
+                PhoneLocationSettings(paired)
+            }
+
             SettingsSection("Notifications") {
                 SettingsRow(
                     "Status",
@@ -721,4 +725,34 @@ internal fun shortenedAddress(address: String): String {
     if (address.length <= 14) return address
     val leading = minOf(20, maxOf(8, address.length - 8))
     return address.take(leading) + "…" + address.takeLast(6)
+}
+
+
+@Composable
+private fun PhoneLocationSettings(connection: Connection) {
+    val location = (LocalContext.current.applicationContext as OpenMausApp).phoneLocation
+    val enabledFor by location.enabledFor.collectAsState()
+    var pendingConnection by remember { mutableStateOf<String?>(null) }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        pendingConnection?.let(location::enable)
+        pendingConnection = null
+    }
+    val enabled = enabledFor == connection.id
+    SettingsSection("Phone location") {
+        SettingsRow("Status", if (enabled) "On for this server" else "Off")
+        SettingsButton(if (enabled) "Stop sharing" else "Allow location requests") {
+            if (enabled) {
+                location.disable(connection.id)
+            } else if (location.hasPermission()) {
+                location.enable(connection.id)
+            } else {
+                pendingConnection = connection.id
+                permission.launch(arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                ))
+            }
+        }
+        Footnote("While MausBot is open, bots on this server can request your location without another prompt. A recent Android reading may be reused for up to 30 seconds.")
+    }
 }
