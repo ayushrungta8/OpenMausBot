@@ -8,12 +8,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.offset
@@ -66,11 +69,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -183,6 +185,7 @@ internal fun RosterScreen(
 
     val query = bar.query.trim()
     val density = LocalDensity.current
+    val cardColumns = if (LocalConfiguration.current.screenWidthDp < 360 || density.fontScale >= 1.5f) 1 else 2
     val imeVisible = WindowInsets.ime.getBottom(density) > 0
     val largeSearch = bar.searchOpen && density.fontScale >= 1.5f
     val keyboard = LocalSoftwareKeyboardController.current
@@ -448,24 +451,26 @@ internal fun RosterScreen(
                         val unsectioned = (favorites + state.unsectionedBots.mapNotNull { summariesById[it.id] })
                             .distinctBy { it.id }
                         if (showBotCards) {
-                            items(unsectioned.chunked(2), key = { "cards-${it.first().id}" }) { pair ->
+                            items(unsectioned.chunked(cardColumns), key = { "cards-${it.first().id}" }) { cards ->
                                 Row(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 5.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                        .padding(horizontal = 20.dp, vertical = 4.dp)
+                                        .height(IntrinsicSize.Min),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    pair.forEach { summary ->
+                                    cards.forEach { summary ->
                                         BotGridCard(
                                             chat = summary.chat,
                                             face = faces[summary.id] ?: MausState.IDLE,
                                             waiting = summary.id in waiting,
-                                            modifier = Modifier.weight(1f),
+                                            modifier = Modifier.weight(1f).fillMaxHeight(),
                                         ) {
                                             navigator.open(
                                                 environment.chatPreferences.restoringThread(summary.chat, connection?.id),
                                             )
                                         }
                                     }
-                                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                                    if (cards.size < cardColumns) Spacer(Modifier.weight(1f))
                                 }
                             }
                         } else {
@@ -874,32 +879,42 @@ private fun BotGridCard(
 ) {
     val colors = MaterialTheme.colorScheme
     val accent = remember(chat.color) { Color(MausPalette.argb(chat.color)) }
-    val shape = RoundedCornerShape(24.dp)
-    val tint = remember(accent, colors.surfaceContainer) {
-        Brush.linearGradient(
-            listOf(accent.copy(alpha = 0.28f).compositeOver(colors.surfaceContainer), colors.surfaceContainer),
-        )
-    }
-    Column(
-        modifier = modifier.heightIn(min = 112.dp).clip(shape)
-            .background(tint)
-            .border(1.dp, accent.copy(alpha = 0.15f).compositeOver(colors.outlineVariant), shape)
+    val shape = RoundedCornerShape(18.dp)
+    Row(
+        modifier = modifier.heightIn(min = 68.dp).clip(shape)
+            .background(colors.surfaceContainerLow)
+            .border(1.dp, colors.outlineVariant.copy(alpha = 0.6f), shape)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.fillMaxWidth()) {
-            ChatAvatar(chat, size = 52.dp, state = face, animated = chat.busy)
+        Box(
+            modifier = Modifier.size(42.dp)
+                .background(accent.copy(alpha = 0.15f), RoundedCornerShape(14.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            ChatAvatar(chat, size = 34.dp, state = face, animated = chat.busy)
             if (chat.unread) {
                 Box(
-                    Modifier.align(Alignment.TopEnd).padding(top = 4.dp).size(8.dp)
-                        .background(accent, CircleShape)
+                    Modifier.align(Alignment.TopEnd).size(11.dp)
+                        .background(colors.surfaceContainerLow, CircleShape)
+                        .padding(2.dp)
+                        .background(colors.primary, CircleShape)
                         .semantics { contentDescription = "Unread" },
                 )
             }
         }
-        Text(chat.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        BotRosterStatus(chat, waiting)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = chat.name,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = if (chat.unread) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            BotRosterStatus(chat, waiting)
+        }
     }
 }
 
