@@ -1,6 +1,7 @@
 // APNs accepts pushes for an App Store or TestFlight build only when signed with the publishing team's key; FCM only
 // with a service account of the Firebase project the Android build was registered in.
 import { z } from "zod";
+import { PUSH_REPLY_PREVIEW_MAX } from "../../../packages/phone-protocol/src/phone-push";
 
 import { errorResponse, HTTPError, json, readBoundedJSON } from "./http";
 import { requireInstallation, requireInstallationAndRead, sha256 } from "./installations";
@@ -105,6 +106,7 @@ export const sendSchema = z.strictObject({
   collapseId: z.string().regex(COLLAPSE_ID).optional(),
   /** Android: the phone has made the bot its own channel (`bot_messages.<botId>`), so its messages can have their own sound. */
   botChannel: z.literal(true).optional(),
+  replyPreview: oneLine(PUSH_REPLY_PREVIEW_MAX).optional(),
   notification: z.strictObject({
     kind: z.string().regex(KIND),
     title: oneLine(200),
@@ -114,7 +116,7 @@ export const sendSchema = z.strictObject({
     roomId: z.string().regex(ID).optional(),
     roomName: oneLine(80).optional(),
   }),
-});
+}).refine((body) => !body.replyPreview || body.notification.kind === "done");
 export type PushSendRequest = z.infer<typeof sendSchema>;
 
 interface CachedApnsConfig {
@@ -285,6 +287,7 @@ export function fcmPayload(request: PushSendRequest, token: string, collapseId: 
       token,
       data: {
         title: notification.title,
+        ...(request.replyPreview && notification.kind === "done" ? { replyPreview: request.replyPreview } : {}),
         tag: collapseId,
         channelId: pushChannel(notification.kind, request.botChannel ? notification.botId : undefined),
         categoryId: pushCategory(notification.kind),

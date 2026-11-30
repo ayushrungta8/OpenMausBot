@@ -1,6 +1,7 @@
 package com.openmausbot.companion
 
 import android.app.Application
+import com.openmausbot.companion.storage.ChatPreferences
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.openmausbot.companion.audio.VoicePreviewPlayer
 import com.openmausbot.companion.audio.VoiceNotePlayer
@@ -63,6 +64,7 @@ open class OpenMausApp : Application() {
         private set
     lateinit var shareInbox: ShareInbox
         private set
+    val chatPreferences by lazy { ChatPreferences(this) }
     lateinit var alwaysOn: AlwaysOnPreferences
         private set
 

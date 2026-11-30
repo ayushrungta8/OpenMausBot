@@ -259,6 +259,16 @@ fun SettingsScreen(
                         onClick = environment.notifications::act,
                     )
                 }
+                if (LocalContext.current.packageName.endsWith(".preview")) {
+                    val previews by environment.chatPreferences.pushReplyPreviews.collectAsState()
+                    SettingsDivider()
+                    SwitchRow(
+                        "Push reply previews",
+                        checked = previews,
+                        onCheckedChange = environment.chatPreferences::setPushReplyPreviews,
+                    )
+                    Footnote("Show a short excerpt of finished replies. The excerpt is sent through Firebase.")
+                }
                 SettingsDivider()
                 val alwaysOnEnabled by environment.alwaysOnEnabled.collectAsState()
                 Row(
