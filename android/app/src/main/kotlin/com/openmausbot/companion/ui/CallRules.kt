@@ -44,8 +44,6 @@ object CallRules {
         CallPhase.SPEAKING -> "Speaking"
     }
 
-    fun noVoiceNote(name: String): String = "Set up a voice in Settings → Voice to hear $name."
-
     /**
      * Approvals and questions are announced, not answered by voice: saying
      * "yes" to a permission is not the kind of thing to infer from a sentence
