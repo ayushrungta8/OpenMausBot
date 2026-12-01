@@ -155,7 +155,6 @@ fun ChatScreen(
     retainsDraft: (chatId: String) -> Boolean = { false },
     /** An "Opened thread" chip pointing at another bot pushes that chat. */
     onOpenChat: (Chat) -> Unit = {},
-    onOpenVoiceSettings: (() -> Unit)? = null,
 ) {
     val session = LocalCompanion.current.session
     val state by session.state.collectAsState()
@@ -184,7 +183,6 @@ fun ChatScreen(
                 retainsDraft,
                 onResolved,
                 onOpenChat,
-                onOpenVoiceSettings,
             )
         }
     }
@@ -218,7 +216,6 @@ private fun LoadedChat(
     retainsDraft: (chatId: String) -> Boolean,
     onSelectTask: (ChatTarget) -> Unit,
     onOpenChat: (Chat) -> Unit,
-    onOpenVoiceSettings: (() -> Unit)?,
 ) {
     // This screen's selected task, independent of the desktop's selection.
     val threadId = chat.threadId
@@ -276,7 +273,8 @@ private fun LoadedChat(
     var showingPlus by remember(threadId) { mutableStateOf(false) }
     // The bot on the line. Not saveable: a call does not survive a rotation's
     // teardown of the audio session any better than a phone call would.
-    var showingCall by remember { mutableStateOf(false) }
+    var showingCall by remember(threadId) { mutableStateOf(false) }
+    var showingLiveCall by remember(threadId) { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
@@ -543,6 +541,7 @@ private fun LoadedChat(
                 first = false
                 return@collect
             }
+            if (showingCall || showingLiveCall || dictation.isCallTranscript) return@collect
             val merged = Dictation.draft(base = dictation.base, transcript = next)
             composer.onDictation(merged)
             publishFrom(composer)
@@ -555,7 +554,6 @@ private fun LoadedChat(
     LaunchedEffect(showingPlus) { if (showingPlus) dictation.stop() }
     LaunchedEffect(showingTasks) { if (showingTasks) dictation.stop() }
     LaunchedEffect(showingProfile) { if (showingProfile) dictation.stop() }
-    LaunchedEffect(showingCall) { if (showingCall) dictation.stop() }
 
     val connection by session.connection.collectAsState()
     LaunchedEffect(chatId, threadId, connection?.id) {
@@ -646,6 +644,11 @@ private fun LoadedChat(
     }
     val onAction: (ChatActionId) -> Unit = { action ->
         when (action) {
+            ChatActionId.TURNS_CALL -> {
+                focusManager.clearFocus()
+                dictation.stop()
+                showingCall = true
+            }
             ChatActionId.PHOTOS -> {
                 pickerDraft = attachmentDraft
                 pickPhotos.launch(
@@ -1046,7 +1049,8 @@ private fun LoadedChat(
                 onCall = bot?.let {
                     {
                         focusManager.clearFocus()
-                        showingCall = true
+                        dictation.stop()
+                        showingLiveCall = true
                     }
                 },
                 onSend = { submit() },
@@ -1067,7 +1071,8 @@ private fun LoadedChat(
 
         PlusSheet(
             open = showingPlus,
-            actions = attachmentActions,
+            actions = if (bot == null) attachmentActions else
+                attachmentActions + ChatAction(ChatActionId.TURNS_CALL, "Turns call", "Speak and listen in turns"),
             onDismiss = { showingPlus = false },
             onAction = {
                 showingPlus = false
@@ -1140,11 +1145,13 @@ private fun LoadedChat(
         )
     }
 
+    if (showingLiveCall && bot != null) {
+        LiveCallScreen(bot = bot, onDismiss = { showingLiveCall = false })
+    }
+
     if (showingCall && bot != null) {
         CallScreen(
             bot = bot,
-            onOpenVoiceSettings = onOpenVoiceSettings,
-            onOpenBotSettings = { showingProfile = true },
             onDismiss = { showingCall = false },
         )
     }
@@ -1523,6 +1530,8 @@ private fun ChatActionIcon(id: ChatActionId, tint: Color) {
             Icon(Icons.Filled.Settings, null, tint = tint, modifier = modifier)
         ChatActionId.SHARE_MARKDOWN, ChatActionId.SHARE_JSON ->
             Icon(Icons.Filled.Share, null, tint = tint, modifier = modifier)
+        ChatActionId.TURNS_CALL ->
+            Icon(painterResource(R.drawable.ic_phone), null, tint = tint, modifier = modifier)
         ChatActionId.INTERRUPT ->
             Icon(Icons.Filled.Close, null, tint = tint, modifier = modifier)
     }
@@ -1765,7 +1774,7 @@ private fun Composer(
             if (onCall != null && !dictationListening) {
                 ChromeButton(
                     painter = painterResource(R.drawable.ic_phone),
-                    contentDescription = "Call",
+                    contentDescription = "Start Live call",
                     onClick = onCall,
                     size = 32.dp,
                     glyph = 16.dp,

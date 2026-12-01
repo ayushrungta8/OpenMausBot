@@ -535,7 +535,10 @@ class SpeechDictationTurnTest {
     private var now = 0L
     private val scheduled = ArrayDeque<() -> Unit>()
 
-    private fun newDictation(fake: TurnFakeFactory): SpeechDictation = SpeechDictation(
+    private fun newDictation(
+        fake: TurnFakeFactory,
+        postMain: (() -> Unit) -> Unit = { it() },
+    ): SpeechDictation = SpeechDictation(
         engineFactory = fake,
         hasRecordAudio = { true },
         requestRecordAudio = { it(true) },
@@ -545,7 +548,7 @@ class SpeechDictationTurnTest {
         },
         preferredLanguages = { listOf("en-US") },
         currentLocale = { Locale.US },
-        postMain = { it() },
+        postMain = postMain,
         postDelayed = { _, block -> scheduled.addLast(block) },
         clock = { now },
     )
@@ -609,9 +612,37 @@ class SpeechDictationTurnTest {
         val dictation = newDictation(fake)
         val turns = mutableListOf<String>()
         dictation.listenForTurn(850) { turns += it }
-        fake.listener!!.onError(SpeechEngine.ErrorKind.FAILED)
+        fake.listener!!.onError(SpeechEngine.ErrorKind.NO_SPEECH)
         assertEquals(listOf(""), turns)
         assertNull(dictation.error.value)
+    }
+
+    @Test
+    fun recognizerFailureLeavesTheCallReadyForAManualRetry() {
+        val fake = TurnFakeFactory()
+        val dictation = newDictation(fake)
+        val turns = mutableListOf<String>()
+        dictation.listenForTurn(850) { turns += it }
+        fake.listener!!.onError(SpeechEngine.ErrorKind.FAILED)
+        assertTrue(turns.isEmpty())
+        assertFalse(dictation.isListening.value)
+        assertEquals(SpeechDictation.TRANSCRIBE_FAILED_MESSAGE, dictation.error.value)
+    }
+
+    @Test
+    fun hangUpDiscardsACompletedTurnStillWaitingForDelivery() {
+        val fake = TurnFakeFactory()
+        val posted = ArrayDeque<() -> Unit>()
+        val dictation = newDictation(fake) { posted.addLast(it) }
+        val turns = mutableListOf<String>()
+        dictation.listenForTurn(850) { turns += it }
+        fake.listener!!.onFinal("hello")
+        dictation.stop()
+        posted.removeFirst().invoke()
+        assertTrue(turns.isEmpty())
+        assertTrue(dictation.isCallTranscript)
+        dictation.toggle(capturing = "my draft")
+        assertFalse(dictation.isCallTranscript)
     }
 
     @Test
