@@ -1,7 +1,12 @@
-# OpenMausBot 0.1.186 Hindsight integration
+# OpenMausBot Hindsight integration
 
-This directory preserves the optional integration used by the packaged standalone server.
-The installer targets the published 0.1.186 package and checks its patch anchors.
+Build the server from `ayush/unified` for the integrated turn hooks. Set
+`OMB_HINDSIGHT_MCP_URL` to the exact enabled Hindsight connector URL.
+Automatic recall runs in direct owner chats on a self-hosted server. The
+bot's main chat queues the person's message for retention after a successful
+reply. Bot output, rooms, guest turns and routines stay outside this path.
+
+The installer below is preserved for the split server entry in 0.1.186.
 
 On a disposable copy of the package, run:
 
