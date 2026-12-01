@@ -200,6 +200,23 @@ class CompanionClient(
 
     suspend fun health(): JsonObject = send(makeRequest("GET", "/api/health"))
 
+    internal suspend fun startLive(botId: String, threadId: String, sdp: String?): LiveCallStart =
+        send(makeRequest("POST", "/api/live/session", body = buildJsonObject {
+            put("botId", botId)
+            put("threadId", threadId)
+            // The media client is the same browser implementation used by the web app.
+            put("client", "web")
+            sdp?.let { put("sdp", it) }
+        }))
+
+    internal suspend fun currentLive(): LiveCallCurrent = send(makeRequest("GET", "/api/live/call"))
+
+    internal suspend fun relayLive(body: JsonObject): JsonObject =
+        send(makeRequest("POST", "/api/live/relay", body = body))
+
+    internal suspend fun endLive(callId: String): JsonObject =
+        send(makeRequest("POST", "/api/live/call/end", body = buildJsonObject { put("callId", callId) }))
+
     suspend fun pushDeviceStatus(): JsonObject = send(makeRequest("GET", "/api/push/device"))
 
     suspend fun registerPushDevice(token: String, pairingId: String, replyPreviews: Boolean? = null): JsonObject =
