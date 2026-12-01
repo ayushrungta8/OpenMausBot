@@ -13,7 +13,7 @@ permissions:
 jobs:
   compatibility:
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,8 +32,20 @@ jobs:
             android/**/*.gradle.kts
             android/gradle/wrapper/gradle-wrapper.properties
       - run: pnpm install --frozen-lockfile
+      - name: Build the server bundle
+        run: pnpm build:server
       - name: Server checks
-        run: pnpm exec vitest run server/codex-review.e2e.test.ts server/phone-push.e2e.test.ts
+        env:
+          OMB_TEST_PACKAGED_HINDSIGHT: "1"
+        run: pnpm exec vitest run server/codex-review.e2e.test.ts server/phone-push.e2e.test.ts server/hindsight-turns.e2e.test.ts
+      - name: Package the server and web app
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: |
+          pnpm exec vite build
+          node scripts/build-npm-package.mjs
+          git rev-parse HEAD > release/npm/SOURCE_COMMIT
+          tar -czf openmausbot-server.tgz -C release/npm .
       - name: Android tests and Preview build
         working-directory: android
         run: ./gradlew --no-daemon --max-workers=2 :core:test :app:testDebugUnitTest :app:assemblePreview
@@ -43,5 +55,11 @@ jobs:
         with:
           name: android-threads-preview-${{ github.sha }}-${{ github.run_attempt }}
           path: android/app/build/outputs/apk/preview/app-preview.apk
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: openmausbot-server-${{ github.sha }}-${{ github.run_attempt }}
+          path: openmausbot-server.tgz
           if-no-files-found: error
           retention-days: 14
