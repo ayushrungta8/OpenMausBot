@@ -327,7 +327,11 @@ export async function launchVerificationServer(
   staticDir?: string,
   /** Tests only: changes the fixture's config.json before its first start, so a test need not start it twice. */
   configure?: (config: Record<string, any>, dataDir: string) => void,
+  hindsightFixture?: { endpoint: string; packaged?: boolean },
 ): Promise<VerificationServer> {
+  if (hindsightFixture && !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/mcp\/fixture\/$/.test(hindsightFixture.endpoint)) {
+    throw new ControlOmbError("Hindsight verification requires the loopback fixture bank");
+  }
   if (boatFixtureApi) {
     if (!/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(boatFixtureApi)) {
       throw new ControlOmbError("Boat verification requires an explicit loopback HTTP provider");
@@ -361,6 +365,9 @@ export async function launchVerificationServer(
     : undefined;
   const config: Record<string, any> = {
     ...(boatFixtureApi ? { box: { token: "box_verification_fixture" } } : {}),
+    ...(hindsightFixture ? { mcpServers: { hindsight: {
+      type: "http", enabled: true, url: hindsightFixture.endpoint, headers: { Authorization: "Bearer fixture-hindsight" },
+    } } } : {}),
     ...(imageGen ? { imageGen } : {}),
     // A setup card's answers would be one more engine call at every new bot, taking replies a test scripts for its turns.
     features: { smartSetupChoices: false },
@@ -427,7 +434,9 @@ export async function launchVerificationServer(
   });
   if (boatFixtureApi) childEnv.OMB_BOAT_API = boatFixtureApi;
   if (staticDir) childEnv.OMB_STATIC_DIR = staticDir;
-  const child = spawn(process.execPath, verificationServerArgs(childEnv), {
+  if (hindsightFixture) childEnv.OMB_HINDSIGHT_MCP_URL = hindsightFixture.endpoint;
+  const args = hindsightFixture?.packaged ? [join(ROOT, "dist-server", "index.js")] : verificationServerArgs(childEnv);
+  const child = spawn(process.execPath, args, {
     cwd: ROOT,
     env: childEnv,
     stdio: ["ignore", log, log],
