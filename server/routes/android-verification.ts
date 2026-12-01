@@ -31,7 +31,7 @@ export function createAndroidVerification(deps: {
 
     async request(
       res: ServerResponse,
-      turn: TurnOwner,
+      turn: TurnOwner & { botId: string },
       readBody: () => Promise<Record<string, unknown>>,
       requireActive: () => void,
     ) {
