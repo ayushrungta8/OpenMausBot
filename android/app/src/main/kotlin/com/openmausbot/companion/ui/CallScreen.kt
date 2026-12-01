@@ -20,7 +20,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -48,13 +47,13 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.openmausbot.companion.R
 import com.openmausbot.companion.audio.CallSpeaker
+import com.openmausbot.companion.audio.DeviceCallVoice
 import com.openmausbot.companion.core.Bot
 import com.openmausbot.companion.core.Chat
 import com.openmausbot.companion.dictation.SpeechDictation
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-
-private enum class CallSetup { CHECKING, READY, NEEDS_PROVIDER, NEEDS_VOICE, UNAVAILABLE }
 
 /**
  * Call mode — the bot on the line, on the phone. The port of
@@ -72,8 +71,6 @@ private enum class CallSetup { CHECKING, READY, NEEDS_PROVIDER, NEEDS_VOICE, UNA
 @Composable
 internal fun CallScreen(
     bot: Bot,
-    onOpenVoiceSettings: (() -> Unit)? = null,
-    onOpenBotSettings: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val environment = LocalCompanion.current
@@ -82,25 +79,23 @@ internal fun CallScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val speaker = remember { CallSpeaker(context) }
+    val deviceVoice = remember { DeviceCallVoice(context) }
     val state by session.state.collectAsState()
-    val current = state.bot(bot.id) ?: bot
-    val messages = remember(state, current.threadId) { state.visibleTranscript(current.threadId) }
+    val current = state.botForThread(bot.threadId) ?: bot
+    val messages = remember(state, bot.threadId) { state.visibleTranscript(bot.threadId) }
     val transcript by microphone.transcript.collectAsState()
     val microphoneError by microphone.error.collectAsState()
     val micStarting by microphone.isStarting.collectAsState()
     val micListening by microphone.isListening.collectAsState()
     val speaking by speaker.isSpeaking.collectAsState()
 
-    var setup by remember { mutableStateOf(CallSetup.CHECKING) }
-    var setupAttempt by remember { mutableStateOf(0) }
-    var phase by remember { mutableStateOf(CallPhase.LISTENING) }
+    var phase by remember { mutableStateOf(if (current.busy == true) CallPhase.WORKING else CallPhase.LISTENING) }
     var note by remember { mutableStateOf<String?>(null) }
     // Everything already on screen when the call starts has been read or
     // ignored — a call must not open by reciting the backlog.
-    val spokenIds = remember { mutableSetOf<String>() }
+    val spokenIds = remember { messages.mapTo(mutableSetOf()) { it.id } }
     val announcedRequests = remember { mutableSetOf<String>() }
-    var started by remember { mutableStateOf(false) }
-    var sayGeneration by remember { mutableStateOf(0) }
+    var speechJob by remember { mutableStateOf<Job?>(null) }
 
     fun listen() {
         phase = CallPhase.LISTENING
@@ -122,62 +117,51 @@ internal fun CallScreen(
         }
     }
 
-    /**
-     * Speak with the microphone closed, then return whether this call is
-     * still the one that asked (an interrupt or hang-up bumps the generation).
-     */
-    suspend fun say(text: String): Boolean {
-        sayGeneration += 1
-        val mine = sayGeneration
+    fun say(text: String, whileWorking: Boolean = false) {
+        val previous = speechJob
+        previous?.cancel()
+        microphone.stop()
         phase = CallPhase.SPEAKING
         note = null
-        microphone.stop()
-        return try {
-            val prepared = session.prepareSpeech(text, current.voice)
-            if (!prepared.ready) {
-                note = CallRules.noVoiceNote(current.name)
-                return sayGeneration == mine
+        speechJob = scope.launch {
+            previous?.join()
+            try {
+                val prepared = session.prepareSpeech(text, current.voice)
+                if (prepared.utterances.isNotEmpty()) {
+                    val clips = if (prepared.ready) {
+                        try {
+                            prepared.utterances.map { session.speak(it, current.voice) }
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (_: Exception) {
+                            null
+                        }
+                    } else null
+                    val played = if (clips != null) speaker.speak(clips) else deviceVoice.speak(prepared.utterances)
+                    if (!played) note = if (clips != null) {
+                        "Couldn’t play the reply."
+                    } else {
+                        "Couldn’t play the reply. Check Android’s text-to-speech settings."
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                note = error.message ?: "Couldn’t speak that."
             }
-            val clips = ArrayList<ByteArray>(prepared.utterances.size)
-            for (utterance in prepared.utterances) {
-                if (sayGeneration != mine) return false
-                clips += session.speak(utterance, current.voice)
+            if (whileWorking && session.state.value.botForThread(bot.threadId)?.busy == true) {
+                phase = CallPhase.WORKING
+            } else {
+                listen()
             }
-            if (sayGeneration != mine) return false
-            speaker.speak(clips) && sayGeneration == mine
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Throwable) {
-            note = error.message ?: "Couldn't speak that."
-            sayGeneration == mine
         }
     }
 
-    fun sayThenListen(text: String) {
-        scope.launch {
-            val stillMine = say(text)
-            if (stillMine && phase == CallPhase.SPEAKING) listen()
-        }
+    LaunchedEffect(Unit) {
+        if (phase == CallPhase.LISTENING) listen()
     }
 
-    LaunchedEffect(setupAttempt) {
-        setup = CallSetup.CHECKING
-        val config = session.configStatus()
-        setup = when {
-            config == null -> CallSetup.UNAVAILABLE
-            !config.isTTSConfigured -> CallSetup.NEEDS_PROVIDER
-            config.canSpeak(current.voice) -> CallSetup.READY
-            else -> CallSetup.NEEDS_VOICE
-        }
-        if (setup == CallSetup.READY) {
-            started = true
-            spokenIds += messages.map { it.id }
-            if (current.busy == true) phase = CallPhase.WORKING else listen()
-        }
-    }
-
-    LaunchedEffect(started, messages, current.busy) {
-        if (!started) return@LaunchedEffect
+    LaunchedEffect(messages, current.busy) {
         val fresh = messages.filter { it.id !in spokenIds }
         spokenIds += fresh.map { it.id }
         val pendingCard = messages.lastOrNull { it.card?.isPending == true }
@@ -192,13 +176,10 @@ internal fun CallScreen(
         )) {
             is CallAction.Announce -> {
                 pendingCard?.card?.requestId?.let { announcedRequests += it }
-                sayThenListen(action.text)
+                say(action.text)
             }
-            is CallAction.SayReply -> sayThenListen(action.text)
-            is CallAction.SayChip -> scope.launch {
-                val stillMine = say(action.text)
-                if (stillMine && phase == CallPhase.SPEAKING) phase = CallPhase.WORKING
-            }
+            is CallAction.SayReply -> say(action.text)
+            is CallAction.SayChip -> say(action.text, whileWorking = true)
             CallAction.StopListeningAndWork -> {
                 microphone.stop()
                 phase = CallPhase.WORKING
@@ -209,23 +190,31 @@ internal fun CallScreen(
     }
 
     fun hangUp() {
-        sayGeneration += 1
+        speechJob?.cancel()
         microphone.stop()
         speaker.stop()
+        deviceVoice.stop()
         onDismiss()
     }
 
     fun interrupt() {
         if (phase != CallPhase.SPEAKING) return
-        sayGeneration += 1
+        val previous = speechJob
+        previous?.cancel()
         speaker.stop()
-        listen()
+        deviceVoice.stop()
+        speechJob = scope.launch {
+            previous?.join()
+            if (phase == CallPhase.SPEAKING) listen()
+        }
     }
 
     DisposableEffect(Unit) {
         onDispose {
+            speechJob?.cancel()
             microphone.stop()
             speaker.stop()
+            deviceVoice.close()
         }
     }
 
@@ -244,10 +233,6 @@ internal fun CallScreen(
         )
         val permissionDenied = microphoneError == SpeechDictation.MIC_DENIED_MESSAGE
         val phaseLabel = when {
-            setup == CallSetup.CHECKING -> "Checking voice setup…"
-            setup == CallSetup.NEEDS_PROVIDER -> "Voice isn’t set up"
-            setup == CallSetup.NEEDS_VOICE -> "Choose a voice for ${current.name}"
-            setup == CallSetup.UNAVAILABLE -> "Couldn’t check voice setup"
             phase == CallPhase.LISTENING && permissionDenied -> "Microphone access needed"
             phase == CallPhase.LISTENING && microphoneError != null -> "Microphone unavailable"
             phase == CallPhase.LISTENING && micStarting -> "Starting microphone…"
@@ -293,57 +278,30 @@ internal fun CallScreen(
                     color = MaterialTheme.colorScheme.onSurface,
                     textAlign = TextAlign.Center,
                 )
-                when (setup) {
-                    CallSetup.CHECKING -> CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
-                    CallSetup.NEEDS_PROVIDER -> {
-                        CallHint(CallRules.noVoiceNote(current.name))
-                        if (onOpenVoiceSettings != null) {
-                            Button(onClick = {
-                                hangUp()
-                                onOpenVoiceSettings()
-                            }) { Text("Open Voice settings", textAlign = TextAlign.Center) }
-                        }
+                if (phase == CallPhase.LISTENING && !micListening && !micStarting) {
+                    if (permissionDenied) {
+                        CallHint("Allow microphone access in Android settings to speak.")
+                        TextButton(onClick = environment.openAppSettings) { Text("Open app settings") }
+                    } else {
+                        microphoneError?.let { CallHint(it) }
                     }
-                    CallSetup.NEEDS_VOICE -> {
-                        CallHint("Choose a voice in this bot’s settings to hear replies.")
-                        if (onOpenBotSettings != null) {
-                            Button(onClick = {
-                                hangUp()
-                                onOpenBotSettings()
-                            }) { Text("Open bot settings", textAlign = TextAlign.Center) }
-                        }
-                    }
-                    CallSetup.UNAVAILABLE -> {
-                        CallHint("Check the connection to your computer and try again.")
-                        Button(onClick = { setupAttempt += 1 }) { Text("Try again") }
-                    }
-                    CallSetup.READY -> {
-                        if (phase == CallPhase.LISTENING && !micListening && !micStarting) {
-                            if (permissionDenied) {
-                                CallHint("Allow microphone access in Android settings to speak.")
-                                TextButton(onClick = environment.openAppSettings) { Text("Open app settings") }
-                            } else {
-                                microphoneError?.let { CallHint(it) }
-                            }
-                            Button(onClick = ::listen) { Text("Try microphone again", textAlign = TextAlign.Center) }
-                        }
-                        if (transcript.isNotEmpty() && phase == CallPhase.LISTENING && micListening) {
-                            Text(
-                                text = transcript,
-                                style = MaterialTheme.typography.bodyLarge,
-                                textAlign = TextAlign.Center,
-                                maxLines = 4,
-                            )
-                        }
-                        note?.let { CallHint(it) }
-                    }
+                    Button(onClick = ::listen) { Text("Try microphone again", textAlign = TextAlign.Center) }
                 }
+                if (transcript.isNotEmpty() && phase == CallPhase.LISTENING && micListening) {
+                    Text(
+                        text = transcript,
+                        style = MaterialTheme.typography.bodyLarge,
+                        textAlign = TextAlign.Center,
+                        maxLines = 4,
+                    )
+                }
+                note?.let { CallHint(it) }
             }
             Row(
                 horizontalArrangement = Arrangement.spacedBy(32.dp),
                 modifier = Modifier.padding(vertical = 20.dp),
             ) {
-                if (setup == CallSetup.READY && (microphoneError == null || phase == CallPhase.SPEAKING)) {
+                if (microphoneError == null || phase == CallPhase.SPEAKING) {
                     val canInterrupt = phase == CallPhase.SPEAKING
                     TouchTarget(
                         onClick = ::interrupt,
