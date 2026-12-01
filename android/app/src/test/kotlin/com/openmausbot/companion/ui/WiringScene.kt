@@ -60,6 +60,7 @@ internal class WiringScene(
     fleet: Fleet = Fleet(emptyList(), emptyList()),
     /** The transcript voice-note player; null builds a real one, tests inject a fake. */
     voiceNotes: VoiceNotePlayer? = null,
+    dictation: SpeechDictation? = null,
     /** The body of the nth stream (1-based). Hangs by default, like a live SSE. */
     private val events: (Int) -> Flow<StreamFrame> = { flow { awaitCancellation() } },
 ) {
@@ -109,7 +110,7 @@ internal class WiringScene(
         avatars = AvatarImageStore(fetch = { null }),
         voicePreview = VoicePreviewPlayer(context),
         voiceNotes = voiceNotes ?: VoiceNotePlayer(context),
-        dictation = SpeechDictation(
+        dictation = dictation ?: SpeechDictation(
             context = context,
             hasRecordAudio = { false },
             requestRecordAudio = { it(false) },
