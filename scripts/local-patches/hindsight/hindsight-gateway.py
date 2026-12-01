@@ -49,6 +49,21 @@ async def memory_request(upstream_token, suffix, payload):
     return await asyncio.to_thread(fetch)
 
 
+async def recall_memory(upstream_token, payload, limit=None):
+    observations, mixed = await asyncio.gather(
+        memory_request(upstream_token, "/recall", {
+            **payload, "types": ["observation"], "max_tokens": min(payload["max_tokens"], 500),
+        }),
+        memory_request(upstream_token, "/recall", payload),
+        return_exceptions=True,
+    )
+    if isinstance(mixed, Exception) and isinstance(observations, Exception):
+        raise mixed
+    preferred = [] if isinstance(observations, Exception) else observations.get("results", [])[:2]
+    fallback = [] if isinstance(mixed, Exception) else mixed.get("results", [])
+    texts = list(dict.fromkeys(row["text"] for row in preferred + fallback if row.get("text")))
+    return texts[:limit]
+
 
 def build_memory_app(upstream_token):
     tools = FastMCP("OpenMaus Hindsight")
@@ -59,8 +74,7 @@ def build_memory_app(upstream_token):
         query = query.strip()
         if not query or len(query) > 2000:
             raise ValueError("Use a recall query of 1 to 2,000 characters.")
-        result = await memory_request(upstream_token, "/recall", {"query": query, "max_tokens": 1500})
-        return [row["text"] for row in result.get("results", []) if row.get("text")]
+        return await recall_memory(upstream_token, {"query": query, "max_tokens": 1500})
 
     @tools.tool
     async def memory_save(content: str) -> dict:
@@ -123,11 +137,11 @@ def build_app(upstream_token, gateway_token):
                         query = data["query"]
                         if not isinstance(query, str) or not 1 <= len(query) <= 2200 or SECRET.search(query):
                             raise ValueError
-                        result = await memory_request(upstream_token, "/recall", {
+                        memories = await recall_memory(upstream_token, {
                             "query": query, "budget": "low", "max_tokens": 700,
                             **({"tags": [scope_tag], "tags_match": "all_strict"} if scope_tag else {}),
-                        })
-                        response = {"memories": [row["text"] for row in result.get("results", [])[:5]]}
+                        }, limit=5)
+                        response = {"memories": memories}
                     else:
                         ident, content = data["id"], data["content"]
                         if (not re.fullmatch(r"[a-f0-9]{64}", ident) or not isinstance(content, str)
