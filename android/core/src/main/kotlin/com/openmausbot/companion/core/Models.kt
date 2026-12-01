@@ -815,11 +815,15 @@ data class ConfigFlag(
 data class Profile(val name: String, val email: String)
 
 @Serializable
+data class LiveConfig(val provider: String? = null)
+
+@Serializable
 data class ConfigStatus(
     val composio: ConfigFlag? = null,
     val box: ConfigFlag? = null,
     val tts: ConfigFlag? = null,
     val imageGen: ConfigFlag? = null,
+    val live: LiveConfig? = null,
     val profile: Profile? = null,
 ) {
     /**
