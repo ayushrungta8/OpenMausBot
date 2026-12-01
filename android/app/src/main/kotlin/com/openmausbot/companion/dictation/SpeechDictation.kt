@@ -107,6 +107,10 @@ class SpeechDictation internal constructor(
     var base: String = ""
         private set
 
+    // The last transcript remains in StateFlow after stop, including on hang-up.
+    var isCallTranscript: Boolean = false
+        private set
+
     val isListening: StateFlow<Boolean> = _isListening.asStateFlow()
     /** True from [toggle]/start until capture is running or the attempt fails. */
     val isStarting: StateFlow<Boolean> = _isStarting.asStateFlow()
@@ -164,7 +168,10 @@ class SpeechDictation internal constructor(
         val heard = _transcript.value
         onTurnEnded = null
         stopLocked()
-        postMain { callback(heard) }
+        val finishedGeneration = generation
+        postMain {
+            if (synchronized(lock) { generation == finishedGeneration }) callback(heard)
+        }
     }
 
     /** True while starting or listening — the composer must not accept edits. */
@@ -224,6 +231,7 @@ class SpeechDictation internal constructor(
         if (_isListening.value || _isStarting.value) return
         _error.value = null
         base = capturing.trim()
+        isCallTranscript = onTurnEnded != null
         _transcript.value = ""
         lastTranscriptChange = clock()
         _isStarting.value = true
@@ -234,11 +242,12 @@ class SpeechDictation internal constructor(
         if (!hasRecordAudio()) {
             // Leave the lock before the system sheet; the result posts back.
             postMain {
+                if (synchronized(lock) { gen != generation || stopping }) return@postMain
                 requestRecordAudio { granted ->
                     synchronized(lock) {
                         if (gen != generation || stopping) return@synchronized
                         if (!granted) {
-                            _isStarting.value = false
+                            stopLocked()
                             _error.value = MIC_DENIED_MESSAGE
                             return@synchronized
                         }
@@ -258,7 +267,7 @@ class SpeechDictation internal constructor(
         }
         val openers = engineFactory.openers()
         if (openers.isEmpty()) {
-            _isStarting.value = false
+            stopLocked()
             _error.value = NO_RECOGNIZER_MESSAGE
             return
         }
@@ -286,7 +295,7 @@ class SpeechDictation internal constructor(
             return
         }
         if (openerIndex >= openers.size) {
-            _isStarting.value = false
+            stopLocked()
             _error.value = NO_RECOGNIZER_MESSAGE
             return
         }
@@ -306,7 +315,7 @@ class SpeechDictation internal constructor(
 
         if (!focus.request(onInterrupted = { onAudioInterrupted(gen) })) {
             next.destroy()
-            _isStarting.value = false
+            stopLocked()
             _error.value = START_FAILED_MESSAGE
             return
         }
@@ -433,8 +442,11 @@ class SpeechDictation internal constructor(
                             gen = gen,
                         )
                     }
+                    SpeechEngine.ErrorKind.NO_SPEECH,
                     SpeechEngine.ErrorKind.FAILED -> {
-                        if (openerIndex + 1 < openers.size) {
+                        if (kind == SpeechEngine.ErrorKind.NO_SPEECH && onTurnEnded != null) {
+                            endTurnLocked()
+                        } else if (openerIndex + 1 < openers.size) {
                             // On-device (or any earlier opener) failed at runtime —
                             // degrade to the next factory opener (default recognizer).
                             degradeLocked(
@@ -444,10 +456,6 @@ class SpeechDictation internal constructor(
                                 localeIndex = 0,
                                 gen = gen,
                             )
-                        } else if (onTurnEnded != null) {
-                            // On a call, silence the recognizer gave up on is an
-                            // empty turn, not a failure: the call listens again.
-                            endTurnLocked()
                         } else {
                             _error.value = TRANSCRIBE_FAILED_MESSAGE
                             stopLocked()
@@ -501,7 +509,7 @@ interface SpeechEngine {
         fun onError(kind: ErrorKind)
     }
 
-    enum class ErrorKind { CANCELLED, PERMISSION, LANGUAGE, FAILED }
+    enum class ErrorKind { CANCELLED, PERMISSION, LANGUAGE, NO_SPEECH, FAILED }
 }
 
 interface DictationAudioFocus {
@@ -612,6 +620,9 @@ internal class PlatformSpeechEngine(
             val kind = when (error) {
                 SpeechRecognizer.ERROR_CLIENT -> SpeechEngine.ErrorKind.CANCELLED
                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> SpeechEngine.ErrorKind.PERMISSION
+                SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
+                SpeechRecognizer.ERROR_NO_MATCH,
+                -> SpeechEngine.ErrorKind.NO_SPEECH
                 SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
                 SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE,
                 -> SpeechEngine.ErrorKind.LANGUAGE

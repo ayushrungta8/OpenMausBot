@@ -2025,6 +2025,11 @@ class Session(
         return activeClient.prepareSpeech(text, voiceId)
     }
 
+    fun liveCallConnection(): LiveCallConnection {
+        val activeClient = client ?: throw APIError.Transport("This computer is offline.")
+        return LiveCallConnection(activeClient)
+    }
+
     suspend fun speak(text: String, voiceId: String?): ByteArray {
         val activeClient = client ?: throw APIError.Transport("This computer is offline.")
         return activeClient.speak(text, voiceId)
