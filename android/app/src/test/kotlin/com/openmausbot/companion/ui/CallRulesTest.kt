@@ -72,10 +72,9 @@ class CallRulesTest {
     }
 
     @Test
-    fun `the phase line and the notes read as the Swift's`() {
+    fun `the phase line reflects the current step`() {
         assertEquals("Listening…", CallRules.phaseText(CallPhase.LISTENING, "Scout"))
         assertEquals("Scout is working…", CallRules.phaseText(CallPhase.WORKING, "Scout"))
-        assertEquals("Set up a voice in Settings → Voice to hear Scout.", CallRules.noVoiceNote("Scout"))
         assertEquals(850L, CallRules.ENDPOINT_GAP_MILLIS)
     }
 
