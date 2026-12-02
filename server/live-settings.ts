@@ -43,7 +43,17 @@ export function liveCallKey(cfg: LiveConfig, env: NodeJS.ProcessEnv = process.en
 export function liveCallEndpoint(cfg: LiveConfig, env: NodeJS.ProcessEnv = process.env): LiveEndpoint | null {
   if (cfg.live?.useCodex) return { provider: "codex", apiBase: "", model: "" };
   if (cfg.live?.provider === "azure") return azureLiveEndpoint(cfg.live.azureEndpoint, cfg.live.azureDeployment);
-  if (cfg.live?.provider === "custom") return customLiveEndpoint(cfg.live.customEndpoint, cfg.live.customModel);
+  if (cfg.live?.provider === "custom") {
+    const endpoint = customLiveEndpoint(cfg.live.customEndpoint, cfg.live.customModel);
+    if (!endpoint || cfg.live.customProtocol !== "gemini") return endpoint;
+    const model = cfg.live.customModel?.trim().replace(/^models\//, "") || "realtime-voice";
+    if (!/^[\w.-]{1,64}$/.test(model)) return null;
+    return {
+      provider: "gemini",
+      apiBase: endpoint.apiBase.replace(/(?:\/v1beta)?\/v1$/i, "/v1beta"),
+      model,
+    };
+  }
   if (cfg.live?.provider === "fish") return fishLiveEndpoint(usableFishAgent(cfg.live, cfg.tts?.fishKey ?? ""), env);
   if (cfg.live?.provider === "gemini") return geminiLiveEndpoint(env, cfg.live.geminiModel);
   if (cfg.live?.provider === "elevenlabs") return elevenLabsLiveEndpoint(usableElevenLabsAgent(cfg.live, cfg.tts?.key ?? ""), env);
@@ -105,6 +115,7 @@ export function liveSettingsFor(cfg: AppConfig): LiveSettings {
     ...(cfg.live?.azureEndpoint ? { azureEndpoint: cfg.live.azureEndpoint } : {}),
     ...(cfg.live?.azureDeployment ? { azureDeployment: cfg.live.azureDeployment } : {}),
     ...(cfg.live?.customEndpoint ? { customEndpoint: cfg.live.customEndpoint } : {}),
+    ...(cfg.live?.customProtocol ? { customProtocol: cfg.live.customProtocol } : {}),
     ...(cfg.live?.customModel ? { customModel: cfg.live.customModel } : {}),
     voice: cfg.live?.voice ?? "",
     ...(cfg.live?.geminiVoice ? { geminiVoice: cfg.live.geminiVoice } : {}),
