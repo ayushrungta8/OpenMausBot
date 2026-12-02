@@ -21,7 +21,7 @@ import { NewAutomation, type SetUpKind } from "./automations/NewAutomation";
 import { groupByBot, matchesSearch } from "./automations/list-groups";
 import { FixButton, StatusMark } from "./automations/parts";
 import { usePausedByAll } from "./automations/paused-by-all";
-import { RoutineEditor } from "./RoutineCalendarPage";
+import { RoutineEditor } from "./RoutinesPage";
 import { Select } from "./Select";
 import { Switch } from "./SettingsPrimitives";
 import { TOOL_PAGE_TITLE, ToolPage, ToolPageActions, ToolPageHeader } from "./ToolPageShell";

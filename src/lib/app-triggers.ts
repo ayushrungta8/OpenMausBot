@@ -3,7 +3,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 
 import type { AppEventAttempt, AppEventCatalog, AppTrigger, AppTriggerFilter, AppTriggersSnapshot, AppTriggerService } from "../../shared/app-triggers";
-import type { ServerFrame } from "../../shared/wire";
+import type { ModelSelection, ServerFrame } from "../../shared/wire";
 import { listenLiveFrames } from "@/lib/live-events";
 import { api } from "@/state/store";
 
@@ -79,6 +79,7 @@ export interface AppTriggerDraft {
   filter?: AppTriggerFilter;
   config?: Record<string, unknown>;
   sameConversation?: boolean;
+  modelSelection?: ModelSelection | null;
 }
 
 const put = (trigger: AppTrigger) => applyAppTriggerFrame({ kind: "app-trigger", botId: trigger.botId, trigger });
@@ -90,7 +91,7 @@ export const appTriggerApi = {
     put(trigger);
     return trigger;
   },
-  async update(id: string, patch: Partial<Pick<AppTrigger, "name" | "prompt" | "enabled" | "config" | "sameConversation">> & { filter?: AppTriggerFilter | null }) {
+  async update(id: string, patch: Partial<Pick<AppTrigger, "name" | "prompt" | "enabled" | "config" | "sameConversation">> & { filter?: AppTriggerFilter | null; modelSelection?: ModelSelection | null }) {
     const { trigger } = await api<{ trigger: AppTrigger }>(`/api/app-triggers/${id}`, { method: "PATCH", body: JSON.stringify(patch) });
     put(trigger);
     return trigger;

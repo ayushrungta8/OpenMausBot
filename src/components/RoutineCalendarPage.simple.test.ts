@@ -40,7 +40,8 @@ vi.mock("./DesktopCapabilities", async (importOriginal) => ({
 vi.mock("@/lib/analytics", () => ({ track: vi.fn() }));
 
 const { initialState } = await import("@/state/store");
-const { EventDetails, EventEditor, RoutineEditor } = await import("./RoutineCalendarPage");
+const { EventDetails, EventEditor } = await import("./RoutineCalendarPage");
+const { RoutineEditor } = await import("./RoutinesPage");
 const { TriggersPage: RoutinesPage } = await import("./TriggersPage");
 const { scheduleLabel } = await import("@/lib/schedule-label");
 

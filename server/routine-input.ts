@@ -38,7 +38,7 @@ export function routineModelRefusal(body: unknown, checks: RoutineModelChecks, e
     if (!checked.ok) return { status: checked.status, error: checked.error };
     selection = (body as { modelSelection: ModelSelection }).modelSelection = checked.selection;
   }
-  const botId = typeof fields.botId === "string" ? fields.botId : existing?.botId;
+  const botId = typeof fields.botId === "string" ? fields.botId.trim() : existing?.botId;
   return selection && botId && !keepsPermissions(checks, botId, selection) ? { status: 400, error: ROUTINE_MODEL_PERMISSIONS } : null;
 }
 

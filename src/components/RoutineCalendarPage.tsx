@@ -23,6 +23,8 @@ import {
   X,
 } from "lucide-react";
 
+import { sameModelSelection } from "../../shared/thread-model";
+import { AutomationModelField } from "./automations/AutomationModelField";
 import { BotAvatar } from "@/components/Avatar";
 import { useBotEditor } from "./bot-settings/BotEditorContext";
 import { pathForFile } from "@/components/ComposerAttachments";
@@ -71,7 +73,7 @@ import {
   type RoutineScheduleInput,
   type RoutineTarget,
 } from "@/lib/routines"; import { ROUTINE_GOAL_RUN_LIMIT_MINUTES, ROUTINE_RUN_LIMIT_MAX_MINUTES, ROUTINE_RUN_LIMIT_MINUTES } from "@/lib/routines";
-import { api, openBotThread, openThread, type Bot, type Group } from "@/state/store"; import { useStoreRef } from "@/state/store-ref";
+import { api, openBotThread, openThread, type Bot, type Group, type ModelSelection } from "@/state/store"; import { useStoreRef } from "@/state/store-ref";
 import { sameFields, useStoreDispatch, useStoreSelector } from "@/state/store-select";
 import { RoutineScheduleNote } from "./RoutineScheduleNote";
 import { statusState } from "./routines/CalendarEventCard";
@@ -338,10 +340,14 @@ export function EventEditor({
   const [intervalEndDate, setIntervalEndDate] = useState(() => schedule.type === "interval" && schedule.endsAt != null
     ? toLocalDateInput(schedule.endsAt)
     : toLocalDateInput(addDays(startOfDay(Math.max(Date.now(), initialAt)), 7)));
+  const [modelSelection, setModelSelection] = useState<ModelSelection | null>(existingRoutine?.modelSelection ?? null);
   const [botIds, setBotIds] = useState(lockedBotId ? [lockedBotId] : existingRoutine ? [existingRoutine.botId] : existingCall?.botIds ?? seed.botIds);
   const [resultsThreadId, setResultsThreadId] = useState<string | null | undefined>(() => (existingRoutine ? existingRoutine.resultsThreadId : seed.resultsThreadId ?? resultsOfPlace(store.state(), botIds[0])) ?? null);
   const selectBots = (ids: string[]) => {
-    if (ids[0] !== botIds[0]) setResultsThreadId(resultsOfPlace(store.state(), ids[0]) ?? null);
+    if (ids[0] !== botIds[0]) {
+      setResultsThreadId(resultsOfPlace(store.state(), ids[0]) ?? null);
+      setModelSelection(null);
+    }
     setBotIds(ids);
   };
   const [routineTarget, setRoutineTarget] = useState<RoutineTarget>(existingRoutine?.target ?? "bot");
@@ -356,7 +362,9 @@ export function EventEditor({
   const [attachmentPendingCount, setAttachmentPendingCount] = useState(0);
   const attachmentPending = attachmentPendingCount > 0;
   const fileInput = useRef<HTMLInputElement>(null);
-  const cloudReady = Boolean(state.config?.box.configured && botIds.length > 0 && botIds.every(id => boatCapableEngine(state.instances, bots.find(bot => bot.id === id)?.modelSelection.instanceId)?.snapshot.state === "available"));
+  const canPickModel = kind === "routine" && routineTarget === "bot" && recurrence !== "limit_reset";
+  const runModel = canPickModel ? modelSelection : null;
+  const cloudReady = Boolean(state.config?.box.configured && botIds.length > 0 && botIds.every(id => boatCapableEngine(state.instances, runModel?.instanceId ?? bots.find(bot => bot.id === id)?.modelSelection.instanceId)?.snapshot.state === "available"));
   const rooms = state.groups.filter(roomCanRunGoal);
   const selectedRoom = rooms.find((group) => group.id === groupId);
   const roomMembers = selectedRoom ? activeRoomMembers(selectedRoom, state.bots) : bots;
@@ -494,6 +502,7 @@ export function EventEditor({
           runOn: routineTarget === "room-goal" ? "maus" : runOn,
           enabled: existingRoutine && (existingRoutine.enabled || !isDone(existingRoutine, savedAt)) ? undefined : true,
           schedule: nextSchedule,
+          modelSelection: sameModelSelection(runModel ?? undefined, existingRoutine?.modelSelection) ? undefined : runModel,
           durationMinutes,
           timeoutMinutes,
           overlap,
@@ -945,6 +954,11 @@ export function EventEditor({
             </div>
           </div>
 
+          {canPickModel && selectedBots[0] && (
+            <div className="ps-[34px]">
+              <AutomationModelField bot={selectedBots[0]} instances={state.instances ?? []} value={modelSelection} onChange={setModelSelection} />
+            </div>
+          )}
           {advanced && resultsControl}
           <div className="flex items-start gap-4">
             <FileText size={18} className="mt-2.5 shrink-0 text-ink-secondary" />
@@ -1427,29 +1441,4 @@ export function PausedList({
       </div>
     </div>
   );
-}
-
-export function RoutineEditor({
-  routine,
-  bots,
-  lockedBotId, initialBotId,
-  defaultRunOn, plain,
-  onClose,
-}: {
-  routine?: Routine;
-  bots: Bot[];
-  lockedBotId?: string; initialBotId?: string;
-  defaultRunOn?: RoutineRunOn; plain?: boolean;
-  onClose: () => void;
-}) {
-  const at = routine?.schedule.type === "once"
-    ? routine.schedule.at
-    : routine?.schedule.type === "daily"
-      ? atLocalTime(Date.now(), routine.schedule.time)
-      : routine?.schedule.type === "interval"
-        ? routine.schedule.anchorAt
-      : routine?.schedule.type === "cron"
-        ? routine.nextRunAt ?? nextHour()
-      : nextHour();
-  return <EventEditor seed={{ kind: "routine", at, durationMinutes: routine?.durationMinutes ?? 30, botIds: lockedBotId ? [lockedBotId] : routine ? [routine.botId] : initialBotId ? [initialBotId] : bots.length === 1 ? [bots[0]!.id] : [], routine }} bots={bots} lockedBotId={lockedBotId} defaultRunOn={defaultRunOn} plain={plain} onClose={onClose} onSavedCall={() => {}} />;
 }
