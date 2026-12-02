@@ -48,11 +48,11 @@ export function LiveCallSettings({ bot, onClose }: { bot?: Pick<Bot, "id" | "nam
   const azure = live.provider === "azure";
   const custom = live.provider === "custom";
   const fish = live.provider === "fish";
-  const gemini = live.provider === "gemini";
+  const gemini = live.provider === "gemini" || (custom && live.customProtocol === "gemini");
   const elevenlabs = live.provider === "elevenlabs";
   const botProvider = bot?.liveOverride?.provider ?? live.provider;
   const copy = liveKeyCopy(live.provider);
-  const hasKey = live.keySource === (fish ? "fishAudio" : gemini ? "gemini" : elevenlabs ? "elevenlabs" : "live");
+  const hasKey = live.keySource === (fish ? "fishAudio" : gemini && !custom ? "gemini" : elevenlabs ? "elevenlabs" : "live");
   // Gemini has its own voices, kept apart from the GPT-Live one.
   const voiceOptions = gemini ? GEMINI_LIVE_VOICE_OPTIONS : LIVE_VOICE_OPTIONS;
   const voice = gemini ? geminiLiveVoice(live.geminiVoice) : live.voice || "marin";
