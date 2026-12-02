@@ -117,6 +117,13 @@ export function loadModelSelection(value: unknown): ModelSelection | undefined {
   return { instanceId: instanceId.trim(), model: model.trim(), ...(effort === undefined ? {} : { effort }), ...(variant === undefined ? {} : { variant }) };
 }
 
+export const automationModelSchema = z.unknown().transform((raw, context) => {
+  const selection = loadModelSelection(raw);
+  if (selection) return selection;
+  context.addIssue({ code: "custom", message: "Choose a model with an AI provider and model ID" });
+  return z.NEVER;
+});
+
 export function loadRoutine(routine: Routine, now: number): Routine | null {
   const schedule = loadSchedule(routine.schedule, now);
   if (!schedule) return null;
@@ -186,6 +193,7 @@ export function loadRun(run: RoutineRun): RoutineRun {
     groupId: loadGroupId(run.groupId, target),
     runOn: run.runOn ?? "maus",
     useLentComputer: run.useLentComputer === true ? true : undefined,
+    modelSelection: loadModelSelection(run.modelSelection),
     timeoutMinutes: loadTimeoutMinutes(run.timeoutMinutes),
     attachments: loadAttachments(run.attachments),
     sourceThreadId: persistedSourceThreadId.parse(run.sourceThreadId),
@@ -201,7 +209,7 @@ export function loadRun(run: RoutineRun): RoutineRun {
     wakeRetries: loadWakeRetries(run.wakeRetries),
     wakeRetryUntil: instant(run.wakeRetryUntil),
   };
-  return withoutUndefined(loaded, ["laneId", "timeoutMinutes", "access", "deliver", "computer", "checkKey", "busyMs", "workedMs", "skipped", "wakeRetries", "wakeRetryUntil", "useLentComputer"]);
+  return withoutUndefined(loaded, ["laneId", "timeoutMinutes", "modelSelection", "access", "deliver", "computer", "checkKey", "busyMs", "workedMs", "skipped", "wakeRetries", "wakeRetryUntil", "useLentComputer"]);
 }
 
 const REQUEST_ACTIONS = new Set<RoutineRequestOperation["action"]>(["create", "update", "pause", "resume", "run_now", "delete"]);

@@ -256,6 +256,7 @@ export interface RoutineRun {
   target: RoutineTarget;
   goalStatus?: RoutineGoalStatus;
   botId: string;
+  modelSelection?: ModelSelection;
   groupId?: string;
   runOn: RoutineRunOn;
   /** The routine's opt-in as it stood when the run started; absent means this run lends nothing. */

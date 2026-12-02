@@ -1,6 +1,8 @@
 // App-event automations: the store (DATA_DIR/app-triggers.json), their copies on the connected-apps service kept in
 // step without the person (reconciliation), and the long-poll that turns each queued event into a routine run. One
 // path on desktop, headless and Cloud: Composio posts to the service, this server collects from it.
+import { automationModelSchema } from "./routine-load.ts";
+import type { ModelSelection } from "../shared/wire.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -107,6 +109,7 @@ const storedSchema = z.object({
   preferredThreadId: z.string().min(1).optional(),
   lastReportedThreadId: z.string().min(1).optional(),
   sameConversation: z.boolean().optional().catch(undefined),
+  modelSelection: automationModelSchema.optional().catch(undefined),
   received: z.number().int().nonnegative(),
   filtered: z.number().int().nonnegative(),
   skipped: skippedSchema.optional().catch(undefined),
@@ -150,6 +153,7 @@ export interface AppTriggerInput {
   enabled?: boolean;
   sourceThreadId?: string;
   sameConversation?: boolean;
+  modelSelection?: ModelSelection | null;
   /** Another server's automation, made here under its own id. */
   id?: string;
 }
@@ -163,6 +167,7 @@ export interface AppTriggerPatch {
   config?: Record<string, unknown>;
   enabled?: boolean;
   sameConversation?: boolean;
+  modelSelection?: ModelSelection | null;
   /** Undo: the config exactly as it was saved, filter already folded in. */
   restoreConfig?: Record<string, unknown>;
 }
@@ -291,6 +296,7 @@ export class AppTriggerManager {
       accountId: account.id, ...(account.alias ? { accountLabel: account.alias } : {}), config, ...(filter ? { filter } : {}),
       remote: { state: "pending" }, ...(input.sourceThreadId ? { sourceThreadId: input.sourceThreadId } : {}),
       ...(input.sameConversation ? { sameConversation: true } : {}),
+      ...(input.modelSelection ? { modelSelection: automationModelSchema.parse(input.modelSelection) } : {}),
       received: 0, filtered: 0, createdAt: now, updatedAt: now,
     };
     await this.exclusive(async () => {
@@ -320,17 +326,17 @@ export class AppTriggerManager {
     const config = Object.fromEntries(Object.entries(record.config).filter(([key, value]) => value !== undefined && !(record.app === GMAIL_APP && key === "query")));
     if (this.triggers.some((candidate) => candidate.id === record.id)) {
       return (await this.update(record.id, { name: record.name, prompt: record.prompt, runOn: record.runOn, filter: record.filter ?? null, config,
-        sameConversation: record.sameConversation === true }))!;
+        sameConversation: record.sameConversation === true, modelSelection: record.modelSelection ?? null }))!;
     }
     try {
       return await this.create({ id: record.id, botId: record.botId, name: record.name, prompt: record.prompt, app: record.app, event: record.event, account: record.accountId,
         ...(record.filter ? { filter: record.filter } : {}), config, runOn: record.runOn, enabled: false, ...(record.sourceThreadId ? { sourceThreadId: record.sourceThreadId } : {}),
-        ...(record.sameConversation ? { sameConversation: true } : {}) });
+        sameConversation: record.sameConversation, modelSelection: record.modelSelection });
     } catch (error) {
       // Another copy of the same move may have completed while this one validated its account and event.
       if (error instanceof AppTriggerError && error.status === 409 && this.triggers.some((candidate) => candidate.id === record.id)) {
         return (await this.update(record.id, { name: record.name, prompt: record.prompt, runOn: record.runOn, filter: record.filter ?? null, config,
-          sameConversation: record.sameConversation === true }))!;
+          sameConversation: record.sameConversation === true, modelSelection: record.modelSelection ?? null }))!;
       }
       throw error;
     }
@@ -340,6 +346,7 @@ export class AppTriggerManager {
     this.assertWritable();
     const trigger = this.triggers.find((candidate) => candidate.id === id);
     if (!trigger) return null;
+    const modelSelection = patch.modelSelection == null ? patch.modelSelection : automationModelSchema.parse(patch.modelSelection);
     const name = patch.name === undefined ? trigger.name : patch.name.trim().slice(0, NAME_MAX);
     if (!name) throw new AppTriggerError("An automation needs a name.");
     if (patch.prompt !== undefined && patch.prompt.trim().length > PROMPT_MAX) throw new AppTriggerError(`Instructions can be at most ${PROMPT_MAX} characters.`);
@@ -373,6 +380,8 @@ export class AppTriggerManager {
       });
       if (filter) trigger.filter = filter;
       else delete trigger.filter;
+      if (modelSelection) trigger.modelSelection = modelSelection;
+      else if (modelSelection === null) delete trigger.modelSelection;
       if (patch.sameConversation === true) trigger.sameConversation = true;
       else if (patch.sameConversation === false) delete trigger.sameConversation;
       if (patch.enabled === false) this.options.runs.cancelQueued(trigger.id, "The automation was paused before this event's run started");

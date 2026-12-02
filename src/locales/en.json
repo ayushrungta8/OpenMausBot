@@ -6087,6 +6087,8 @@
   "automations.address.copied": "Copied",
   "automations.address.keepOpen": "Keep {app} open so it can receive.",
   "automations.address.unavailable": "This computer can't receive right now.",
+  "automations.model.label": "Model",
+  "automations.model.botDefault": "Use bot’s default model",
   "automations.more": "More",
   "automations.address.showSecret": "Show secret / settings",
   "automations.address.secret": "Secret: {secret}",

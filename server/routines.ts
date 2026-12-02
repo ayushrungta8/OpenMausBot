@@ -15,7 +15,7 @@ import { limitResetOccurrence, mergeScheduleUpdate, nextOccurrence, RoutineSched
 import { runsOnce } from "../shared/limit-reset.ts"; import { limitResetRunOwed } from "./limit-reset-owed.ts";
 import {
   ROUTINE_HANDOFF_WAIT, isRoutineProblemRun, type RoutineAccess, type RoutineCheck, type RoutineCheckAccounts, type RoutineScript, type RoutineScriptRun, type RoutineContextAttachment, type RoutineDelivery, type RoutineIntervalWindow, type RoutineRetryCause,
-  type RoutineComputer, type RoutineHoldCause, type RoutineRunReport, type RoutineRunStatus, type RoutineRunTrigger,
+  type RoutineComputer, type RoutineHoldCause, type RoutineRun as WireRoutineRun, type RoutineRunReport, type RoutineRunStatus, type RoutineRunTrigger,
 } from "../shared/routines.ts";
 import type { PartPair, RoutinePart } from "./package-parts.ts";
 import {
@@ -103,7 +103,7 @@ export interface RoutinePackageStamp {
   parts: Record<RoutinePart, PartPair>;
 }
 
-export interface RoutineRun extends RoutineLineCodes, RoutineOwnerMark, WakeRetryMark {
+export interface RoutineRun extends RoutineLineCodes, RoutineOwnerMark, WakeRetryMark, Pick<WireRoutineRun, "modelSelection"> {
   id: string;
   routineId: string;
   routineName: string;
