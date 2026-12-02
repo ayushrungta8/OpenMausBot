@@ -815,7 +815,7 @@ data class ConfigFlag(
 data class Profile(val name: String, val email: String)
 
 @Serializable
-data class LiveConfig(val provider: String? = null)
+data class LiveConfig(val provider: String? = null, val customProtocol: String? = null)
 
 @Serializable
 data class ConfigStatus(
