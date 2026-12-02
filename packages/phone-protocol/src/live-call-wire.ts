@@ -98,6 +98,7 @@ export interface LiveSettings {
   customEndpoint?: string;
   /** The model a custom endpoint's calls use; empty means "gpt-live-1". */
   customModel?: string;
+  customProtocol?: "gpt-live" | "gemini";
   voice: string;
   /** The Gemini Live voice for "gemini" calls; absent means Gemini's default. */
   geminiVoice?: string;

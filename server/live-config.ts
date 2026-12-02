@@ -18,6 +18,7 @@ export const liveConfigSchema = z.object({
   azureEndpoint: z.string().trim().max(300).optional(),
   azureDeployment: z.string().trim().max(64).optional(),
   customEndpoint: z.string().trim().max(300).optional(),
+  customProtocol: z.enum(["gpt-live", "gemini"]).optional(),
   customModel: z.string().trim().max(64).optional(),
   fishAgentId: z.string().trim().max(128).optional(),
   fishAgentFor: z.string().max(64).optional(),
@@ -47,6 +48,7 @@ export interface LiveConfig {
   azureDeployment?: string;
   customEndpoint?: string;
   customModel?: string;
+  customProtocol?: "gpt-live" | "gemini";
   fishAgentId?: string;
   fishAgentFor?: string;
   fishAgentLanguage?: string;
@@ -120,6 +122,8 @@ export function liveConfigWithEnv(live: LiveConfig | undefined, env: NodeJS.Proc
   if (env.OMB_AZURE_OPENAI_LIVE_ENDPOINT !== undefined) next.azureEndpoint = env.OMB_AZURE_OPENAI_LIVE_ENDPOINT.trim();
   if (env.OMB_AZURE_OPENAI_LIVE_DEPLOYMENT !== undefined) next.azureDeployment = env.OMB_AZURE_OPENAI_LIVE_DEPLOYMENT.trim();
   if (env.OMB_CUSTOM_LIVE_ENDPOINT !== undefined) next.customEndpoint = env.OMB_CUSTOM_LIVE_ENDPOINT.trim();
+  const protocol = env.OMB_CUSTOM_LIVE_PROTOCOL?.trim();
+  if (protocol === "gemini" || protocol === "gpt-live") next.customProtocol = protocol;
   if (env.OMB_CUSTOM_LIVE_MODEL !== undefined) next.customModel = env.OMB_CUSTOM_LIVE_MODEL.trim();
   if (env.OMB_FISH_LIVE_AGENT_ID?.trim()) {
     next.fishAgentId = env.OMB_FISH_LIVE_AGENT_ID.trim();
@@ -140,6 +144,7 @@ export function liveSettingEnv(live: LiveConfig | undefined): Array<[value: stri
     [live?.azureEndpoint, "OMB_AZURE_OPENAI_LIVE_ENDPOINT"],
     [live?.azureDeployment, "OMB_AZURE_OPENAI_LIVE_DEPLOYMENT"],
     [live?.customEndpoint, "OMB_CUSTOM_LIVE_ENDPOINT"],
+    [live?.customProtocol, "OMB_CUSTOM_LIVE_PROTOCOL"],
     [live?.customModel, "OMB_CUSTOM_LIVE_MODEL"],
   ];
 }
