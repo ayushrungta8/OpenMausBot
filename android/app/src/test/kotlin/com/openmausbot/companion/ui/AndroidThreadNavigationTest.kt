@@ -171,7 +171,7 @@ class AndroidThreadNavigationTest {
         assertEquals(back.height, computerBounds.height)
         assertEquals(back.height, identity.height)
 
-        val call = compose.onNodeWithContentDescription("Call").fetchSemanticsNode().boundsInRoot
+        val call = compose.onNodeWithContentDescription("Start Live call").fetchSemanticsNode().boundsInRoot
         val mic = compose.onNodeWithContentDescription("Start dictation").fetchSemanticsNode().boundsInRoot
         assertEquals(mic.center.y, call.center.y)
         assertTrue(call.right <= mic.left)
