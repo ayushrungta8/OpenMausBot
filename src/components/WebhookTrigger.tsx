@@ -10,7 +10,9 @@ import { t } from "@/lib/i18n";
 import { boatCapableEngine } from "@/lib/remote-desktop";
 import type { RoutineRunOn } from "@/lib/routines";
 import { WEBHOOK_DEFAULT_MAX_PENDING_RUNS, WEBHOOK_MAX_PENDING_RUNS_LIMIT, webhookActivationDefaults, webhookMaxPendingRunsInput, type WebhookCredential, type WebhookTrigger, type WebhookTriggerInput } from "@/lib/webhooks";
-import { api, type Bot } from "@/state/store";
+import { sameModelSelection } from "../../shared/thread-model";
+import { AutomationModelField } from "./automations/AutomationModelField";
+import { api, type Bot, type ModelSelection } from "@/state/store";
 import { sameFields, useStoreDispatch, useStoreSelector } from "@/state/store-select";
 
 /** A name when the person gives none: the instructions' first words, or the bot's. */
@@ -25,6 +27,8 @@ export function WebhookEditor({ webhook, bots, initialBotId, onClose, onCredenti
   const state = useStoreSelector((s) => ({ config: s.config, instances: s.instances }), sameFields);
   const dispatch = useStoreDispatch();
   const [botId, setBotId] = useState(webhook?.botId ?? (initialBotId && bots.some((bot) => bot.id === initialBotId) ? initialBotId : bots[0]?.id) ?? "");
+  const [modelSelection, setModelSelection] = useState<ModelSelection | null>(webhook?.modelSelection ?? null);
+  const bot = bots.find((candidate) => candidate.id === botId);
   const [name, setName] = useState(webhook?.name ?? "");
   const [prompt, setPrompt] = useState(webhook?.prompt ?? "");
   const [runOn, setRunOn] = useState<RoutineRunOn>(webhook?.runOn ?? "maus");
@@ -34,16 +38,16 @@ export function WebhookEditor({ webhook, bots, initialBotId, onClose, onCredenti
   const [error, setError] = useState("");
   const dialogRef = useRef<HTMLDivElement>(null);
   useModalDialog(dialogRef, onClose);
-  const cloudReady = Boolean(state.config?.box.configured && boatCapableEngine(state.instances, bots.find((bot) => bot.id === botId)?.modelSelection.instanceId)?.snapshot.state === "available");
+  const cloudReady = Boolean(state.config?.box.configured && boatCapableEngine(state.instances, modelSelection?.instanceId ?? bot?.modelSelection.instanceId)?.snapshot.state === "available");
 
   const save = async () => {
-    const bot = bots.find((candidate) => candidate.id === botId);
     const pendingLimit = webhookMaxPendingRunsInput(maxPendingRuns);
     if (pendingLimit === undefined) {
       setError(t("automations.editor.app.limitError", { max: WEBHOOK_MAX_PENDING_RUNS_LIMIT }));
       return;
     }
-    const input: WebhookTriggerInput = { name: name.trim() || suggestedName(prompt, bot), prompt: prompt.trim(), botId, runOn, ...webhookActivationDefaults(webhook), eventTypes: eventTypes.split(",").map((value) => value.trim()).filter(Boolean), maxPendingRuns: pendingLimit };
+    const input: WebhookTriggerInput = { name: name.trim() || suggestedName(prompt, bot), prompt: prompt.trim(), botId, runOn, ...webhookActivationDefaults(webhook), eventTypes: eventTypes.split(",").map((value) => value.trim()).filter(Boolean), maxPendingRuns: pendingLimit,
+      modelSelection: sameModelSelection(modelSelection ?? undefined, webhook?.modelSelection) ? undefined : modelSelection };
     setSaving(true);
     setError("");
     try {
@@ -72,7 +76,7 @@ export function WebhookEditor({ webhook, bots, initialBotId, onClose, onCredenti
           <div>
             <div className="mb-2 text-[13px] font-medium text-ink">{t("automations.editor.app.who")}</div>
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">{bots.map((bot) => (
-              <button key={bot.id} type="button" onClick={() => setBotId(bot.id)} className={cn("flex min-w-0 items-center gap-2 rounded-xl border px-3 py-2 text-left", botId === bot.id ? "border-accent/70 bg-accent/10" : "border-hairline/50 bg-inset hover:bg-raised/60")}>
+              <button key={bot.id} type="button" onClick={() => { if (bot.id !== botId) setModelSelection(null); setBotId(bot.id); }} className={cn("flex min-w-0 items-center gap-2 rounded-xl border px-3 py-2 text-left", botId === bot.id ? "border-accent/70 bg-accent/10" : "border-hairline/50 bg-inset hover:bg-raised/60")}>
                 <BotAvatar bot={bot} state={botId === bot.id ? "happy" : "idle"} size={32} animated={false} /><span className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink">{bot.name}</span>
               </button>
             ))}</div>
@@ -81,6 +85,9 @@ export function WebhookEditor({ webhook, bots, initialBotId, onClose, onCredenti
             <span className="mb-2 block text-[13px] font-medium text-ink">{t("automations.editor.app.what")}</span>
             <textarea autoFocus value={prompt} onChange={(event) => setPrompt(event.target.value)} rows={3} placeholder={t("automations.editor.app.whatPlaceholder")} className={cn(FIELD, "resize-y py-3 leading-relaxed")} />
           </label>
+          {bot && webhook?.delivery !== "post" && (
+            <AutomationModelField bot={bot} instances={state.instances ?? []} value={modelSelection} onChange={setModelSelection} />
+          )}
           <details className="rounded-xl border border-hairline/45 bg-inset/45 px-4 py-3">
             <summary className="cursor-pointer text-[13px] font-medium text-ink">{t("automations.more")}</summary>
             <div className="mt-4 space-y-4">
