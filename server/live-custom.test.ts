@@ -169,3 +169,15 @@ describe("who may call through a custom endpoint", () => {
     expect(liveScopeRefusal({ live: custom }, "POST", "/api/live/session")).toBe(LIVE_CUSTOM_REFUSAL);
   });
 });
+
+it("routes Custom Gemini through the Gemini API with only the custom host's saved key", () => {
+  const live = { ...custom, customEndpoint: "https://gateway.example.com/v1beta", customProtocol: "gemini" as const,
+    customModel: "models/realtime-voice", key: "service-key", keyFor };
+  const cfg = { live, tts: { geminiKey: "google-key" }, openai: { key: "openai-key" } } as AppConfig;
+  expect(liveCallEndpoint(cfg)).toEqual({
+    provider: "gemini", apiBase: "https://gateway.example.com/v1beta", model: "realtime-voice",
+  });
+  expect(liveCallKey(cfg)).toEqual({ key: "service-key", source: "live" });
+  expect(liveSettingsForClient(liveSettingsFor(cfg))).toMatchObject({ provider: "custom", customProtocol: "gemini" });
+  expect(liveCallKey({ ...cfg, live: { ...live, customEndpoint: "https://elsewhere.example" } })).toBeNull();
+});

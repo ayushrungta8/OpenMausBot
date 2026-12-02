@@ -8,7 +8,7 @@ import type { LiveProvider, LiveSettings } from "../../shared/wire";
 import { Select } from "./Select";
 import { KEY_FIELD } from "./keys/KeyRow";
 
-type ProviderPatch = Partial<Pick<LiveSettings, "provider" | "azureEndpoint" | "azureDeployment" | "customEndpoint" | "customModel">>;
+type ProviderPatch = Partial<Pick<LiveSettings, "provider" | "azureEndpoint" | "azureDeployment" | "customEndpoint" | "customModel" | "customProtocol">>;
 
 const FIELD = KEY_FIELD;
 
@@ -76,16 +76,28 @@ function EndpointForm({ custom, live, disabled, save }: { custom: boolean; live:
   const savedModel = (custom ? live.customModel : live.azureDeployment) ?? "";
   const [endpoint, setEndpoint] = useState(savedEndpoint);
   const [model, setModel] = useState(savedModel);
-  const changed = endpoint.trim() !== savedEndpoint || model.trim() !== savedModel;
+  const savedProtocol = live.customProtocol ?? "gpt-live";
+  const [protocol, setProtocol] = useState(savedProtocol);
+  const changed = (custom && protocol !== savedProtocol) || endpoint.trim() !== savedEndpoint || model.trim() !== savedModel;
 
   return (
     <form
       className="flex flex-col gap-2"
       onSubmit={(event) => {
         event.preventDefault();
-        void save(custom ? { customEndpoint: endpoint.trim(), customModel: model.trim() } : { azureEndpoint: endpoint.trim(), azureDeployment: model.trim() });
+        void save(custom ? { customEndpoint: endpoint.trim(), customModel: model.trim(), customProtocol: protocol } : { azureEndpoint: endpoint.trim(), azureDeployment: model.trim() });
       }}
     >
+      {custom && (
+        <label className="flex items-center justify-between gap-2">
+          <span className="text-[13px] font-medium text-ink">{t("call.live.customProtocol")}</span>
+          <Select size="sm" value={protocol} disabled={disabled}
+            onChange={(event) => setProtocol(event.target.value === "gemini" ? "gemini" : "gpt-live")}>
+            <option value="gpt-live">GPT-Live</option>
+            <option value="gemini">Gemini Live</option>
+          </Select>
+        </label>
+      )}
       <label className="flex flex-col gap-1.5">
         <span className="text-[13px] font-medium leading-[18px] text-ink">{t(custom ? "call.live.customEndpoint" : "call.live.azureEndpoint")}</span>
         <input
@@ -106,12 +118,12 @@ function EndpointForm({ custom, live, disabled, save }: { custom: boolean; live:
           autoComplete="off"
           spellCheck={false}
           value={model}
-          placeholder="gpt-live-1"
+          placeholder={custom && protocol === "gemini" ? "realtime-voice" : "gpt-live-1"}
           onChange={(event) => setModel(event.target.value)}
           className={FIELD}
         />
       </label>
-      <div className="text-[12px] leading-4 text-ink-secondary">{t(custom ? "call.live.customHint" : "call.live.azureHint")}</div>
+      <div className="text-[12px] leading-4 text-ink-secondary">{t(custom ? protocol === "gemini" ? "call.live.customGeminiHint" : "call.live.customHint" : "call.live.azureHint")}</div>
       {changed && (
         <button
           type="submit"
