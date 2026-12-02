@@ -94,6 +94,72 @@ type App = Awaited<ReturnType<typeof openApp>>;
   }
 }, 240_000);
 
+(enabled ? it : it.skip)("sets and clears a routine model from Automations", async () => {
+  const server = await launchRestartableServer({ scripted: true, dataDirRoot: SHORT_TMP });
+  let app: App | undefined;
+  try {
+    const api = async (path: string, input?: unknown) => {
+      const response = await fetch(`${server.url}${path}`, {
+        method: input ? "POST" : "GET", headers: { "content-type": "application/json", origin: server.url },
+        ...(input ? { body: JSON.stringify(input) } : {}),
+      });
+      expect(response.ok).toBe(true);
+      return response.json();
+    };
+    const bot = (await api("/api/bots")).bots[0];
+    const { routine } = await api("/api/routines", {
+      name: "Hourly inbox sweep", botId: bot.id, prompt: "Summarize the inbox",
+      schedule: { type: "interval", everyMinutes: 60, anchorAt: Date.now() + 3_600_000 },
+    });
+    const savedModel = async () => (await api("/api/routines")).routines.find((item: { id: string }) => item.id === routine.id).modelSelection;
+    app = await openApp(server, { shots: join(SHOTS, "models"), bots: { [bot.name]: bot.id } });
+    await app.openAutomations();
+    await app.openRow(routine.name);
+    await app.clickIn('aside[aria-label="Automation"]', "Edit");
+    const readPicker = () => app!.evaluate(`(() => {
+      const field = [...document.querySelectorAll('[role="dialog"] select')].find((select) => select.labels[0]?.querySelector("span")?.textContent === "Model");
+      return field && { value: field.value, choices: [...field.options].map((option) => option.value) };
+    })()`);
+    const setModel = (value: string) => app!.evaluate(`(() => {
+      const field = [...document.querySelectorAll('[role="dialog"] select')].find((select) => select.labels[0]?.querySelector("span")?.textContent === "Model");
+      field.value = ${JSON.stringify(value)};
+      field.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    await expect.poll(async () => (await readPicker())?.choices.length).toBeGreaterThan(1);
+    const initial = await readPicker();
+    expect(initial.value).toBe("");
+    const alternative = initial.choices.find((option: string) => option && JSON.parse(option)[1] !== bot.modelSelection.model);
+    expect(alternative).toBeTruthy();
+    const [instanceId, model, variant] = JSON.parse(alternative);
+    await setModel(alternative);
+    await app.browser("set", "viewport", "1440", "900");
+    await app.evaluate('document.documentElement.dataset.skin = "midnight"');
+    await app.screenshot("model-midnight");
+    await app.clickIn('[role="dialog"]', "Save");
+    await expect.poll(savedModel).toEqual({ instanceId, model, ...(variant ? { variant } : {}) });
+    await expect.poll(async () => (await readPicker()) ?? null).toBeNull();
+    await app.clickIn('aside[aria-label="Automation"]', "Edit");
+    await expect.poll(async () => (await readPicker())?.value).toBe(alternative);
+    await app.evaluate('document.documentElement.dataset.skin = "daylight"');
+    await app.screenshot("model-daylight");
+    await app.browser("set", "viewport", "390", "844");
+    await app.noOverflow("the automation model editor");
+    await app.screenshot("model-daylight-narrow");
+    await setModel("");
+    await app.clickIn('[role="dialog"]', "Save");
+    await expect.poll(savedModel).toBeUndefined();
+  } catch (error) {
+    if (app) {
+      await app.screenshot("failure").catch(() => {});
+      console.info(await app.browser("errors").catch(() => null));
+    }
+    throw error;
+  } finally {
+    await app?.close();
+    await server.close();
+  }
+}, 120_000);
+
 /** The real renderer on `server` in headless Chrome, and what a person does with it. */
 async function openApp(server: { url: string; port: number; dataDir: string; logPath: string }, options: { shots: string; bots: Record<string, string>; proxyHeaders?: Record<string, string> }) {
   mkdirSync(options.shots, { recursive: true });
@@ -137,7 +203,15 @@ async function openApp(server: { url: string; port: number; dataDir: string; log
   const openAutomations = async () => {
     // A narrow window keeps the sidebar behind its menu button.
     await evaluate(`document.querySelector('button[aria-label="Open bot list"]')?.click(); true`);
-    await expect.poll(() => evaluate(`(() => { const entry = [...document.querySelectorAll("nav button")].find((button) => button.textContent.trim() === "Automations"); entry?.click(); return Boolean(entry); })()`)).toBe(true);
+    await expect.poll(() => evaluate(`(() => {
+      const direct = document.querySelector('[data-sidebar-nav="automations"]');
+      const account = document.querySelector('[data-sidebar-account]')?.closest("button");
+      const menu = document.querySelector('[data-menu-key="automations"]');
+      if (!direct && !menu && account?.getAttribute("aria-expanded") !== "true") account?.click();
+      const entry = direct ?? menu;
+      entry?.click();
+      return Boolean(entry);
+    })()`), { timeout: 20_000 }).toBe(true);
     await expect.poll(() => text("main h1"), { timeout: 15_000 }).toBe("Automations");
   };
   /** Opens a bot's chat; with `thread`, that conversation, as a person would from the bot's thread list. */
