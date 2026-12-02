@@ -265,6 +265,7 @@ export interface RoutineRun {
   botId: string;
   /** Its lane's occurrence id when its routine ran for several bots; kept when the bots change. */
   laneId?: string;
+  modelSelection?: ModelSelection;
   groupId?: string;
   runOn: RoutineRunOn;
   /** The routine's opt-in as it stood when the run started; absent means this run lends nothing. */

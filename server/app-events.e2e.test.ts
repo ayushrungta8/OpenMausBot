@@ -83,6 +83,9 @@ it("sets up an app-event automation from chat, runs on a Composio event, and sho
   const id = card.appTriggerRequest.resultId as string;
   const made = await trigger(id);
   expect(made).toMatchObject({ botId: bot.id, app: "gmail", accountId: gmail, delivery: "poll", enabled: true, remote: { state: "active" }, received: 0 });
+  const modelSelection = { ...bot.modelSelection, model: `${bot.modelSelection.model}-event` };
+  const edited = await api("PATCH", `/api/app-triggers/${id}`, { modelSelection });
+  expect(edited.trigger.modelSelection).toEqual(modelSelection);
   const remoteId = made.remote.triggerId as string;
   expect(broker.harness.composio.instances.get(remoteId)?.trigger_config).toEqual({ query: "from:acme.com" });
 
@@ -94,6 +97,8 @@ it("sets up an app-event automation from chat, runs on a Composio event, and sho
   await expect.poll(async () => (await api("GET", "/api/routines")).runs.find((run: any) => run.id === runId)?.status, { timeout: 30_000 }).toBe("completed");
   const run = (await api("GET", "/api/routines")).runs.find((candidate: any) => candidate.id === runId);
   expect(run).toMatchObject({ routineId: id, triggerSource: "webhook", eventSource: "app", deliveryId: "msg_e2e_1" });
+  const { argv } = JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")) as { argv: string[] };
+  expect(argv[argv.indexOf("--model") + 1]).toBe(modelSelection.model);
   expect(run.output).toContain("Drafted a reply");
   expect((await snapshot()).attempts.find((attempt: any) => attempt.eventId === "msg_e2e_1")).toMatchObject({ outcome: "started", runId, preview: "From Ada <ada@acme.com> · Where is order #1042?" });
   await expect.poll(() => broker.harness.d1.rows("SELECT * FROM events WHERE acked_at IS NULL").length, { timeout: 30_000 }).toBe(0);
