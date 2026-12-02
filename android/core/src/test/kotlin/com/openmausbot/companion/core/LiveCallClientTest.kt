@@ -55,6 +55,9 @@ class LiveCallClientTest {
                 assertEquals(provider, connection.provider())
                 assertEquals("/api/config", server.takeRequest().path)
             }
+            server.enqueue(MockResponse().setBody("""{"live":{"provider":"custom","customProtocol":"gemini"}}"""))
+            assertEquals("gemini", connection.provider())
+            assertEquals("/api/config", server.takeRequest().path)
             server.enqueue(MockResponse().setResponseCode(201).setBody("""
                 {"call":{"callId":"call-rtc"},"transport":{"type":"webrtc","sdp":"v=0"}}
             """.trimIndent()))

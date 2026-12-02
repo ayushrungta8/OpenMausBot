@@ -212,7 +212,7 @@ export function CallTargetButton({
         const saved = await flushBotPatches?.(targetId);
         if (pending.waiting === request) pending.waiting = 0;
         const provider = (saved ? saved.liveOverride?.provider : liveOverride) ?? state.config?.live?.provider;
-        if (pending.request === request) void startLiveCall({ botId: targetId, threadId: thread, provider });
+        if (pending.request === request) void startLiveCall({ botId: targetId, threadId: thread, provider: provider === "custom" && state.config?.live?.customProtocol === "gemini" ? "gemini" : provider });
       };
       pending.waiting = request;
       if (isNewChatThread(liveThreadId)) {

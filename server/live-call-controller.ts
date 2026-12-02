@@ -203,7 +203,7 @@ export class LiveCallController {
     const relayedChoice = relayedProvider(settings.provider);
     // A custom endpoint is held to Azure's limit (LIVE_DATA_CHANNEL), with its own words.
     const limited = settings.provider === "azure" || settings.endpoint?.provider === "azure" ? "azure"
-      : settings.provider === "custom" || settings.endpoint?.provider === "custom" ? "custom"
+      : (settings.provider === "custom" && settings.endpoint?.provider !== "gemini") || settings.endpoint?.provider === "custom" ? "custom"
       : relayedChoice ?? relayedProvider(settings.endpoint?.provider);
     if (limited) {
       const refusal = limited === "azure" ? this.deps.azureRefusal(input.auth) : limited === "custom" ? this.deps.azureRefusal(input.auth) && LIVE_CUSTOM_REFUSAL

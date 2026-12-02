@@ -167,6 +167,7 @@ export interface ConfigStatus {
     complexity?: ImageComplexity;
     customUrl?: string;
     customModel?: string;
+    customProtocol?: "gpt-live" | "gemini";
     openaiConfigured?: boolean;
     xaiConfigured?: boolean;
     customKeyConfigured?: boolean;
