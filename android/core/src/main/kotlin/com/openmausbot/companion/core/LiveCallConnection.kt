@@ -28,7 +28,11 @@ class LiveCall internal constructor(
 internal data class LiveCallCurrent(val call: LiveCallIdentity? = null)
 
 class LiveCallConnection internal constructor(private val client: CompanionClient) {
-    suspend fun provider(): String = client.config().live?.provider ?: "openai"
+    suspend fun provider(): String {
+        val live = client.config().live
+        if (live?.provider == "custom" && live.customProtocol == "gemini") return "gemini"
+        return live?.provider ?: "openai"
+    }
 
     suspend fun start(botId: String, threadId: String, sdp: String?): LiveCall {
         val started = client.startLive(botId, threadId, sdp)

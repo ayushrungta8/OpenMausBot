@@ -222,7 +222,8 @@ export function CallTargetButton({
       const live = async (thread: string) => {
         const saved = await flushBotPatches?.(targetId);
         if (pending.waiting === request) pending.waiting = 0;
-        const provider = (saved ? saved.liveOverride?.provider : liveOverride) ?? config?.live?.provider;
+        const selectedProvider = (saved ? saved.liveOverride?.provider : liveOverride) ?? config?.live?.provider;
+        const provider = selectedProvider === "custom" && config?.live?.customProtocol === "gemini" ? "gemini" : selectedProvider;
         const verbatim = provider === "gemini" && config?.live?.freeTalk !== true ? { verbatim: { voiceId: voices[0], playbackRate: config?.tts?.playbackRate } } : {};
         if (pending.request === request) void startLiveCall({ botId: targetId, threadId: thread, provider, ...verbatim });
       };
