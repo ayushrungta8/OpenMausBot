@@ -1,10 +1,11 @@
 // Wires app-event automations into the server: the manager over the managed connected-apps service, the routes the
 // app and the bot tools use, and the chat receipts. index.ts builds it once and hands it what it needs.
+import { routineModelRefusal, type RoutineModelChecks } from "./routine-input.ts";
 import type { ServerResponse } from "node:http";
 
 import { botMayWatchApp, type AppEventCatalog } from "../shared/app-triggers.ts";
 import { accountLimit, type ConnectorScopes } from "../shared/connector-scopes.ts";
-import type { ConnectorToolGrant } from "../shared/wire.ts";
+import type { ConnectorToolGrant, ModelSelection } from "../shared/wire.ts";
 import { appEventCatalog, appLabel } from "./app-event-catalog.ts";
 import { brokerClient, type AppTriggerBroker, type BrokerAccess } from "./app-trigger-broker.ts";
 import { AppTriggerRequestService, type AppTriggerRequestStore } from "./app-trigger-requests.ts";
@@ -26,6 +27,7 @@ type Connected = Record<string, { connected: boolean; accounts: Array<{ id: stri
 
 export interface AppTriggerHostDeps {
   file?: string;
+  modelChecks?: RoutineModelChecks;
   store: AppTriggerRequestStore & { bot(id: string): Bot | null | undefined };
   /** "self-hosted" when the owner saved their own Composio key, which app events do not support. */
   connectionMode: () => "managed" | "self-hosted" | "unavailable";
@@ -130,7 +132,10 @@ export function createAppTriggerHost(deps: AppTriggerHostDeps) {
         if (!bot) return json(res, 404, { error: "no such bot" });
         const app = typeof body.app === "string" ? body.app.trim().toLowerCase() : "";
         if (!botMayWatchApp(bot, app)) return json(res, 403, { error: `${bot.name} has not been given access to ${appLabel(app)}. Allow it in the bot's Access settings first.` });
+        const refusal = deps.modelChecks && routineModelRefusal(body, deps.modelChecks);
+        if (refusal) return json(res, refusal.status, { error: refusal.error });
         const trigger = await manager.create({
+          modelSelection: body.modelSelection as ModelSelection | null | undefined,
           botId: bot.id, name: String(body.name ?? ""), prompt: String(body.prompt ?? ""), app, event: String(body.event ?? ""),
           ...(typeof body.account === "string" ? { account: body.account } : {}),
           ...(body.filter && typeof body.filter === "object" ? { filter: body.filter as never } : {}),
@@ -149,7 +154,13 @@ export function createAppTriggerHost(deps: AppTriggerHostDeps) {
       }
       if (!match[2] && method === "PATCH") {
         const body = (await readBody(req)) as Record<string, unknown>;
+        const existing = manager.get(id);
+        if (!existing) return json(res, 404, { error: "no such automation" });
+        const model = { modelSelection: body.modelSelection };
+        const refusal = deps.modelChecks && routineModelRefusal(model, deps.modelChecks, existing);
+        if (refusal) return json(res, refusal.status, { error: refusal.error });
         const patch: AppTriggerPatch = {
+          modelSelection: model.modelSelection as ModelSelection | null | undefined,
           ...(typeof body.name === "string" ? { name: body.name } : {}),
           ...(typeof body.prompt === "string" ? { prompt: body.prompt } : {}),
           ...(body.runOn === "maus" || body.runOn === "cloud" ? { runOn: body.runOn } : {}),

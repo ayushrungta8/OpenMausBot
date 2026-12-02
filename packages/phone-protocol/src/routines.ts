@@ -213,6 +213,7 @@ export interface RoutineRun {
   target: RoutineTarget;
   goalStatus?: RoutineGoalStatus;
   botId: string;
+  modelSelection?: ModelSelection;
   groupId?: string;
   runOn: RoutineRunOn;
   scheduledFor: number;

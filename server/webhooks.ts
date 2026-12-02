@@ -7,11 +7,12 @@ import { defuse } from "./records-block.ts";
 
 import { writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
+import { automationModelSchema } from "./routine-load.ts";
 import type { RoutineRunOn } from "./routines.ts";
 import { parseJson, schemaIssue, type JsonValue } from "./schema.ts";
 import { AUTHORITY, fromNote, fromNoteWith, webhookWho } from "./provenance-label.ts";
 
-export type WebhookTriggerInput = z.input<typeof triggerInputSchema>;
+export type WebhookTriggerInput = z.output<typeof triggerInputSchema>;
 export type WebhookVerificationSample = z.output<typeof verificationSampleSchema>;
 export type WebhookAttempt = z.output<typeof webhookAttemptSchema>;
 export type WebhookAttemptOutcome = WebhookAttempt["outcome"];
@@ -125,6 +126,7 @@ const triggerInputSchema = z.object({
   payloadFilter: payloadFilterSchema.nullable().optional(),
   maxPendingRuns: maxPendingRunsSchema.nullable().optional(),
   sameConversation: z.boolean().optional(),
+  modelSelection: automationModelSchema.nullish(),
 });
 const triggerPatchSchema = triggerInputSchema.partial();
 const verificationSampleSchema = z.object({
@@ -157,6 +159,7 @@ const storedWebhookSchema = z.object({
   // A hand-edited value out of range falls back to the default instead of making the file unreadable.
   maxPendingRuns: maxPendingRunsSchema.optional().catch(undefined),
   sameConversation: z.boolean().optional().catch(undefined),
+  modelSelection: automationModelSchema.optional().catch(undefined),
   secretHash: z.string().regex(/^[a-f0-9]{64}$/),
   /** The current secret, sealed under WEBHOOK_KEY_FILE beside this file, so the person and the owning bot get the same
    * address back. Never in a public trigger or a workspace backup; absent for a webhook made before it was kept. */
@@ -289,6 +292,10 @@ function cleanInput(input: WebhookTriggerInput): CleanWebhookInput {
   if (groupId) clean.groupId = groupId;
   if (typeof input.maxPendingRuns === "number") clean.maxPendingRuns = input.maxPendingRuns;
   if (input.sameConversation) clean.sameConversation = true;
+  if (input.modelSelection) {
+    if (clean.delivery === "post") fail(400, "This webhook only posts a message to a conversation");
+    clean.modelSelection = input.modelSelection;
+  }
   return clean;
 }
 
@@ -488,13 +495,13 @@ export class WebhookManager {
     const held = this.webhooks.find((candidate) => candidate.id === record.id);
     const clean = cleanInput({ name: record.name, prompt: record.prompt, botId: record.botId, runOn: record.runOn, delivery: record.delivery,
       groupId: record.groupId ?? null, enabled: held?.enabled ?? false, eventTypes: record.eventTypes, payloadFilter: record.payloadFilter, maxPendingRuns: record.maxPendingRuns ?? null,
-      sameConversation: record.sameConversation });
+      sameConversation: record.sameConversation, modelSelection: record.modelSelection });
     if (this.options.botState(clean.botId) === "missing") fail(409, "Its bot is not on this server yet");
     if (clean.groupId) this.assertRoomMember(clean.botId, clean.groupId);
     const definition = { ...clean, ...(record.resultsThreadId ? { resultsThreadId: record.resultsThreadId } : {}) };
     let trigger: StoredWebhookTrigger;
     if (held) {
-      for (const key of ["delivery", "groupId", "eventTypes", "payloadFilter", "maxPendingRuns", "sameConversation", "resultsThreadId"] as const) delete held[key];
+      for (const key of ["delivery", "groupId", "eventTypes", "payloadFilter", "maxPendingRuns", "sameConversation", "modelSelection", "resultsThreadId"] as const) delete held[key];
       trigger = Object.assign(held, definition, { verificationPending: held.verificationPending, updatedAt: this.now() });
     } else {
       const secret = newSecret();
@@ -526,6 +533,7 @@ export class WebhookManager {
       payloadFilter: patch.payloadFilter === undefined ? trigger.payloadFilter : patch.payloadFilter,
       maxPendingRuns: patch.maxPendingRuns === undefined ? trigger.maxPendingRuns : patch.maxPendingRuns,
       sameConversation: patch.sameConversation ?? trigger.sameConversation,
+      modelSelection: patch.modelSelection === undefined ? trigger.modelSelection : patch.modelSelection,
     });
     if (this.options.botState(clean.botId) === "missing") fail(400, "That MAUS no longer exists");
     if (clean.groupId) this.assertRoomMember(clean.botId, clean.groupId);
@@ -535,6 +543,7 @@ export class WebhookManager {
     if (!clean.groupId) delete trigger.groupId;
     if (clean.maxPendingRuns === undefined) delete trigger.maxPendingRuns;
     if (!clean.sameConversation) delete trigger.sameConversation;
+    if (!clean.modelSelection) delete trigger.modelSelection;
     if (patch.enabled === false) {
       this.options.cancelQueued?.(trigger.id, "The webhook was paused before this delivery started");
     }

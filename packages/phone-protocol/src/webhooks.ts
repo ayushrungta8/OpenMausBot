@@ -1,5 +1,6 @@
 /** Webhook wire shapes: triggers and delivery attempts as they ride the REST
  * snapshot and the `webhook` / `webhook.attempt` live frames. */
+import type { ModelSelection } from "./wire.ts";
 import type { RoutineRunOn } from "./routines.ts";
 
 export interface WebhookTrigger {
@@ -9,6 +10,7 @@ export interface WebhookTrigger {
   prompt: string;
   botId: string;
   runOn: RoutineRunOn;
+  delivery?: "run" | "post";
   enabled: boolean;
   createdAt: number;
   updatedAt: number;
@@ -38,6 +40,7 @@ export interface WebhookTrigger {
   maxPendingRuns?: number;
   /** Each run continues this webhook's previous run conversation instead of starting a new one. */
   sameConversation?: boolean;
+  modelSelection?: ModelSelection;
 }
 
 export interface WebhookTriggerInput {
@@ -56,6 +59,7 @@ export interface WebhookTriggerInput {
   /** 1–50; `null` goes back to the default. */
   maxPendingRuns?: number | null;
   sameConversation?: boolean;
+  modelSelection?: ModelSelection | null;
 }
 
 export interface WebhookVerificationSample {

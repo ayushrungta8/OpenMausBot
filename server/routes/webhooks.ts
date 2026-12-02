@@ -3,6 +3,7 @@
 import { randomUUID } from "node:crypto";
 
 import { webhookVisible } from "../bot-visibility.ts";
+import { routineModelRefusal, type RoutineModelChecks } from "../routine-input.ts";
 import type { RequestAuth } from "../request-auth.ts";
 import { webhookCredential } from "../webhook-ingress.ts";
 import type { WebhookManager } from "../webhooks.ts";
@@ -10,11 +11,12 @@ import { PASS, type RouteContext, type RouteHandler } from "./table.ts";
 
 export interface WebhookRouteDeps {
   webhooks: WebhookManager;
+  modelChecks?: RoutineModelChecks;
   ingress: () => { available: boolean; baseUrl: string; error?: string };
   visible: (auth: RequestAuth) => { everything: boolean; bot(id: string): boolean; group(id: string): boolean };
 }
 
-export function createWebhookRoutes({ webhooks, ingress, visible }: WebhookRouteDeps): RouteHandler {
+export function createWebhookRoutes({ webhooks, ingress, visible, modelChecks }: WebhookRouteDeps): RouteHandler {
   const withCredential = (webhook: { endpointId: string }, secret: string) => {
     const status = ingress();
     return { ingress: status, credential: webhookCredential(status.baseUrl, webhook.endpointId, secret) };
@@ -31,6 +33,8 @@ export function createWebhookRoutes({ webhooks, ingress, visible }: WebhookRoute
       // Security: on a Team Cloud an admin may not see another person's own MausBot; a webhook into it is answered
       // exactly as one into a bot that does not exist.
       if (body && typeof body === "object" && !Array.isArray(body) && !webhookVisible(body, visible(auth))) body.botId = randomUUID();
+      const refusal = modelChecks && routineModelRefusal(body, modelChecks);
+      if (refusal) return json(res, refusal.status, { error: refusal.error });
       const created = webhooks.create(body);
       return json(res, 201, { webhook: created.webhook, ...withCredential(created.webhook, created.secret) });
     }
@@ -55,7 +59,14 @@ export function createWebhookRoutes({ webhooks, ingress, visible }: WebhookRoute
       return json(res, 200, { webhook: current.webhook, ...withCredential(current.webhook, current.secret) });
     }
     if (!match[2] && method === "PATCH") {
-      const webhook = webhooks.update(id, await readBody(req));
+      if (!known) return json(res, 404, { error: "no such webhook" });
+      const body = await readBody(req);
+      if (body && typeof body === "object" && !Array.isArray(body) && !webhookVisible({ ...known, ...body }, visible(auth))) {
+        return json(res, 404, { error: "no such webhook" });
+      }
+      const refusal = modelChecks && routineModelRefusal(body, modelChecks, known);
+      if (refusal) return json(res, refusal.status, { error: refusal.error });
+      const webhook = webhooks.update(id, body);
       return webhook ? json(res, 200, { webhook }) : json(res, 404, { error: "no such webhook" });
     }
     if (!match[2] && method === "DELETE") {

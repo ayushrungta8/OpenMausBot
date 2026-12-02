@@ -8,17 +8,22 @@ import { useModalDialog } from "@/hooks/use-modal-dialog";
 import { appTriggerApi, type AppEventCatalog, type AppTrigger, type AppTriggerFilter } from "@/lib/app-triggers";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
-import { type Bot } from "@/state/store";
+import { type Bot, type ModelSelection } from "@/state/store";
 import { Select } from "../Select";
 import { suggestedName } from "../WebhookTrigger";
-import { useStoreDispatch } from "@/state/store-select";
+import { sameModelSelection } from "../../../shared/thread-model";
+import { AutomationModelField } from "./AutomationModelField";
+import { useStoreDispatch, useStoreSelector } from "@/state/store-select";
 
 const FIELD = "w-full rounded-xl border border-hairline/60 bg-panel px-3.5 py-2.5 text-[13px] text-ink outline-none placeholder:text-ink-tertiary focus:border-accent/70";
 const LABEL = "mb-1.5 block text-[12px] font-medium text-ink-secondary";
 
 export function AppEventEditor({ trigger, bots, initialBotId, onClose, onSaved }: { trigger?: AppTrigger; bots: Bot[]; initialBotId?: string; onClose: () => void; onSaved?: (trigger: AppTrigger) => void }) {
   const dispatch = useStoreDispatch();
+  const instances = useStoreSelector((state) => state.instances);
   const [botId, setBotId] = useState(trigger?.botId ?? (initialBotId && bots.some((bot) => bot.id === initialBotId) ? initialBotId : bots[0]?.id) ?? "");
+  const [modelSelection, setModelSelection] = useState<ModelSelection | null>(trigger?.modelSelection ?? null);
+  const bot = bots.find((candidate) => candidate.id === botId);
   const [catalog, setCatalog] = useState<AppEventCatalog | null>(null);
   const [app, setApp] = useState(trigger?.app ?? "");
   const [event, setEvent] = useState(trigger?.event ?? "");
@@ -58,15 +63,15 @@ export function AppEventEditor({ trigger, bots, initialBotId, onClose, onSaved }
   const delivery = trigger?.delivery ?? chosen?.delivery;
 
   const save = async () => {
-    const bot = bots.find((candidate) => candidate.id === botId);
+    const modelPatch = sameModelSelection(modelSelection ?? undefined, trigger?.modelSelection) ? {} : { modelSelection };
     const cleanFilter = Object.fromEntries(Object.entries(filter).filter(([, value]) => typeof value === "string" && value.trim())) as AppTriggerFilter;
     setSaving(true);
     setError("");
     try {
       const saved = trigger
-        ? await appTriggerApi.update(trigger.id, { name: name.trim() || trigger.name, prompt: prompt.trim(), filter: Object.keys(cleanFilter).length ? cleanFilter : null })
+        ? await appTriggerApi.update(trigger.id, { name: name.trim() || trigger.name, prompt: prompt.trim(), filter: Object.keys(cleanFilter).length ? cleanFilter : null, ...modelPatch })
         : await appTriggerApi.create({
-          botId, app, event: chosen?.event ?? event, prompt: prompt.trim(), name: name.trim() || suggestedName(prompt, bot),
+          botId, app, event: chosen?.event ?? event, prompt: prompt.trim(), name: name.trim() || suggestedName(prompt, bot), ...modelPatch,
           ...(account ? { account } : {}), ...(Object.keys(cleanFilter).length ? { filter: cleanFilter } : {}),
           ...(Object.keys(config).length ? { config } : {}),
         });
@@ -98,7 +103,7 @@ export function AppEventEditor({ trigger, bots, initialBotId, onClose, onSaved }
             <div>
               <div className="mb-2 text-[13px] font-medium text-ink">{t("automations.editor.app.who")}</div>
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">{bots.map((bot) => (
-                <button key={bot.id} type="button" onClick={() => setBotId(bot.id)} className={cn("flex min-w-0 items-center gap-2 rounded-xl border px-3 py-2 text-left", botId === bot.id ? "border-accent/70 bg-accent/10" : "border-hairline/50 bg-inset hover:bg-raised/60")}>
+                <button key={bot.id} type="button" onClick={() => { if (bot.id !== botId) setModelSelection(null); setBotId(bot.id); }} className={cn("flex min-w-0 items-center gap-2 rounded-xl border px-3 py-2 text-left", botId === bot.id ? "border-accent/70 bg-accent/10" : "border-hairline/50 bg-inset hover:bg-raised/60")}>
                   <BotAvatar bot={bot} state={botId === bot.id ? "happy" : "idle"} size={32} animated={false} /><span className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink">{bot.name}</span>
                 </button>
               ))}</div>
@@ -157,6 +162,9 @@ export function AppEventEditor({ trigger, bots, initialBotId, onClose, onSaved }
               <span className="mb-2 block text-[13px] font-medium text-ink">{t("automations.editor.app.what")}</span>
               <textarea value={prompt} onChange={(input) => setPrompt(input.target.value)} rows={3} placeholder={t("automations.editor.appEvent.whatPlaceholder")} className={cn(FIELD, "resize-y py-3 leading-relaxed")} />
             </label>
+          )}
+          {(trigger || appEntry) && bot && (
+            <AutomationModelField bot={bot} instances={instances ?? []} value={modelSelection} onChange={setModelSelection} />
           )}
           {(trigger || appEntry) && (
             <details className="rounded-xl border border-hairline/45 bg-inset/45 px-4 py-3">
