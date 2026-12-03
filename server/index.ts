@@ -8272,7 +8272,8 @@ async function beginTurn(
       // Recall rides in front of this turn's message, never the system prompt, whose volatile half is re-sent whole on any change.
       const sharedRecall = personLine && !CLOUD_HOME && !CLOUD_TEAM && !confined && !guestConfined && !apiFenced
         && !linkLimited && !opts?.unattended
-        && !userMessage.sender && !userMessage.relayed && !userMessage.automated
+        && (!userMessage.sender || lendingPerson(userMessage.sender.id ?? null, ownHome.ownServer(), () => sessions.list()) === OWN_SERVER_LENDER)
+        && !userMessage.relayed && !userMessage.automated
         && !isInternalTurn(threadId) && !routines?.runForThread(threadId)
         ? await hindsightTurns.recall(threadId, userMessage.id, resolvedImages.text, !threadScoped(bot.id, threadId))
         : "";
