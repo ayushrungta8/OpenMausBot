@@ -30,7 +30,7 @@ it("loads shared Hindsight into a direct chat and retains the completed user mes
       { endpoint, packaged: process.env.OMB_TEST_PACKAGED_HINDSIGHT === "1" });
     try {
       const env = { OPENMAUSBOT_URL: fixture.info.url };
-      const { bot } = await runControlOmb(["new-bot", "--name", "Fixture Hindsight"], { env }) as { bot: { id: string } };
+      const { bot } = await runControlOmb(["new-bot", "--name", "Fixture Hindsight"], { env }) as { bot: { id: string; threadId: string } };
       const ask = async (text: string) => {
         await runControlOmb(["send", "--bot", bot.id, "--text", text], { env });
         await runControlOmb(["wait", "--bot", bot.id, "--timeout", "30"], { env });
@@ -45,6 +45,36 @@ it("loads shared Hindsight into a direct chat and retains the completed user mes
       expect(prompt).toContain("latest correction and approved Team memory");
       await ask("Do not remember this private fixture message.");
       expect(received).toHaveLength(2);
+
+      const post = async (path: string, data: unknown, token?: string) => {
+        const response = await fetch(fixture.info.url + path, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+          body: JSON.stringify(data),
+        });
+        expect(response.ok, path).toBe(true);
+        return response.json();
+      };
+      const pair = async (label: string, scopes: string[]) => {
+        const { code } = await post("/api/auth/pairing", { label, scopes });
+        const { token } = await post("/api/auth/pair", { code, label });
+        return token as string;
+      };
+      const typed = async (text: string, sendId: string, token: string) => {
+        const { message } = await post(`/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text, sendId }, token);
+        expect(message.sender?.id).toBeTruthy();
+        await runControlOmb(["wait", "--bot", bot.id, "--timeout", "30"], { env });
+      };
+      const owner = await pair("Owner's phone", ["admin", "client"]);
+      await typed("The owner moved the meeting to the library.", "memory-fixture-owner-001", owner);
+      await expect.poll(() => received.map(item => item.path)).toEqual([
+        "/turn-memory/recall", "/turn-memory/retain", "/turn-memory/recall", "/turn-memory/retain",
+      ]);
+      expect(received[3]?.content).toBe("User message: The owner moved the meeting to the library.");
+
+      const guest = await pair("Guest's phone", ["client"]);
+      await typed("A guest's private message.", "memory-fixture-guest-001", guest);
+      expect(received).toHaveLength(4);
     } finally {
       await fixture.close();
     }
