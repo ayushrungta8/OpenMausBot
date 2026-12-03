@@ -37,7 +37,10 @@ jobs:
           java-version: '17'
       - run: pnpm install --frozen-lockfile
       - name: Install Android SDK 37
-        run: sdkmanager 'platforms;android-37.0'
+        run: |
+          sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -print -quit)"
+          test -x "$sdkmanager"
+          "$sdkmanager" 'platforms;android-37.0'
       - name: Build Android Preview
         working-directory: android
         run: ./gradlew --no-daemon --max-workers=2 :app:assemblePreview
