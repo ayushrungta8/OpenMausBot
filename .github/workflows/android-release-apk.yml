@@ -55,7 +55,11 @@ jobs:
           java-version: '17'
           cache: gradle
           cache-dependency-path: android/**/*.gradle.kts
-      - run: sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0'
+      - name: Install Android SDK components
+        run: |
+          sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -print -quit)"
+          test -x "$sdkmanager"
+          "$sdkmanager" 'platforms;android-37.0' 'build-tools;36.0.0'
       - name: Assemble the release variant
         working-directory: android
         run: ./gradlew --no-daemon --max-workers=2 :app:assembleRelease
@@ -74,7 +78,11 @@ jobs:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
           name: unsigned-android-release
-      - run: sdkmanager 'build-tools;36.0.0'
+      - name: Install Android SDK components
+        run: |
+          sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -print -quit)"
+          test -x "$sdkmanager"
+          "$sdkmanager" 'build-tools;36.0.0'
       - name: Verify production application ID
         run: |
           sdk="$ANDROID_HOME/build-tools/36.0.0"
