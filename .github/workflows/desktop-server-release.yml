@@ -106,6 +106,20 @@ jobs:
           const config = parse(readFileSync(path, 'utf8'));
           config.appId = 'com.openmausbot.app.ayush';
           config.productName = 'OpenMausBot Fork';
+          config.extraMetadata = { ...config.extraMetadata, name: 'openmausbot-fork', main: 'electron/fork-main.mjs' };
+          const entry = JSON.parse(readFileSync('package.json', 'utf8')).main;
+          writeFileSync('electron/fork-main.mjs', [
+            "import { mkdirSync } from 'node:fs';",
+            "import { join } from 'node:path';",
+            "import { app } from 'electron';",
+            "const profile = join(app.getPath('appData'), 'openmausbot-fork');",
+            "mkdirSync(profile, { recursive: true, mode: 0o700 });",
+            "app.setPath('userData', profile);",
+            "process.env.OMB_DATA_DIR ||= join(app.getPath('home'), '.openmausbot-fork');",
+            "mkdirSync(process.env.OMB_DATA_DIR, { recursive: true, mode: 0o700 });",
+            `await import(${JSON.stringify('./' + entry.replace(/^electron\//, ''))});`,
+            "",
+          ].join('\n'));
           config.publish = null;
           config.mac.target = [{ target: 'dmg', arch: ['arm64'] }];
           config.buildVersion = process.env.RELEASE_VERSION.split('-')[0];
