@@ -1,0 +1,78 @@
+name: OpenMausBot Apple Silicon client release
+
+on:
+  push:
+    tags:
+      - 'ayush-v*-fork.*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-client-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  client:
+    if: github.repository == 'ayushrungta8/OpenMausBot'
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate the unified release tag
+        id: release
+        shell: bash
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+          SOURCE_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${TAG_NAME#ayush-v}"
+          [[ "$version" =~ ^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})-fork\.[1-9][0-9]?$ ]]
+          git fetch --no-tags origin refs/heads/ayush/unified
+          unified_sha="$(git ls-remote --exit-code origin refs/heads/ayush/unified | cut -f1)"
+          test -n "$unified_sha"
+          git merge-base --is-ancestor "$SOURCE_SHA" "$unified_sha"
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+      - name: Compile the Apple Silicon client
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          app="staging/OpenMausBot Client.app"
+          mkdir -p "$app/Contents/MacOS" output
+          swiftc -swift-version 5 -parse-as-library -O -target arm64-apple-macos14.0 \
+            apps/mac-client/main.swift -o "$app/Contents/MacOS/OpenMausBot Client"
+          cp apps/mac-client/Info.plist "$app/Contents/"
+          plist="$app/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set CFBundleShortVersionString ${RELEASE_VERSION%-fork.*}" "$plist"
+          /usr/libexec/PlistBuddy -c "Set CFBundleVersion ${RELEASE_VERSION##*.}" "$plist"
+          /usr/libexec/PlistBuddy -c "Add OpenMausBotReleaseVersion string $RELEASE_VERSION" "$plist"
+          codesign --force --sign - "$app"
+          codesign --verify --strict "$app"
+          test "$(lipo -archs "$app/Contents/MacOS/OpenMausBot Client")" = arm64
+          printf '%s\n' "$GITHUB_SHA" > output/SOURCE_COMMIT
+          printf '%s\n' "$GITHUB_SHA" > output/CLIENT_SOURCE_COMMIT
+          printf '%s\n' "$RELEASE_VERSION" > output/RELEASE_VERSION
+      - name: Verify launch against a disposable local server
+        shell: bash
+        run: python3 apps/mac-client/smoke.py
+      - name: Package the installer
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          dmg="OpenMausBot-Client-${RELEASE_VERSION}-arm64.dmg"
+          ln -s /Applications staging/Applications
+          hdiutil create -quiet -volname "OpenMausBot Client" -srcfolder staging -format UDZO "output/$dmg"
+          cd output
+          shasum -a 256 "$dmg" > SHA256SUMS-macos.txt
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: macos-production-${{ steps.release.outputs.version }}-${{ github.sha }}
+          path: output/
+          if-no-files-found: error
+          retention-days: 14
