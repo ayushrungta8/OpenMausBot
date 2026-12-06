@@ -19,7 +19,7 @@ jobs:
         run: |
           app="staging/OpenMausBot Client.app"
           mkdir -p "$app/Contents/MacOS" output
-          swiftc -swift-version 5 -O -target arm64-apple-macos14.0 \
+          swiftc -swift-version 5 -parse-as-library -O -target arm64-apple-macos14.0 \
             apps/mac-client/main.swift -o "$app/Contents/MacOS/OpenMausBot Client"
           cp apps/mac-client/Info.plist "$app/Contents/"
           codesign --force --sign - "$app"

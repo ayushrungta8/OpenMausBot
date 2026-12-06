@@ -176,8 +176,14 @@ final class Client: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
     }
 }
 
-let app = NSApplication.shared
-let delegate = Client()
-app.delegate = delegate
-app.setActivationPolicy(.regular)
-app.run()
+@main
+struct ClientEntry {
+    @MainActor
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = Client()
+        app.delegate = delegate
+        app.setActivationPolicy(.regular)
+        withExtendedLifetime(delegate) { app.run() }
+    }
+}
