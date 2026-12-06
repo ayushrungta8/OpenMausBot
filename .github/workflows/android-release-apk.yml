@@ -78,7 +78,7 @@ jobs:
       - name: Verify production application ID
         run: |
           sdk="$ANDROID_HOME/build-tools/36.0.0"
-          test "$("$sdk/aapt" dump badging app-release-unsigned.apk | sed -n "s/^package: name='\([^']*\)'.*/\1/p")" = com.openmausbot.companion
+          test "$("$sdk/aapt" dump badging app-release-unsigned.apk | sed -n "s/^package: name='\([^']*\)'.*/\1/p")" = com.openmausbot.companion.ayush
           "$sdk/zipalign" -c -P 16 4 app-release-unsigned.apk
       - name: Sign and verify the APK
         env:

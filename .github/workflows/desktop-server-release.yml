@@ -1,0 +1,140 @@
+name: Fork macOS and Linux server packages
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Verified commit at the head of ayush/unified
+        required: true
+        type: string
+      platform:
+        description: Package to build
+        default: linux
+        type: choice
+        options: [linux, macos, both]
+permissions:
+  contents: read
+concurrency:
+  group: fork-packages-${{ inputs.source_sha }}-${{ inputs.platform }}
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
+jobs:
+  linux:
+    if: github.repository == 'ayushrungta8/OpenMausBot' && github.ref == 'refs/heads/main' && inputs.platform != 'macos'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: refs/heads/ayush/unified
+          persist-credentials: false
+      - env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+      - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build and smoke-test the server
+        run: |
+          pnpm exec vite build
+          pnpm test:packaged-server
+          node scripts/build-npm-package.mjs
+      - name: Package the fork server
+        working-directory: release/npm
+        run: |
+          npm pkg set name=@ayushrungta8/openmausbot \
+            repository.url=https://github.com/ayushrungta8/OpenMausBot.git \
+            homepage=https://github.com/ayushrungta8/OpenMausBot
+          mkdir -p ../server-assets
+          npm pack --pack-destination ../server-assets
+          git rev-parse HEAD > ../server-assets/SOURCE_COMMIT
+          cd ../server-assets
+          sha256sum ./*.tgz > SHA256SUMS-linux.txt
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: linux-production-${{ inputs.source_sha }}
+          path: release/server-assets/
+          if-no-files-found: error
+          retention-days: 7
+
+  macos:
+    if: github.repository == 'ayushrungta8/OpenMausBot' && github.ref == 'refs/heads/main' && inputs.platform != 'linux'
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Check Apple credentials before building
+        env:
+          READY: ${{ secrets.OMB_MAC_CSC_LINK != '' && secrets.OMB_MAC_CSC_KEY_PASSWORD != '' && secrets.OMB_APPLE_API_KEY_P8_BASE64 != '' && secrets.OMB_APPLE_API_KEY_ID != '' && secrets.OMB_APPLE_API_ISSUER_ID != '' && vars.OMB_APPLE_TEAM_ID != '' }}
+        run: |
+          if [[ "$READY" != true ]]; then
+            echo "::error::Configure the fork Developer ID certificate, Apple notarization credentials and expected team ID."
+            exit 1
+          fi
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: refs/heads/ayush/unified
+          persist-credentials: false
+      - env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+      - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Set the fork app identity
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          import { parse, stringify } from 'yaml';
+          const path = 'electron-builder.yml';
+          const config = parse(readFileSync(path, 'utf8'));
+          config.appId = 'com.openmausbot.app.ayush';
+          config.productName = 'OpenMausBot Fork';
+          config.publish = null;
+          config.forceCodeSigning = true;
+          config.mac.target = [{ target: 'dmg', arch: ['arm64', 'x64'] }];
+          config.mac.notarize = true;
+          writeFileSync(path, stringify(config));
+          JS
+      - name: Package and notarize both Mac installers
+        env:
+          CSC_LINK: ${{ secrets.OMB_MAC_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.OMB_MAC_CSC_KEY_PASSWORD }}
+          KEY_P8_BASE64: ${{ secrets.OMB_APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.OMB_APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.OMB_APPLE_API_ISSUER_ID }}
+          EXPECTED_TEAM: ${{ vars.OMB_APPLE_TEAM_ID }}
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: |
+          umask 077
+          export APPLE_API_KEY="$(mktemp "$RUNNER_TEMP/notary.XXXXXX")"
+          trap 'rm -f "$APPLE_API_KEY"' EXIT
+          printf '%s' "$KEY_P8_BASE64" | base64 --decode > "$APPLE_API_KEY"
+          pnpm package:mac
+          for arch in arm64 x64; do
+            dmgs=(release/*-"$arch".dmg)
+            test "${#dmgs[@]}" -eq 1
+            dmg="${dmgs[0]}"
+            codesign -dv --verbose=4 "$dmg" 2>&1 | grep -Fx "TeamIdentifier=$EXPECTED_TEAM"
+            xcrun notarytool submit "$dmg" --key "$APPLE_API_KEY" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" --wait
+            xcrun stapler staple "$dmg"
+            xcrun stapler validate "$dmg"
+          done
+          git rev-parse HEAD > release/SOURCE_COMMIT
+          cd release
+          shasum -a 256 ./*.dmg > SHA256SUMS-macos.txt
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: macos-production-${{ inputs.source_sha }}
+          path: |
+            release/*.dmg
+            release/SHA256SUMS-macos.txt
+            release/SOURCE_COMMIT
+          if-no-files-found: error
+          retention-days: 7
