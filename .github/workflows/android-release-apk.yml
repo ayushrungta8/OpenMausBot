@@ -1,0 +1,117 @@
+name: Android production APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Verified commit at the head of ayush/unified
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-production-apk-${{ inputs.source_sha }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    if: github.repository == 'ayushrungta8/OpenMausBot' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Check release configuration
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          HAS_KEYSTORE: ${{ secrets.OMB_ANDROID_RELEASE_KEYSTORE_BASE64 != '' }}
+          HAS_PASSWORD: ${{ secrets.OMB_ANDROID_RELEASE_STORE_PASSWORD != '' }}
+          HAS_ALIAS: ${{ secrets.OMB_ANDROID_RELEASE_KEY_ALIAS != '' }}
+          CERT_SHA256: ${{ vars.OMB_ANDROID_RELEASE_CERT_SHA256 }}
+        run: |
+          if [[ ! "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]; then
+            echo "::error::Provide the full verified commit SHA."
+            exit 1
+          fi
+          if [[ "$HAS_KEYSTORE:$HAS_PASSWORD:$HAS_ALIAS" != 'true:true:true' || ! "$CERT_SHA256" =~ ^[[:xdigit:]]{64}$ ]]; then
+            echo "::error::Configure the Android release keystore, store password, key alias and expected certificate SHA-256."
+            exit 1
+          fi
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: refs/heads/ayush/unified
+          persist-credentials: false
+      - name: Verify the checked-out commit
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+      - uses: actions/setup-java@dd06d9cba3e5552c54d9f8ea23572deb30010f7c
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+          cache-dependency-path: android/**/*.gradle.kts
+      - run: sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0'
+      - name: Assemble the release variant
+        working-directory: android
+        run: ./gradlew --no-daemon --max-workers=2 :app:assembleRelease
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: unsigned-android-release
+          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: unsigned-android-release
+      - run: sdkmanager 'build-tools;36.0.0'
+      - name: Verify production application ID
+        run: |
+          sdk="$ANDROID_HOME/build-tools/36.0.0"
+          test "$("$sdk/aapt" dump badging app-release-unsigned.apk | sed -n "s/^package: name='\([^']*\)'.*/\1/p")" = com.openmausbot.companion
+          "$sdk/zipalign" -c -P 16 4 app-release-unsigned.apk
+      - name: Sign and verify the APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.OMB_ANDROID_RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.OMB_ANDROID_RELEASE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.OMB_ANDROID_RELEASE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.OMB_ANDROID_RELEASE_KEY_PASSWORD }}
+          CERT_SHA256: ${{ vars.OMB_ANDROID_RELEASE_CERT_SHA256 }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          umask 077
+          keystore="$(mktemp)"
+          trap 'rm -f "$keystore"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          export KEY_PASSWORD="${KEY_PASSWORD:-$STORE_PASSWORD}"
+          signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          "$signer" sign --ks "$keystore" --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD \
+            --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true \
+            --out OpenMausBot-android.apk app-release-unsigned.apk
+          actual="$("$signer" verify --print-certs OpenMausBot-android.apk | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
+          if [[ "${actual,,}" != "${CERT_SHA256,,}" ]]; then
+            echo "::error::The APK was signed by a different certificate than expected."
+            exit 1
+          fi
+          sha256sum OpenMausBot-android.apk > SHA256SUMS-android.txt
+          printf '%s\n' "$SOURCE_SHA" > SOURCE_COMMIT
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: android-production-${{ inputs.source_sha }}
+          path: |
+            OpenMausBot-android.apk
+            SHA256SUMS-android.txt
+            SOURCE_COMMIT
+          if-no-files-found: error
+          retention-days: 7
