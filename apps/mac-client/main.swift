@@ -144,12 +144,21 @@ final class Client: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
 
     func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
         guard smokeURL != nil else { return }
-        view.evaluateJavaScript("document.title") { result, error in
-            if error == nil, result as? String == "OpenMausBot client fixture" {
-                print("Client rendered the isolated server fixture")
-                exit(0)
+        view.evaluateJavaScript("""
+            (() => {
+                if (document.title !== "OpenMausBot client fixture") return "Unexpected fixture page";
+                if (!window.isSecureContext) return "Fixture is not a secure context";
+                if (typeof navigator.mediaDevices?.getUserMedia !== "function") return "Microphone capture API is unavailable";
+                return "";
+            })()
+            """) { result, error in
+            guard error == nil, let failure = result as? String, failure.isEmpty else {
+                let detail = error?.localizedDescription ?? (result as? String) ?? "Unexpected fixture result"
+                FileHandle.standardError.write(Data("\(detail)\n".utf8))
+                exit(1)
             }
-            exit(1)
+            print("Client rendered the isolated server fixture with microphone capture available")
+            exit(0)
         }
     }
 
