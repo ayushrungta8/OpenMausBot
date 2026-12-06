@@ -2,6 +2,10 @@ name: Fork macOS and Linux server packages
 on:
   workflow_dispatch:
     inputs:
+      release_version:
+        description: Upstream version with fork revision, for example 1.27.0-fork.1
+        required: true
+        type: string
       source_sha:
         description: Verified commit at the head of ayush/unified
         required: true
@@ -14,7 +18,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: fork-packages-${{ inputs.source_sha }}-${{ inputs.platform }}
+  group: fork-packages-${{ inputs.release_version }}-${{ inputs.source_sha }}-${{ inputs.platform }}
   cancel-in-progress: false
 defaults:
   run:
@@ -38,6 +42,12 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Set the installer version
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+        run: |
+          [[ "$RELEASE_VERSION" =~ ^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})-fork\.[1-9][0-9]?$ ]]
+          npm pkg set "version=$RELEASE_VERSION"
       - name: Build and smoke-test the server
         run: |
           pnpm exec vite build
@@ -56,7 +66,7 @@ jobs:
           sha256sum ./*.tgz > SHA256SUMS-linux.txt
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: linux-production-${{ inputs.source_sha }}
+          name: linux-production-${{ inputs.release_version }}-${{ inputs.source_sha }}
           path: release/server-assets/
           if-no-files-found: error
           retention-days: 7
@@ -79,7 +89,15 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Set the installer version
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+        run: |
+          [[ "$RELEASE_VERSION" =~ ^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})-fork\.[1-9][0-9]?$ ]]
+          npm pkg set "version=$RELEASE_VERSION"
       - name: Set the fork app identity
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
         run: |
           node --input-type=module <<'JS'
           import { readFileSync, writeFileSync } from 'node:fs';
@@ -90,6 +108,7 @@ jobs:
           config.productName = 'OpenMausBot Fork';
           config.publish = null;
           config.mac.target = [{ target: 'dmg', arch: ['arm64'] }];
+          config.buildVersion = process.env.RELEASE_VERSION.split('-')[0];
           config.mac.identity = '-';
           config.mac.notarize = false;
           config.dmg.sign = false;
@@ -128,7 +147,7 @@ jobs:
           shasum -a 256 ./*.dmg > SHA256SUMS-macos.txt
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: macos-production-${{ inputs.source_sha }}
+          name: macos-production-${{ inputs.release_version }}-${{ inputs.source_sha }}
           path: |
             release/*.dmg
             release/SHA256SUMS-macos.txt

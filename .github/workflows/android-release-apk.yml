@@ -3,6 +3,10 @@ name: Android production APK
 on:
   workflow_dispatch:
     inputs:
+      release_version:
+        description: Upstream version with fork revision, for example 1.27.0-fork.1
+        required: true
+        type: string
       source_sha:
         description: Verified commit at the head of ayush/unified
         required: true
@@ -12,7 +16,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: android-production-apk-${{ inputs.source_sha }}
+  group: android-production-apk-${{ inputs.release_version }}-${{ inputs.source_sha }}
   cancel-in-progress: false
 
 defaults:
@@ -27,12 +31,14 @@ jobs:
     steps:
       - name: Check release configuration
         env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
           SOURCE_SHA: ${{ inputs.source_sha }}
           HAS_KEYSTORE: ${{ secrets.OMB_ANDROID_RELEASE_KEYSTORE_BASE64 != '' }}
           HAS_PASSWORD: ${{ secrets.OMB_ANDROID_RELEASE_STORE_PASSWORD != '' }}
           HAS_ALIAS: ${{ secrets.OMB_ANDROID_RELEASE_KEY_ALIAS != '' }}
           CERT_SHA256: ${{ vars.OMB_ANDROID_RELEASE_CERT_SHA256 }}
         run: |
+          [[ "$RELEASE_VERSION" =~ ^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})-fork\.[1-9][0-9]?$ ]]
           if [[ ! "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]; then
             echo "::error::Provide the full verified commit SHA."
             exit 1
@@ -61,6 +67,8 @@ jobs:
           test -x "$sdkmanager"
           "$sdkmanager" 'platforms;android-37.0' 'build-tools;36.0.0'
       - name: Assemble the release variant
+        env:
+          OMB_ANDROID_RELEASE_VERSION: ${{ inputs.release_version }}
         working-directory: android
         run: ./gradlew --no-daemon --max-workers=2 :app:assembleRelease
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -83,10 +91,14 @@ jobs:
           sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -print -quit)"
           test -x "$sdkmanager"
           "$sdkmanager" 'build-tools;36.0.0'
-      - name: Verify production application ID
+      - name: Verify production application ID and version
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
         run: |
           sdk="$ANDROID_HOME/build-tools/36.0.0"
           test "$("$sdk/aapt" dump badging app-release-unsigned.apk | sed -n "s/^package: name='\([^']*\)'.*/\1/p")" = com.openmausbot.companion.ayush
+          version="$("$sdk/aapt" dump badging app-release-unsigned.apk | sed -n "s/^package: .*versionName='\([^']*\)'.*/\1/p")"
+          test "$version" = "$RELEASE_VERSION"
           "$sdk/zipalign" -c -P 16 4 app-release-unsigned.apk
       - name: Sign and verify the APK
         env:
@@ -116,7 +128,7 @@ jobs:
           printf '%s\n' "$SOURCE_SHA" > SOURCE_COMMIT
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: android-production-${{ inputs.source_sha }}
+          name: android-production-${{ inputs.release_version }}-${{ inputs.source_sha }}
           path: |
             OpenMausBot-android.apk
             SHA256SUMS-android.txt
