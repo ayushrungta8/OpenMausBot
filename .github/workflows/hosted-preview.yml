@@ -13,6 +13,10 @@ on:
         options: [android, macos, both]
         default: android
 
+concurrency:
+  group: hosted-preview-${{ inputs.source_ref }}-${{ inputs.platform }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 

@@ -55,8 +55,9 @@ describe("CI concurrency", () => {
     expect(workflow.on.pull_request).toBeDefined();
   });
 
-  it("runs the full lane every night", () => {
-    expect(workflow.on.schedule).toEqual([{ cron: expect.stringMatching(/^\d+ \d+ \* \* \*$/) }]);
+  it("keeps full CI available on demand without a nightly run on the fork", () => {
+    expect(workflow.on).toHaveProperty("workflow_dispatch");
+    expect(workflow.on).not.toHaveProperty("schedule");
   });
 
   it("stops a closed PR's run by joining ci.yml's PR group", () => {
@@ -278,11 +279,10 @@ describe("CI concurrency", () => {
     )).toBe(true);
     for (const [name, job] of Object.entries(workflow.jobs) as [string, { needs?: string | string[]; if?: string }][]) {
       if (["static", "gate"].includes(name)) continue;
-      // The one deploy job: after the control-plane checks, on main's pushes and its nightly
-      // run only. It is not part of the merge gate.
+      // The deploy waits for the control-plane checks and runs only on upstream main pushes.
       if (name === "deploy-composio-broker") {
         expect(job.needs).toEqual(["control-plane"]);
-        expect(job.if).toBe("(github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main'");
+        expect(job.if).toBe("github.repository == 'milind-soni/OpenMausBot' && github.event_name == 'push' && github.ref == 'refs/heads/main'");
         expect(workflow.jobs.gate.needs).not.toContain(name);
         // Without the Cloudflare token a fork skips the deploy with a warning; this repository
         // fails, so a deploy that never happens shows. Every step after the check waits on it.

@@ -20,10 +20,6 @@ on:
   # setting, which GitHub offers only once an organization owns the
   # repository (docs/ci.md); this trigger is what lets CI report on those runs.
   merge_group:
-  # The full lane every night on main's newest commit: every platform's shards
-  # and smokes, which pushes to main and merge groups leave out (docs/ci.md).
-  schedule:
-    - cron: "17 21 * * *"
 
 # least privilege: CI only reads the checkout, it never writes back
 permissions:
@@ -532,10 +528,8 @@ jobs:
     # commit, so an unreviewed branch can never push to production. Closes
     # the deploy gap that left #1914's broker fix (45cc2cf) sitting in
     # source without reaching Cloudflare.
-    # The nightly run on main deploys too, so a main run cancelled before this
-    # job leaves the Worker behind main for a day at most.
     needs: [control-plane]
-    if: (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main'
+    if: github.repository == 'milind-soni/OpenMausBot' && github.event_name == 'push' && github.ref == 'refs/heads/main'
     name: deploy composio broker (Cloudflare Worker)
     runs-on: ubuntu-latest
     timeout-minutes: 10
