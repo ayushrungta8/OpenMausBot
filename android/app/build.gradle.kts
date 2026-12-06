@@ -160,6 +160,7 @@ android {
             }
         }
         release {
+            applicationIdSuffix = ".ayush"
             // Null whenever no signing material was supplied — the unsigned
             // handover build — and the "release" config whenever it was.
             signingConfig = signingConfigs.findByName("release")
