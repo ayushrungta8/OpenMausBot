@@ -66,14 +66,6 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 60
     steps:
-      - name: Check Apple credentials before building
-        env:
-          READY: ${{ secrets.OMB_MAC_CSC_LINK != '' && secrets.OMB_MAC_CSC_KEY_PASSWORD != '' && secrets.OMB_APPLE_API_KEY_P8_BASE64 != '' && secrets.OMB_APPLE_API_KEY_ID != '' && secrets.OMB_APPLE_API_ISSUER_ID != '' && vars.OMB_APPLE_TEAM_ID != '' }}
-        run: |
-          if [[ "$READY" != true ]]; then
-            echo "::error::Configure the fork Developer ID certificate, Apple notarization credentials and expected team ID."
-            exit 1
-          fi
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: refs/heads/ayush/unified
@@ -97,34 +89,29 @@ jobs:
           config.appId = 'com.openmausbot.app.ayush';
           config.productName = 'OpenMausBot Fork';
           config.publish = null;
-          config.forceCodeSigning = true;
           config.mac.target = [{ target: 'dmg', arch: ['arm64'] }];
-          config.mac.notarize = true;
+          config.mac.identity = '-';
+          config.mac.notarize = false;
+          config.dmg.sign = false;
           writeFileSync(path, stringify(config));
           JS
-      - name: Package and notarize the Apple Silicon installer
+      - name: Build and verify the native Apple Silicon installer
         env:
-          CSC_LINK: ${{ secrets.OMB_MAC_CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.OMB_MAC_CSC_KEY_PASSWORD }}
-          KEY_P8_BASE64: ${{ secrets.OMB_APPLE_API_KEY_P8_BASE64 }}
-          APPLE_API_KEY_ID: ${{ secrets.OMB_APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER: ${{ secrets.OMB_APPLE_API_ISSUER_ID }}
-          EXPECTED_TEAM: ${{ vars.OMB_APPLE_TEAM_ID }}
           NODE_OPTIONS: --max-old-space-size=4096
         run: |
-          umask 077
-          export APPLE_API_KEY="$(mktemp "$RUNNER_TEMP/notary.XXXXXX")"
-          trap 'rm -f "$APPLE_API_KEY"' EXIT
-          printf '%s' "$KEY_P8_BASE64" | base64 --decode > "$APPLE_API_KEY"
           pnpm package:mac
           dmgs=(release/*-arm64.dmg)
           test "${#dmgs[@]}" -eq 1
           dmg="${dmgs[0]}"
           test -f "$dmg"
-          codesign -dv --verbose=4 "$dmg" 2>&1 | grep -Fx "TeamIdentifier=$EXPECTED_TEAM"
-          xcrun notarytool submit "$dmg" --key "$APPLE_API_KEY" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" --wait
-          xcrun stapler staple "$dmg"
-          xcrun stapler validate "$dmg"
+          mountpoint="$(mktemp -d)"
+          trap 'hdiutil detach "$mountpoint" -quiet || true; rmdir "$mountpoint"' EXIT
+          hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$mountpoint" -quiet
+          app="$mountpoint/OpenMausBot Fork.app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist")" = com.openmausbot.app.ayush
+          executable="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")"
+          test "$(lipo -archs "$app/Contents/MacOS/$executable")" = arm64
+          codesign --verify --deep --strict "$app"
           git rev-parse HEAD > release/SOURCE_COMMIT
           cd release
           shasum -a 256 ./*.dmg > SHA256SUMS-macos.txt
