@@ -98,11 +98,11 @@ jobs:
           config.productName = 'OpenMausBot Fork';
           config.publish = null;
           config.forceCodeSigning = true;
-          config.mac.target = [{ target: 'dmg', arch: ['arm64', 'x64'] }];
+          config.mac.target = [{ target: 'dmg', arch: ['arm64'] }];
           config.mac.notarize = true;
           writeFileSync(path, stringify(config));
           JS
-      - name: Package and notarize both Mac installers
+      - name: Package and notarize the Apple Silicon installer
         env:
           CSC_LINK: ${{ secrets.OMB_MAC_CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.OMB_MAC_CSC_KEY_PASSWORD }}
@@ -117,15 +117,14 @@ jobs:
           trap 'rm -f "$APPLE_API_KEY"' EXIT
           printf '%s' "$KEY_P8_BASE64" | base64 --decode > "$APPLE_API_KEY"
           pnpm package:mac
-          for arch in arm64 x64; do
-            dmgs=(release/*-"$arch".dmg)
-            test "${#dmgs[@]}" -eq 1
-            dmg="${dmgs[0]}"
-            codesign -dv --verbose=4 "$dmg" 2>&1 | grep -Fx "TeamIdentifier=$EXPECTED_TEAM"
-            xcrun notarytool submit "$dmg" --key "$APPLE_API_KEY" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" --wait
-            xcrun stapler staple "$dmg"
-            xcrun stapler validate "$dmg"
-          done
+          dmgs=(release/*-arm64.dmg)
+          test "${#dmgs[@]}" -eq 1
+          dmg="${dmgs[0]}"
+          test -f "$dmg"
+          codesign -dv --verbose=4 "$dmg" 2>&1 | grep -Fx "TeamIdentifier=$EXPECTED_TEAM"
+          xcrun notarytool submit "$dmg" --key "$APPLE_API_KEY" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" --wait
+          xcrun stapler staple "$dmg"
+          xcrun stapler validate "$dmg"
           git rev-parse HEAD > release/SOURCE_COMMIT
           cd release
           shasum -a 256 ./*.dmg > SHA256SUMS-macos.txt
