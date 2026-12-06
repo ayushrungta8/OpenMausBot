@@ -1,6 +1,17 @@
 name: OpenMausBot Apple Silicon client
 
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      source_sha:
+        description: Verified server commit for a coordinated fork release
+        type: string
+        default: ""
+      release_version:
+        description: Fork release version, for example 1.27.0-fork.1
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -14,14 +25,45 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Resolve release metadata
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
+        run: |
+          client_sha="$(git rev-parse HEAD)"
+          if [[ -n "$RELEASE_VERSION" || -n "$SOURCE_SHA" ]]; then
+            [[ "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
+            [[ "$RELEASE_VERSION" =~ ^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})-fork\.[1-9][0-9]?$ ]]
+            test "$(git ls-remote --exit-code origin refs/heads/ayush/unified | cut -f1)" = "$SOURCE_SHA"
+            printf 'DMG_NAME=OpenMausBot-Client-%s-arm64.dmg\n' "$RELEASE_VERSION" >> "$GITHUB_ENV"
+            printf 'ARTIFACT_NAME=macos-production-%s-%s\n' "$RELEASE_VERSION" "$SOURCE_SHA" >> "$GITHUB_ENV"
+          else
+            SOURCE_SHA="$client_sha"
+            printf 'DMG_NAME=OpenMausBot-Client-arm64.dmg\nARTIFACT_NAME=OpenMausBot-Client-arm64\n' >> "$GITHUB_ENV"
+          fi
+          mkdir -p output
+          printf '%s\n' "$client_sha" > output/CLIENT_SOURCE_COMMIT
+          printf '%s\n' "$SOURCE_SHA" > output/SOURCE_COMMIT
+          if [[ -n "$RELEASE_VERSION" ]]; then
+            printf '%s\n' "$RELEASE_VERSION" > output/RELEASE_VERSION
+          fi
       - name: Compile the client
         shell: bash
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
         run: |
           app="staging/OpenMausBot Client.app"
           mkdir -p "$app/Contents/MacOS" output
           swiftc -swift-version 5 -parse-as-library -O -target arm64-apple-macos14.0 \
             apps/mac-client/main.swift -o "$app/Contents/MacOS/OpenMausBot Client"
           cp apps/mac-client/Info.plist "$app/Contents/"
+          if [[ -n "$RELEASE_VERSION" ]]; then
+            plist="$app/Contents/Info.plist"
+            /usr/libexec/PlistBuddy -c "Set CFBundleShortVersionString ${RELEASE_VERSION%-fork.*}" "$plist"
+            /usr/libexec/PlistBuddy -c "Set CFBundleVersion ${RELEASE_VERSION##*.}" "$plist"
+            /usr/libexec/PlistBuddy -c "Add OpenMausBotReleaseVersion string $RELEASE_VERSION" "$plist"
+          fi
           codesign --force --sign - "$app"
           codesign --verify --strict "$app"
           test "$(lipo -archs "$app/Contents/MacOS/OpenMausBot Client")" = arm64
@@ -33,13 +75,12 @@ jobs:
         run: |
           ln -s /Applications staging/Applications
           hdiutil create -quiet -volname "OpenMausBot Client" -srcfolder staging -format UDZO \
-            "output/OpenMausBot-Client-arm64.dmg"
-          git rev-parse HEAD > output/SOURCE_COMMIT
+            "output/$DMG_NAME"
           cd output
-          shasum -a 256 OpenMausBot-Client-arm64.dmg > SHA256SUMS.txt
+          shasum -a 256 "$DMG_NAME" > SHA256SUMS-macos.txt
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: OpenMausBot-Client-arm64
+          name: ${{ env.ARTIFACT_NAME }}
           path: output/
           if-no-files-found: error
           retention-days: 14
