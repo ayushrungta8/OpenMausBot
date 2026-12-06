@@ -225,6 +225,21 @@ kotlin {
     jvmToolchain(17)
 }
 
+androidComponents {
+    onVariants(selector().withBuildType("release")) { variant ->
+        val version = providers.environmentVariable("OMB_ANDROID_RELEASE_VERSION").orNull ?: return@onVariants
+        val match = Regex("""(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})-fork\.([1-9][0-9]?)""").matchEntire(version)
+            ?: error("Invalid fork release version: $version")
+        val (major, minor, patch, revision) = match.groupValues.drop(1).map(String::toLong)
+        val code = 1_000_000L + major * 100_000_000 + minor * 100_000 + patch * 100 + revision
+        check(code <= 2_100_000_000) { "Fork release version exceeds the Android version code limit: $version" }
+        variant.outputs.forEach { output ->
+            output.versionName.set(version)
+            output.versionCode.set(code.toInt())
+        }
+    }
+}
+
 dependencies {
     implementation(project(":core"))
     add("previewImplementation", "com.google.firebase:firebase-messaging:25.0.1")
