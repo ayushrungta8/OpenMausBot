@@ -7,6 +7,10 @@ on:
     branches: [ayush/unified]
   workflow_dispatch:
 
+concurrency:
+  group: unified-preview-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
