@@ -1,0 +1,45 @@
+name: OpenMausBot Apple Silicon client
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  client:
+    if: github.repository == 'ayushrungta8/OpenMausBot' && github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Compile the client
+        shell: bash
+        run: |
+          app="staging/OpenMausBot Client.app"
+          mkdir -p "$app/Contents/MacOS" output
+          swiftc -swift-version 5 -O -target arm64-apple-macos14.0 \
+            apps/mac-client/main.swift -o "$app/Contents/MacOS/OpenMausBot Client"
+          cp apps/mac-client/Info.plist "$app/Contents/"
+          codesign --force --sign - "$app"
+          codesign --verify --strict "$app"
+          test "$(lipo -archs "$app/Contents/MacOS/OpenMausBot Client")" = arm64
+      - name: Verify launch against a disposable local server
+        shell: bash
+        run: python3 apps/mac-client/smoke.py
+      - name: Package the installer
+        shell: bash
+        run: |
+          ln -s /Applications staging/Applications
+          hdiutil create -quiet -volname "OpenMausBot Client" -srcfolder staging -format UDZO \
+            "output/OpenMausBot-Client-arm64.dmg"
+          git rev-parse HEAD > output/SOURCE_COMMIT
+          cd output
+          shasum -a 256 OpenMausBot-Client-arm64.dmg > SHA256SUMS.txt
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: OpenMausBot-Client-arm64
+          path: output/
+          if-no-files-found: error
+          retention-days: 14

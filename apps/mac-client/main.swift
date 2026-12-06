@@ -1,0 +1,183 @@
+import AppKit
+import WebKit
+
+@MainActor
+final class Client: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate {
+    private var window: NSWindow!
+    private var web: WKWebView!
+    private var server: URL?
+    private let smokeURL: URL? = {
+        let arguments = CommandLine.arguments
+        guard arguments.count == 3, arguments[1] == "--fixture",
+              let url = URL(string: arguments[2]), url.scheme == "http",
+              url.host == "127.0.0.1", url.port != nil else { return nil }
+        return url
+    }()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        installMenu()
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = smokeURL == nil ? .default() : .nonPersistent()
+        web = WKWebView(frame: .zero, configuration: configuration)
+        web.navigationDelegate = self
+        web.uiDelegate = self
+
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1120, height: 760),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                          backing: .buffered, defer: false)
+        window.title = "OpenMausBot Client"
+        window.minSize = NSSize(width: 360, height: 460)
+        window.contentView = web
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+
+        if let url = smokeURL ?? Self.address(UserDefaults.standard.string(forKey: "serverURL")) {
+            connect(url)
+        } else {
+            chooseServer()
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    private func installMenu() {
+        let root = NSMenu()
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "Quit OpenMausBot Client", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+        root.addItem(appItem)
+
+        let edit = NSMenuItem()
+        edit.submenu = NSMenu(title: "Edit")
+        for (title, action, key) in [
+            ("Cut", "cut:", "x"), ("Copy", "copy:", "c"),
+            ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")
+        ] {
+            edit.submenu?.addItem(withTitle: title, action: Selector(action), keyEquivalent: key)
+        }
+        root.addItem(edit)
+
+        let connectionItem = NSMenuItem()
+        let connection = NSMenu(title: "Server")
+        connectionItem.submenu = connection
+        let change = connection.addItem(withTitle: "Change Server…", action: #selector(chooseServer), keyEquivalent: ",")
+        let reload = connection.addItem(withTitle: "Reconnect", action: #selector(reconnect), keyEquivalent: "r")
+        change.target = self
+        reload.target = self
+        root.addItem(connectionItem)
+        NSApp.mainMenu = root
+    }
+
+    private static func address(_ value: String?) -> URL? {
+        guard let value, var parts = URLComponents(string: value.trimmingCharacters(in: .whitespacesAndNewlines)),
+              parts.scheme?.lowercased() == "https", let host = parts.host, !host.isEmpty,
+              parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
+              parts.path.isEmpty || parts.path == "/" else { return nil }
+        parts.path = "/"
+        return parts.url
+    }
+
+    @objc private func chooseServer() {
+        let alert = NSAlert()
+        alert.messageText = "Connect to OpenMausBot"
+        alert.informativeText = "Enter the HTTPS address of your server."
+        let address = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 26))
+        address.placeholderString = "https://server.example.com"
+        address.stringValue = server?.absoluteString ?? ""
+        alert.accessoryView = address
+        alert.addButton(withTitle: "Connect")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = address
+        alert.beginSheetModal(for: window) { response in
+            guard response == .alertFirstButtonReturn else { return }
+            guard let url = Self.address(address.stringValue) else {
+                self.showFailure("Enter a server address beginning with https://.")
+                return
+            }
+            UserDefaults.standard.set(url.absoluteString, forKey: "serverURL")
+            self.connect(url)
+        }
+    }
+
+    @objc private func reconnect() {
+        if let server { connect(server) } else { chooseServer() }
+    }
+
+    private func connect(_ url: URL) {
+        server = url
+        web.load(URLRequest(url: url))
+    }
+
+    private func sameServer(_ url: URL) -> Bool {
+        func port(_ value: URL) -> Int { value.port ?? (value.scheme == "https" ? 443 : 80) }
+        guard let server else { return false }
+        return url.scheme == server.scheme &&
+            url.host?.lowercased() == server.host?.lowercased() &&
+            port(url) == port(server)
+    }
+
+    func webView(_ view: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard let url = action.request.url else { decisionHandler(.cancel); return }
+        if sameServer(url) || action.targetFrame?.isMainFrame == false {
+            decisionHandler(.allow)
+        } else {
+            decisionHandler(.cancel)
+            if action.navigationType == .linkActivated, ["https", "http"].contains(url.scheme) {
+                NSWorkspace.shared.open(url)
+            }
+        }
+    }
+
+    func webView(_ view: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let url = action.request.url {
+            if sameServer(url) { web.load(action.request) }
+            else if action.navigationType == .linkActivated, ["https", "http"].contains(url.scheme) {
+                NSWorkspace.shared.open(url)
+            }
+        }
+        return nil
+    }
+
+    func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
+        guard smokeURL != nil else { return }
+        view.evaluateJavaScript("document.title") { result, error in
+            if error == nil, result as? String == "OpenMausBot client fixture" {
+                print("Client rendered the isolated server fixture")
+                exit(0)
+            }
+            exit(1)
+        }
+    }
+
+    func webView(_ view: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if (error as? URLError)?.code == .cancelled { return }
+        if smokeURL != nil {
+            FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))
+            exit(1)
+        }
+        showFailure(error.localizedDescription)
+    }
+
+    private func showFailure(_ detail: String) {
+        let alert = NSAlert()
+        alert.messageText = "Couldn’t connect to OpenMausBot"
+        alert.informativeText = detail
+        alert.addButton(withTitle: "Try Again")
+        alert.addButton(withTitle: "Change Server…")
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window) { response in
+            if response == .alertFirstButtonReturn { self.reconnect() }
+            if response == .alertSecondButtonReturn { self.chooseServer() }
+        }
+    }
+}
+
+let app = NSApplication.shared
+let delegate = Client()
+app.delegate = delegate
+app.setActivationPolicy(.regular)
+app.run()
