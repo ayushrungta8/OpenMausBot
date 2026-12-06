@@ -99,7 +99,18 @@ jobs:
         env:
           NODE_OPTIONS: --max-old-space-size=4096
         run: |
-          pnpm package:mac
+          pnpm exec tsc -b
+          pnpm exec vite build
+          pnpm build:server
+          pnpm build:companion
+          pnpm build:updater
+          pnpm build:android-tools
+          pnpm build:cloudflared
+          pnpm build:browser
+          pnpm build:duckdb
+          pnpm build:speech
+          pnpm build:cua
+          pnpm exec electron-builder --mac --publish never
           dmgs=(release/*-arm64.dmg)
           test "${#dmgs[@]}" -eq 1
           dmg="${dmgs[0]}"
