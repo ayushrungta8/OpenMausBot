@@ -394,8 +394,10 @@ describe("offering a notify frame", () => {
     push.offer({ notification: notification({ kind: "question", body: "Private question" }), seq: 2 }, everyone);
     await push.flush();
     const sent = relay.sends().map((call) => call.body);
-    expect(sent.find((body) => body.token === FCM && body.notification.kind === "done")?.replyPreview)
-      .toBe("First line " + "x".repeat(148) + "…");
+    expect(sent.find((body) => body.token === FCM && body.replyPreview !== undefined)).toMatchObject({
+      notification: { kind: "done" },
+      replyPreview: "First line " + "x".repeat(148) + "…",
+    });
     expect(sent.filter((body) => body.replyPreview !== undefined)).toHaveLength(1);
     await push.register(PHONE, { platform: "fcm", token: FCM, replyPreviews: false });
     push.offer({ notification: notification({ kind: "done", threadId: "th_other" }), seq: 3 }, everyone);
