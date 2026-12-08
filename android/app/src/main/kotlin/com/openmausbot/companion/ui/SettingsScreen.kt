@@ -110,6 +110,7 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboard.current
     val haptics = rememberHaptics()
+    val updates = LocalForkUpdates.current
 
     var editingAddress by remember { mutableStateOf(false) }
     var addressText by remember { mutableStateOf("") }
@@ -341,6 +342,17 @@ fun SettingsScreen(
                     if (showingConnectionHelp) {
                         Footnote(troubleshootingText(status))
                         ReconnectButton(reconnecting, ::reconnect)
+                    }
+                }
+            }
+
+            if (updates != null) {
+                SettingsSection("App updates") {
+                    SettingsButton(
+                        text = if (updates.checking) "Checking for updates…" else "Check for Updates",
+                        enabled = !updates.checking,
+                    ) {
+                        updates.check(manual = true)
                     }
                 }
             }
