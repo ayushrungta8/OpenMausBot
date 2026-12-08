@@ -15,6 +15,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -27,6 +28,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.openmausbot.companion.core.Connection
@@ -69,6 +71,8 @@ fun CompanionRoot(
     val session = environment.session
     val onboarding = environment.onboarding
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val updates = remember(context) { ForkUpdates(context, scope) }
 
     val status by session.status.collectAsState()
     val connection by session.connection.collectAsState()
@@ -207,7 +211,7 @@ fun CompanionRoot(
         // One place for system insets: the app draws edge to edge, and every
         // screen wants the same answer — keep content clear of the status bar,
         // the gesture bar, and the keyboard.
-        Box(modifier = Modifier.fillMaxSize()) {
+        CompositionLocalProvider(LocalForkUpdates provides updates.takeIf { it.enabled }) {
             Surface(modifier = Modifier.fillMaxSize()) {
                 Box(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
                     when (route) {
@@ -301,6 +305,9 @@ fun CompanionRoot(
                     val pendingShare by environment.shareInbox.pending.collectAsState()
                     pendingShare?.let { share ->
                         ShareSheet(pending = share, onDismiss = environment.shareInbox::consume)
+                    }
+                    if (updates.enabled) {
+                        ForkUpdateNotice(updates, Modifier.align(Alignment.BottomCenter))
                     }
                 }
             }
