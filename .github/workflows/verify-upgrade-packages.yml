@@ -1,0 +1,106 @@
+name: Verify OpenMausBot upgrade packages
+on:
+  push:
+    branches: [verify/omb-in-app-updates-fork2]
+permissions:
+  contents: read
+  actions: read
+env:
+  GH_TOKEN: ${{ github.token }}
+  OLD_TAG: ayush-v0.1.198-fork.1
+  NEW_VERSION: 0.1.198-fork.2
+  ANDROID_RUN: "47985743079"
+  DESKTOP_RUN: "47985741558"
+  SOURCE_SHA: 4264ec1ebf85337dd56d7a0bf8f9d026640fe548
+  MAC_SHA: 513c89a121ce56500f383d848b81ba45454d6a23
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Validate package identity and update on a disposable emulator
+        shell: bash
+        run: |
+          mkdir -p old new
+          gh release download "$OLD_TAG" -R "$GITHUB_REPOSITORY" -p OpenMausBot-android.apk -p SHA256SUMS-android.txt -D old
+          (cd old && sha256sum -c SHA256SUMS-android.txt)
+          sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -print -quit)"
+          test -x "$sdkmanager"
+          image='system-images;android-35;google_apis;x86_64'
+          "$sdkmanager" 'build-tools;36.0.0' "$image"
+          gh run watch "$ANDROID_RUN" -R "$GITHUB_REPOSITORY" --exit-status --interval 20
+          gh run download "$ANDROID_RUN" -R "$GITHUB_REPOSITORY" -n "android-production-$NEW_VERSION-$SOURCE_SHA" -D new
+          (cd new && sha256sum -c SHA256SUMS-android.txt)
+          test "$(cat new/SOURCE_COMMIT)" = "$SOURCE_SHA"
+          sdk="$ANDROID_HOME/build-tools/36.0.0"
+          package=com.openmausbot.companion.ayush
+          for path in old new; do
+            "$sdk/apksigner" verify --print-certs "$path/OpenMausBot-android.apk" | awk -F': ' '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print $2}' > "$path/cert"
+            test -s "$path/cert"
+            "$sdk/aapt" dump badging "$path/OpenMausBot-android.apk" | sed -n '1p' > "$path/badging"
+            grep -F "name='$package'" "$path/badging"
+          done
+          cmp old/cert new/cert
+          grep -F "versionName='$NEW_VERSION'" new/badging
+          old_code="$(sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" old/badging)"
+          new_code="$(sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" new/badging)"
+          test "$new_code" -gt "$old_code"
+          test -e /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          "$ANDROID_HOME/emulator/emulator" -accel-check
+          echo no | "${sdkmanager%/*}/avdmanager" create avd -n omb-upgrade --package "$image"
+          "$ANDROID_HOME/emulator/emulator" -avd omb-upgrade -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -port 5554 > emulator.log 2>&1 &
+          trap 'adb -s emulator-5554 emu kill || true' EXIT
+          device=(adb -s emulator-5554)
+          timeout 180 "${device[@]}" wait-for-device
+          for n in {1..90}; do
+            [[ "$("${device[@]}" shell getprop sys.boot_completed | tr -d '\r')" == 1 ]] && break
+            sleep 2
+          done
+          test "$("${device[@]}" shell getprop sys.boot_completed | tr -d '\r')" = 1
+          "${device[@]}" install old/OpenMausBot-android.apk
+          first_install() { "${device[@]}" shell dumpsys package "$package" | awk '/firstInstallTime=/ && !seen {print; seen=1}'; }
+          installed="$(first_install)"
+          test -n "$installed"
+          "${device[@]}" install -r new/OpenMausBot-android.apk
+          test "$(first_install)" = "$installed"
+          "${device[@]}" shell dumpsys package "$package" | grep "versionName=$NEW_VERSION"
+          "${device[@]}" shell am start -W -n "$package/com.openmausbot.companion.MainActivity"
+          "${device[@]}" shell pidof "$package"
+      - if: failure()
+        run: tail -60 emulator.log 2>/dev/null || true
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Validate and replace the Mac app in isolated staging
+        shell: bash
+        run: |
+          mkdir -p old new old-mount new-mount staging
+          gh release download "$OLD_TAG" -R "$GITHUB_REPOSITORY" -p 'OpenMausBot-Client-*.dmg' -p SHA256SUMS-macos.txt -D old
+          gh run watch "$DESKTOP_RUN" -R "$GITHUB_REPOSITORY" --exit-status --interval 20
+          gh run download "$DESKTOP_RUN" -R "$GITHUB_REPOSITORY" -n "macos-production-$NEW_VERSION-$SOURCE_SHA" -D new
+          (cd old && shasum -a 256 -c SHA256SUMS-macos.txt)
+          (cd new && shasum -a 256 -c SHA256SUMS-macos.txt)
+          test "$(cat new/SOURCE_COMMIT)" = "$SOURCE_SHA"
+          test "$(cat new/CLIENT_SOURCE_COMMIT)" = "$MAC_SHA"
+          app='OpenMausBot Client.app'
+          trap 'hdiutil detach new-mount -quiet || true; hdiutil detach old-mount -quiet || true' EXIT
+          hdiutil attach old/*.dmg -readonly -nobrowse -quiet -mountpoint old-mount
+          hdiutil attach new/*.dmg -readonly -nobrowse -quiet -mountpoint new-mount
+          for path in old-mount new-mount; do
+            bundle="$path/$app"
+            codesign --verify --strict "$bundle"
+            test "$(lipo -archs "$bundle/Contents/MacOS/OpenMausBot Client")" = arm64
+            test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$bundle/Contents/Info.plist")" = com.openmausbot.client.ayush
+            codesign -dvv "$bundle" 2>&1 | grep 'Signature=adhoc'
+          done
+          ditto "old-mount/$app" "staging/$app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print OpenMausBotReleaseVersion' "staging/$app/Contents/Info.plist")" = "${OLD_TAG#ayush-v}"
+          ditto "new-mount/$app" "staging/$app"
+          codesign --verify --strict "staging/$app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print OpenMausBotReleaseVersion' "staging/$app/Contents/Info.plist")" = "$NEW_VERSION"
+          python3 apps/mac-client/smoke.py
