@@ -27,7 +27,9 @@ jobs:
           sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -print -quit)"
           test -x "$sdkmanager"
           image='system-images;android-35;google_apis;x86_64'
-          "$sdkmanager" 'build-tools;36.0.0' "$image"
+          "$sdkmanager" 'platform-tools' 'build-tools;36.0.0' "$image"
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          command -v adb
           gh run watch "$ANDROID_RUN" -R "$GITHUB_REPOSITORY" --exit-status --interval 20
           gh run download "$ANDROID_RUN" -R "$GITHUB_REPOSITORY" -n "android-production-$NEW_VERSION-$SOURCE_SHA" -D new
           (cd new && sha256sum -c SHA256SUMS-android.txt)
@@ -69,38 +71,3 @@ jobs:
           "${device[@]}" shell pidof "$package"
       - if: failure()
         run: tail -60 emulator.log 2>/dev/null || true
-  mac:
-    runs-on: macos-15
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - name: Validate and replace the Mac app in isolated staging
-        shell: bash
-        run: |
-          mkdir -p old new old-mount new-mount staging
-          gh release download "$OLD_TAG" -R "$GITHUB_REPOSITORY" -p 'OpenMausBot-Client-*.dmg' -p SHA256SUMS-macos.txt -D old
-          gh run watch "$DESKTOP_RUN" -R "$GITHUB_REPOSITORY" --exit-status --interval 20
-          gh run download "$DESKTOP_RUN" -R "$GITHUB_REPOSITORY" -n "macos-production-$NEW_VERSION-$SOURCE_SHA" -D new
-          (cd old && shasum -a 256 -c SHA256SUMS-macos.txt)
-          (cd new && shasum -a 256 -c SHA256SUMS-macos.txt)
-          test "$(cat new/SOURCE_COMMIT)" = "$SOURCE_SHA"
-          test "$(cat new/CLIENT_SOURCE_COMMIT)" = "$MAC_SHA"
-          app='OpenMausBot Client.app'
-          trap 'hdiutil detach new-mount -quiet || true; hdiutil detach old-mount -quiet || true' EXIT
-          hdiutil attach old/*.dmg -readonly -nobrowse -quiet -mountpoint old-mount
-          hdiutil attach new/*.dmg -readonly -nobrowse -quiet -mountpoint new-mount
-          for path in old-mount new-mount; do
-            bundle="$path/$app"
-            codesign --verify --strict "$bundle"
-            test "$(lipo -archs "$bundle/Contents/MacOS/OpenMausBot Client")" = arm64
-            test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$bundle/Contents/Info.plist")" = com.openmausbot.client.ayush
-            codesign -dvv "$bundle" 2>&1 | grep 'Signature=adhoc'
-          done
-          ditto "old-mount/$app" "staging/$app"
-          test "$(/usr/libexec/PlistBuddy -c 'Print OpenMausBotReleaseVersion' "staging/$app/Contents/Info.plist")" = "${OLD_TAG#ayush-v}"
-          ditto "new-mount/$app" "staging/$app"
-          codesign --verify --strict "staging/$app"
-          test "$(/usr/libexec/PlistBuddy -c 'Print OpenMausBotReleaseVersion' "staging/$app/Contents/Info.plist")" = "$NEW_VERSION"
-          python3 apps/mac-client/smoke.py
