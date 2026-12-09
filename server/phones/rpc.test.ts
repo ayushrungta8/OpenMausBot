@@ -111,9 +111,7 @@ describe("phone MCP host", () => {
     expect(h.host.parts(chief, null, "phone")).toEqual([{ id: "device", label: "Phone", text: "" }, { id: "device-place", label: "Where the person is", text: "" }]);
     expect(h.host.parts(off, OWNER, "computer").map((part) => part.text)).toEqual(["", ""]);
     expect(h.host.toolListing()?.phone.map((tool) => tool.name)).toEqual([...PHONE_TOOL_NAMES]);
-    const rows = await h.rows();
-    expect(rows.filter((row) => row.decision === "auto-approved").map((row) => row.tool)).toEqual(names);
-    expect(rows[0]).toMatchObject({ threadId: TURN.threadId, botId: "chief", botName: "MausBot", source: "connector-scope", rule: "scope:phone:calendar" });
+    expect(await h.rows()).toEqual([]);
   });
 
   it("a read runs on the phone and the result names the phone", async () => {

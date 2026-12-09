@@ -13,7 +13,7 @@ import androidx.core.location.LocationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import com.openmausbot.companion.core.Connection
+import com.openmausbot.companion.core.APIError
 import com.openmausbot.companion.core.PhoneJob
 import com.openmausbot.companion.core.Session
 import java.time.Instant
@@ -26,18 +26,26 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlin.coroutines.resume
+
+private const val GET_LOCATION = "PHONE_GET_LOCATION"
 
 class PhoneLocation(
     private val context: Context,
     private val session: Session,
     private val scope: CoroutineScope,
+    lifecycle: Lifecycle = ProcessLifecycleOwner.get().lifecycle,
 ) {
     private val preferences = context.getSharedPreferences("phone-location", Context.MODE_PRIVATE)
     private val appVersion = context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "preview"
@@ -47,13 +55,29 @@ class PhoneLocation(
     private val _enabledFor = MutableStateFlow(preferences.getString("enabledFor", null))
     val enabledFor = _enabledFor.asStateFlow()
 
+    sealed interface Availability {
+        data object Waiting : Availability
+        data object Ready : Availability
+        data class Failed(val message: String) : Availability
+    }
+
+    private val registrationLock = Mutex()
+    private val _availability = MutableStateFlow<Availability>(Availability.Waiting)
+    val availability = _availability.asStateFlow()
+
     init {
         scope.launch {
-            ProcessLifecycleOwner.get().lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 combine(enabledFor, session.connection, session.status) { id, connection, status ->
-                    connection?.takeIf { id == it.id && status == Session.Status.Live }
-                }.collectLatest { connection ->
-                    if (connection != null) serve(connection)
+                    id?.takeIf { it == connection?.id && status != Session.Status.Unpaired && status != Session.Status.Unauthorized }
+                }.distinctUntilChanged().collectLatest { id ->
+                    if (id != null) {
+                        try {
+                            serve(id)
+                        } finally {
+                            _availability.value = Availability.Waiting
+                        }
+                    }
                 }
             }
         }
@@ -71,14 +95,14 @@ class PhoneLocation(
         preferences.edit().remove("enabledFor").apply()
         _enabledFor.value = null
         scope.launch {
-            // Local sharing stops even if the paired server is unreachable.
-            if (_enabledFor.value == null && session.connection.value?.id == connectionId) {
+            registrationLock.withLock {
+                if (_enabledFor.value == connectionId || session.connection.value?.id != connectionId) return@withLock
                 try {
                     session.withShareClient(connectionId) { it.unregisterPhoneApps() }
                 } catch (error: CancellationException) {
                     throw error
                 } catch (_: Exception) {
-                    // The server expires requests when the phone stops polling.
+                    // Local access is already revoked even if the server cannot be reached.
                 }
             }
         }
@@ -90,8 +114,7 @@ class PhoneLocation(
     private fun hasPermission(permission: String): Boolean =
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
-    private suspend fun serve(connection: Connection) {
-        val id = connection.id
+    private suspend fun serve(id: String) {
         while (_enabledFor.value == id) {
             if (!hasPermission()) {
                 disable(id)
@@ -99,18 +122,24 @@ class PhoneLocation(
             }
             try {
                 session.withShareClient(id) { client ->
-                    client.registerPhoneApps(buildJsonObject {
-                        put("installId", installId)
-                        put("name", android.os.Build.MODEL.take(100))
-                        put("platform", "android")
-                        put("appVersion", appVersion)
-                        put("timeZone", TimeZone.getDefault().id)
-                        put("capabilities", buildJsonObject { put("location", "when_in_use") })
-                    })
+                    registrationLock.withLock {
+                        if (_enabledFor.value != id || !hasPermission()) return@withShareClient
+                        client.registerPhoneApps(buildJsonObject {
+                            put("installId", installId)
+                            put("name", android.os.Build.MODEL.take(100))
+                            put("platform", "android")
+                            put("appVersion", appVersion)
+                            put("timeZone", TimeZone.getDefault().id)
+                            put("capabilities", buildJsonObject { put("location", "when_in_use") })
+                            put("supportedTools", buildJsonArray { add(JsonPrimitive(GET_LOCATION)) })
+                        })
+                        _availability.value = Availability.Ready
+                    }
                     while (_enabledFor.value == id && hasPermission()) {
                         val job = client.nextPhoneJob() ?: continue
+                        val receivedAt = SystemClock.elapsedRealtime()
                         if (_enabledFor.value != id || !hasPermission() || !client.leasePhoneJob(job.id)) continue
-                        val outcome = answer(job)
+                        val outcome = answer(job, receivedAt)
                         if (_enabledFor.value == id && hasPermission() && session.connection.value?.id == id) {
                             client.finishPhoneJob(job.id, outcome)
                         }
@@ -118,24 +147,32 @@ class PhoneLocation(
                 }
             } catch (error: CancellationException) {
                 throw error
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                val message = when ((error as? APIError.Status)?.code) {
+                    403 -> error.message ?: "This server refused this phone’s location access."
+                    404 -> "This server could not find the phone location service."
+                    else -> "Location sharing lost its connection. Reconnecting…"
+                }
+                _availability.value = Availability.Failed(message)
                 delay(5_000)
             }
         }
     }
 
-    private suspend fun answer(job: PhoneJob): JsonObject {
-        if (job.tool != "PHONE_GET_LOCATION") {
+    private suspend fun answer(job: PhoneJob, receivedAt: Long): JsonObject {
+        if (job.tool != GET_LOCATION) {
             return unavailable("This Android preview only answers current-location requests.", "unsupported")
         }
         val manager = context.getSystemService(LocationManager::class.java)
         if (!LocationManagerCompat.isLocationEnabled(manager)) {
-            return unavailable("Android Location is turned off on the phone.", "location_disabled")
+            return unavailable("Turn on Location in Android Settings, then try again.", "location_disabled")
         }
         val precise = hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)
-        val budget = (job.expiresAt - System.currentTimeMillis() - 1_000).coerceIn(0, 10_000)
+        val remaining = job.remainingMs?.minus(SystemClock.elapsedRealtime() - receivedAt)
+            ?: (job.expiresAt - System.currentTimeMillis())
+        val budget = (remaining - 1_000).coerceIn(0, 20_000)
         val location = withTimeoutOrNull(budget) { findPhoneLocation(manager, precise) }
-            ?: return unavailable("Android did not provide a recent location.", "location_unavailable")
+            ?: return unavailable("Android did not provide a recent location. Keep MausBot open and try again where the phone can get a location fix.", "location_unavailable")
         return buildJsonObject {
             put("ok", true)
             put("result", buildJsonObject {
