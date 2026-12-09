@@ -26,7 +26,7 @@ it("loads shared Hindsight into a direct chat and retains the completed user mes
   await once(gateway, "listening");
   try {
     const endpoint = `http://127.0.0.1:${(gateway.address() as AddressInfo).port}/mcp/fixture/`;
-    const fixture = await launchVerificationServer(process.env, undefined, undefined, undefined, undefined, undefined, [], undefined, undefined,
+    const fixture = await launchVerificationServer(process.env, undefined, undefined, undefined, undefined, undefined, [], undefined, undefined, undefined,
       { endpoint, packaged: process.env.OMB_TEST_PACKAGED_HINDSIGHT === "1" });
     try {
       const env = { OPENMAUSBOT_URL: fixture.info.url };
