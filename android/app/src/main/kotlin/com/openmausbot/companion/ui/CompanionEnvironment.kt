@@ -125,6 +125,7 @@ class CompanionEnvironment(
     val chatDrafts: ChatDraftHolder,
     /** Fires the activity's `RequestMultiplePermissions` launcher. */
     val requestPermissions: (Array<String>) -> Unit,
+    val requestLocation: (String) -> Unit,
     /** Opens the OS app-settings page, for a permission the user denied. */
     val openAppSettings: () -> Unit,
     /** Hands an exported transcript to the share sheet; null on success. */

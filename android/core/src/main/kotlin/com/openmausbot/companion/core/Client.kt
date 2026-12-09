@@ -1360,7 +1360,7 @@ class CompanionClient(
 
 
 @kotlinx.serialization.Serializable
-data class PhoneJob(val id: String, val tool: String, val expiresAt: Long)
+data class PhoneJob(val id: String, val tool: String, val expiresAt: Long, val remainingMs: Long? = null)
 
 @kotlinx.serialization.Serializable
 private data class PhoneJobPoll(val job: PhoneJob? = null)

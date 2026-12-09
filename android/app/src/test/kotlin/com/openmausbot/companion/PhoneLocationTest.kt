@@ -1,15 +1,31 @@
 package com.openmausbot.companion
 
+import android.Manifest
+import androidx.lifecycle.Lifecycle
+import com.openmausbot.companion.core.Connection
+import com.openmausbot.companion.core.Session
+import com.openmausbot.companion.core.TokenStore
+import com.openmausbot.companion.lifecycle.FakeStream
+import com.openmausbot.companion.lifecycle.RecordingSink
+import com.openmausbot.companion.lifecycle.TestOwner
+import com.openmausbot.companion.lifecycle.session
+import com.openmausbot.companion.lifecycle.store
+import com.openmausbot.companion.lifecycle.tokens
 import android.location.Location
 import android.location.LocationManager
 import android.os.Looper
 import android.os.SystemClock
 import java.time.Duration
+import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.runner.RunWith
@@ -62,6 +78,50 @@ class PhoneLocationTest {
 
         assertEquals(fresh.elapsedRealtimeNanos, result.await()?.elapsedRealtimeNanos)
         assertTrue(location.locationUpdateListeners.isEmpty())
+    }
+
+    @Test
+    fun `a foreground phone answers while the chat stream is connecting and the clocks disagree`() = runTest {
+        MockWebServer().use { server ->
+            server.start()
+            val connection = requireNotNull(Connection.parse(server.url("/").toString()))
+            val session = session(
+                FakeStream(), RecordingSink(), store(connection), tokens(TokenStore.ReadResult.Found("fixture-token")),
+            )
+            session.awaitRestored()
+            assertEquals(Session.Status.Connecting, session.status.value)
+
+            val app = RuntimeEnvironment.getApplication()
+            shadowOf(app).grantPermissions(Manifest.permission.ACCESS_COARSE_LOCATION)
+            ShadowSystemClock.advanceBy(Duration.ofMinutes(2))
+            location.setProviderEnabled(LocationManager.NETWORK_PROVIDER, true)
+            location.setLastKnownLocation(LocationManager.NETWORK_PROVIDER, fix(LocationManager.NETWORK_PROVIDER, 0))
+            fun json(body: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(body)
+            server.enqueue(json("{}"))
+            server.enqueue(json("""{"job":{"id":"fixture-job","tool":"PHONE_GET_LOCATION","expiresAt":1,"remainingMs":20000}}"""))
+            server.enqueue(json("""{"active":true}"""))
+            server.enqueue(json("{}"))
+
+            val owner = TestOwner()
+            val sharing = PhoneLocation(app, session, backgroundScope, owner.lifecycle)
+            owner.registry.currentState = Lifecycle.State.STARTED
+            sharing.enable(connection.id)
+            try {
+                val paths = List(4) {
+                    withContext(Dispatchers.IO) { server.takeRequest(5, TimeUnit.SECONDS) }
+                }
+                assertEquals(
+                    listOf("/api/phones/self", "/api/phones/self/jobs", "/api/phones/self/jobs/fixture-job/lease", "/api/phones/self/jobs/fixture-job/result"),
+                    paths.map { it?.path },
+                )
+                val result = requireNotNull(paths.last()).body.readUtf8()
+                assertTrue(result.contains(""""ok":true"""), result)
+                assertTrue(result.contains(""""latitude":10.0"""), result)
+                assertEquals(Session.Status.Connecting, session.status.value)
+            } finally {
+                owner.registry.currentState = Lifecycle.State.DESTROYED
+            }
+        }
     }
 
     private fun fix(provider: String, ageSeconds: Long): Location = Location(provider).apply {

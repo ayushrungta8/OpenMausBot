@@ -103,9 +103,9 @@ describe("where the person is", () => {
     expect(PHONE_PLACE_PROMPT.phone).toContain("do it on the phone with the PHONE tools");
     // Unmounted: why the owner's phone is not here, and no place at all.
     expect(phones.promptParts(chief, { mounted: false, offered: true, turn: TURN, place: "phone" })).toEqual([
-      { id: "device", label: "Phone", text: expect.stringContaining("Paired: Omkar's iPhone.") },
+      { id: "device", label: "Phone", text: expect.stringContaining("Phone tools are unavailable for this request.") },
     ]);
-    expect(phones.promptParts(chief, { mounted: false, offered: false, turn: TURN, place: "phone" })).toEqual([{ id: "device", label: "Phone", text: "" }]);
+    expect(phones.promptParts(chief, { mounted: false, offered: false, turn: TURN, place: "phone" })).toEqual([{ id: "device", label: "Phone", text: expect.stringContaining("The selected model cannot use") }]);
   });
 
   it("keeps the phone section's sender-dependent text out of the stable half, so alternating senders do not resend the prompt", () => {

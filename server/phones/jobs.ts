@@ -95,7 +95,7 @@ export class PhoneJobs {
       const job = this.front(key, phone);
       if (!job) return null;
       this.send(key, phone, job);
-      return { id: job.id, tool: job.tool, arguments: job.args, expiresAt: job.expiresAt };
+      return { id: job.id, tool: job.tool, arguments: job.args, expiresAt: job.expiresAt, remainingMs: Math.max(0, job.expiresAt - Date.now()) };
     };
     const queued = next();
     if (queued) return queued;

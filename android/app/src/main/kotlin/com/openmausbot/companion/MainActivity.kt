@@ -62,6 +62,7 @@ class MainActivity : ComponentActivity() {
 
     /** Tracks which single-permission launch is in flight for [singlePermissionLauncher]. */
     private var pendingSinglePermission: String? = null
+    private var locationPermissionPairing: String? = null
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -70,6 +71,12 @@ class MainActivity : ComponentActivity() {
         // a second source of truth.
         app.permissions.refresh()
         permissionRequests.onResults(results)
+        if (results.containsKey(Manifest.permission.ACCESS_COARSE_LOCATION) ||
+            results.containsKey(Manifest.permission.ACCESS_FINE_LOCATION)
+        ) {
+            locationPermissionPairing?.let(app.phoneLocation::enable)
+            locationPermissionPairing = null
+        }
     }
 
     private val cameraLauncher = registerForActivityResult(
@@ -92,6 +99,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        locationPermissionPairing = savedInstanceState?.getString(STATE_LOCATION_PAIRING)
 
         notificationNavigation = PendingThreadNavigation(
             savedInstanceState?.getString(STATE_CONSUMED_NOTIFICATION),
@@ -105,16 +113,23 @@ class MainActivity : ComponentActivity() {
             request = { cameraLauncher.launch(Manifest.permission.CAMERA) },
         )
 
+        val permissionPrefs = getSharedPreferences(PermissionPreferences.NAME, MODE_PRIVATE)
+        fun canAsk(permission: String) = shouldShowRequestPermissionRationale(permission) ||
+            !permissionPrefs.getBoolean(askedKey(permission), false)
+
         mic = MicPermissionController(
             isGranted = { app.permissions.recordAudioGranted() },
             request = {
-                permissionRequests.request(PermissionPreferences.RECORD_AUDIO)
+                val permission = PermissionPreferences.RECORD_AUDIO
+                if (canAsk(permission)) {
+                    permissionRequests.request(permission)
+                } else {
+                    mic.onResult(false)
+                    openAppSettings()
+                }
             },
         )
 
-        val permissionPrefs = getSharedPreferences(PermissionPreferences.NAME, MODE_PRIVATE)
-        // The only thing in the app that launches a permission prompt, so the
-        // "we have asked" flag cannot be missed by a path that forgot to write it.
         permissionRequests = PermissionRequests(
             markAsked = { permission ->
                 permissionPrefs.edit().putBoolean(askedKey(permission), true).apply()
@@ -185,6 +200,19 @@ class MainActivity : ComponentActivity() {
             dictation = dictation,
             chatDrafts = chatDrafts,
             requestPermissions = { permissions -> permissionRequests.request(permissions) },
+            requestLocation = { connectionId ->
+                if (app.phoneLocation.hasPermission()) {
+                    app.phoneLocation.enable(connectionId)
+                } else if (!canAsk(Manifest.permission.ACCESS_COARSE_LOCATION)) {
+                    openAppSettings()
+                } else {
+                    locationPermissionPairing = connectionId
+                    permissionRequests.request(arrayOf(
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION,
+                    ))
+                }
+            },
             openAppSettings = ::openAppSettings,
             shareTranscript = sharing::share,
             openCloudDesktop = browser::open,
@@ -218,6 +246,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putString(STATE_LOCATION_PAIRING, locationPermissionPairing)
         outState.putString(STATE_CONSUMED_NOTIFICATION, notificationNavigation.consumedToken())
     }
 
@@ -336,6 +365,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private companion object {
+        const val STATE_LOCATION_PAIRING = "openmaus.locationPermissionPairing"
         const val STATE_CONSUMED_NOTIFICATION = "openmaus.consumedNotification"
 
         /** One key per tracked permission, so a second one needs no new plumbing. */
