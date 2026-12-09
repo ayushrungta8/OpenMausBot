@@ -1,6 +1,7 @@
 // The owner's paired phones as bot tools, wired once by server/index.ts: the registry and the jobs a phone polls, which
 // sends came from a phone, whose turn may reach the phones, what a turn mounts and is told, and the /api/phones routes.
 import { randomUUID } from "node:crypto";
+import { PHONE_REQUEST_WITHHELD_PROMPT } from "../phones/instructions.ts";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
@@ -162,7 +163,16 @@ export function createPhones(deps: PhonesDeps) {
     promptParts(bot: PhoneBot, input: { mounted: boolean; offered: boolean; turn: Turn; place: PhonePlace }): PromptPart[] {
       const ownerKey = turnOwner(input.turn);
       if (input.mounted && ownerKey !== null) return host.parts(bot, ownerKey, input.place);
-      return [{ id: "device", label: "Phone", text: input.offered ? host.withheld(bot, owner()) : "" }];
+      const phoneOwner = owner();
+      if (!host.mounts(bot, phoneOwner)) {
+        return [{ id: "device", label: "Phone", text: "" }];
+      }
+      const reason = !input.offered
+        ? "The selected model cannot use the paired phone's apps. If asked to use the phone, explain that switching to a model with phone tools is required."
+        : turnOwnerRefusal(input.turn) === "someone-else"
+          ? host.withheld(bot, phoneOwner)
+          : PHONE_REQUEST_WITHHELD_PROMPT;
+      return [{ id: "device", label: "Phone", text: reason }];
     },
     /** The bot settings preview: the owner's phone as a turn at the computer would see it. */
     previewParts(bot: PhoneBot, offered: boolean): PromptPart[] {

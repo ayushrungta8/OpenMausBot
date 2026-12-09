@@ -3,7 +3,7 @@ import { noticeSummary, type ChatNoticeKey } from "../chat-notices.ts";
 // verdict, decision rows, the phone job, write activity). A send waits on the person's Send tap on the phone, never on a
 // card of OpenMausBot's own.
 import { isOutboundTool } from "../../shared/outbound.ts";
-import { PHONE_MCP_SERVER, phoneToolCapability, type PhoneCapability, type PhoneToolName } from "../../shared/phone-apps.ts";
+import { PHONE_MCP_SERVER, isPhoneWrite, phoneToolCapability, type PhoneCapability, type PhoneToolName } from "../../shared/phone-apps.ts";
 import { appendDecision } from "../decision-log.ts";
 import { harnessMcpTokenEnv } from "../harness-mcp-token.ts";
 import { AGENTS_NODE_FLAG, SPAWNED_PROXIES } from "../proxy-paths.ts";
@@ -58,6 +58,8 @@ const byUse = (a: PhoneRecord, b: PhoneRecord) =>
   a.lastUsedAt !== null && b.lastUsedAt !== null ? b.lastUsedAt - a.lastUsedAt
     : a.lastUsedAt !== null ? -1 : b.lastUsedAt !== null ? 1 : b.registeredAt - a.registeredAt;
 const allows = (phone: PhoneRecord, cap: PhoneCapability) => Boolean(phone.registration.capabilities[cap]);
+const supports = (phone: PhoneRecord, tool: PhoneToolName) =>
+  allows(phone, phoneToolCapability(tool)) && (phone.registration.supportedTools?.includes(tool) ?? true);
 const target = (phone: PhoneRecord): PhoneTarget => ({ key: phone.key, name: phone.registration.name, platform: phone.registration.platform });
 const notAllowed = (phone: string, name: PhoneToolName): PhoneRefusal =>
   ({ ok: false, code: "denied", text: `${phone} does not allow ${capName(phoneToolCapability(name))}.` });
@@ -75,16 +77,18 @@ export function createPhoneHost(deps: PhoneHostDeps): PhoneHost {
   const mounts = (bot: PhoneBot, owner: string | null) => {
     if (owner === null) return false;
     const grants = phoneAppsFor(bot);
-    const granted = (Object.keys(grants) as PhoneCapability[]).filter((cap) => grants[cap]);
-    return phonesOf(owner).some((phone) => granted.some((cap) => allows(phone, cap)));
+    return phonesOf(owner).some((phone) => PHONE_TOOLS.some(({ name }) => {
+      const grant = grants[phoneToolCapability(name)];
+      return Boolean(grant && (grant === "write" || !isPhoneWrite(name)) && supports(phone, name));
+    }));
   };
   const prompt = (bot: PhoneBot, owner: string | null) => (owner === null ? "" : phoneSystemPrompt(bot, phonesOf(owner).map(({ registration }) => registration)));
   /** The install owner's phones at the bot's current grants, independent of this turn. */
-  const couldUse = (bot: PhoneBot, name: string): boolean => {
+  const couldUse = (bot: PhoneBot, name: PhoneToolName): boolean => {
     const owner = deps.owner();
     if (owner === null) return false;
     const phones = phonesOf(owner);
-    return phones.length > 0 && phoneAccess(bot, merged(phones), name).ok;
+    return phones.some((phone) => supports(phone, name)) && phoneAccess(bot, merged(phones), name).ok;
   };
   return {
     mounts,
@@ -106,7 +110,7 @@ export function createPhoneHost(deps: PhoneHostDeps): PhoneHost {
     async handle(body, capability, assertActive) {
       // Re-read the live bot and the turn's owner on every call, so a permission change wins over a request
       // authenticated under the old one.
-      const authorize = (name: string) => {
+      const authorize = (name: PhoneToolName) => {
         const bot = deps.bot(capability.botId);
         if (!bot) return { ok: false as const, text: GONE_TEXT };
         const owner = deps.turnOwner(capability);
@@ -114,6 +118,9 @@ export function createPhoneHost(deps: PhoneHostDeps): PhoneHost {
         const verdict = owner === null ? denied(name, NOT_OWNER_TEXT, "phone:not-owner", "chat.notice.phone.notOwner")
           : phones.length === 0 ? denied(name, PHONE_NO_PHONE_TEXT, "phone:no-phone", "chat.notice.phone.noPhone")
             : phoneAccess(bot, merged(phones), name);
+        if (verdict.ok && !phones.some((phone) => supports(phone, name))) {
+          return { ok: false as const, code: "unsupported" as const, text: "No paired phone implements this tool. Use a tool from the phone's available tool list." };
+        }
         for (const row of verdict.rows) {
           appendDecision(deps.dataDir, { threadId: capability.threadId, botId: bot.id, botName: bot.name, tool: row.tool, decision: row.decision, source: "connector-scope", rule: row.rule, ...(row.summary ? { summary: row.summary, summaryCode: row.summaryCode, summaryParams: row.summaryParams } : {}) });
         }
@@ -125,22 +132,25 @@ export function createPhoneHost(deps: PhoneHostDeps): PhoneHost {
         // The tool list is part of the cached prefix, so it stays the same on owner and non-owner turns; authorize still decides every call.
         listable: (name) => {
           const bot = deps.bot(capability.botId);
-          if (!bot) return false;
-          return deps.turnOwner(capability) === null ? couldUse(bot, name) : authorize(name).ok;
+          return Boolean(bot && couldUse(bot, name));
         },
         // A named phone is looked up among all of the owner's phones; the default only among those allowing the tool's app.
         phone: (preferred, name) => {
           const owner = deps.turnOwner(capability);
           const phones = owner === null ? [] : registry.forOwner(owner).sort(byUse);
           if (preferred === undefined) {
-            const chosen = phones.find((phone) => allows(phone, phoneToolCapability(name)));
+            const chosen = phones.find((phone) => supports(phone, name));
             return chosen ? target(chosen) : null;
           }
           if (phones.length === 0) return null;
           const wanted = preferred.trim().toLowerCase();
           const match = phones.find((phone) => phone.registration.name.trim().toLowerCase() === wanted);
           if (!match) return { ok: false, code: "no_phone", text: `${PHONE_NO_PHONE_TEXT} Available phones: ${phones.map((phone) => phone.registration.name).join(", ")}.` };
-          return allows(match, phoneToolCapability(name)) ? target(match) : notAllowed(match.registration.name, name);
+          if (supports(match, name)) return target(match);
+          if (allows(match, phoneToolCapability(name))) {
+            return { ok: false, code: "unsupported", text: `${match.registration.name} does not implement this tool.` };
+          }
+          return notAllowed(match.registration.name, name);
         },
         run: async (phone, name, args) => {
           const owner = deps.turnOwner(capability);
@@ -148,7 +158,7 @@ export function createPhoneHost(deps: PhoneHostDeps): PhoneHost {
             if (!deps.active(capability) || owner === null || deps.turnOwner(capability) !== owner) return false;
             const bot = deps.bot(capability.botId);
             const current = registry.get(phone.key);
-            return Boolean(bot && current && current.owner === owner && phoneAccess(bot, current.registration.capabilities, name).ok);
+            return Boolean(bot && current && current.owner === owner && supports(current, name) && phoneAccess(bot, current.registration.capabilities, name).ok);
           };
           const outcome = await jobs.request(phone.key, name, args, {
             active, timeoutMs: isOutboundTool(name) ? PHONE_SEND_TIMEOUT_MS : PHONE_JOB_TIMEOUT_MS,
