@@ -13,15 +13,15 @@ import { PHONE_TOOLS, phoneErrorResult, phoneOkResult, phoneToolCallProblem, typ
 export const PHONE_INTERNAL_MCP_PATH = "/api/internal/device/mcp";
 
 export type PhoneTarget = { key: string; name: string; platform: PhonePlatform };
-/** Why no phone can run the call: the named one is not paired (no_phone), or it does not allow the tool's app (denied). */
-export type PhoneRefusal = { ok: false; text: string; code: "no_phone" | "denied" };
+/** Why no phone can run the call: the named one is not paired (no_phone), it does not allow the tool's app (denied), or the client does not implement it. */
+export type PhoneRefusal = { ok: false; text: string; code: "no_phone" | "denied" | "unsupported" };
 
 export interface PhoneRpcDeps {
   assertActive(): void;
   /** The per-bot verdict for one tool name; a refusal's text is returned to the bot as a failed call. */
-  authorize(name: string): { ok: true } | { ok: false; text: string };
+  authorize(name: PhoneToolName): { ok: true } | { ok: false; text: string; code?: "unsupported" };
   /** The tools this bot could use with the owner's phones, whatever this turn may call; defaults to `authorize`. */
-  listable?(name: string): boolean;
+  listable?(name: PhoneToolName): boolean;
   /** Which phone runs the tool: the named one, else the default among those allowing its app; null when there is none. */
   phone(preferred: string | undefined, name: PhoneToolName): PhoneTarget | PhoneRefusal | null;
   run(phone: PhoneTarget, name: PhoneToolName, args: Record<string, unknown>): Promise<PhoneJobOutcome>;
@@ -37,7 +37,7 @@ export async function phoneRpc(
 ): Promise<PhoneToolsList | PhoneToolResult> {
   if (request?.method === "tools/list") {
     deps.assertActive();
-    const listable = deps.listable ?? ((name: string) => deps.authorize(name).ok);
+    const listable = deps.listable ?? ((name: PhoneToolName) => deps.authorize(name).ok);
     return { tools: PHONE_TOOLS.filter((tool) => listable(tool.name)), instructions: PHONE_INSTRUCTIONS };
   }
   if (request?.method !== "tools/call") throw Object.assign(new Error("unsupported device method"), { status: 400 });
@@ -49,7 +49,7 @@ export async function phoneRpc(
   const { phone: preferred, ...jobArgs } = args as Record<string, unknown>;
   deps.assertActive();
   const verdict = deps.authorize(name);
-  if (!verdict.ok) return phoneErrorResult(verdict.text, { code: "refused" });
+  if (!verdict.ok) return phoneErrorResult(verdict.text, { code: verdict.code ?? "refused" });
   const target = deps.phone(typeof preferred === "string" && preferred.trim() ? preferred : undefined, name);
   if (!target) return phoneErrorResult(PHONE_NO_PHONE_TEXT, { code: "no_phone" });
   if ("text" in target) return phoneErrorResult(target.text, { code: target.code });

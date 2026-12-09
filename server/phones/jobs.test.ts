@@ -14,6 +14,8 @@ describe("phone jobs", () => {
     const job = await jobs.poll(KEY);
     expect(job).toMatchObject({ tool: "PHONE_LIST_EVENTS", arguments: { days: 3 } });
     expect(typeof job!.expiresAt).toBe("number");
+    expect(job!.remainingMs).toBeGreaterThan(0);
+    expect(job!.remainingMs).toBeLessThanOrEqual(45_000);
     expect(jobs.busy(KEY)).toBe(true);
     expect(jobs.lease(KEY, job!.id)).toBe(true);
     jobs.complete(KEY, job!.id, { ok: true, result: { events: [] } });
