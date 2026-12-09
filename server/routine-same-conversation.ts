@@ -34,7 +34,7 @@ export function createRoutineConversations({ store, modelChecks, routines, webho
     if (run.eventSource === "app" || run.triggerSource === "webhook") {
       return definition?.botId === run.botId ? routineThreadModel(definition, modelChecks) : undefined;
     }
-    return routineThreadModel(definition, modelChecks, run.botId);
+    return routineThreadModel(definition ?? undefined, modelChecks, run.botId);
   }
 
   function runConversation(run: RoutineRun): string | null {
