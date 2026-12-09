@@ -157,6 +157,7 @@ class OnboardingScene(
         ),
         chatDrafts = ChatDraftHolder(),
         requestPermissions = { permissions -> record(permissions.toList()) },
+        requestLocation = {},
         openAppSettings = { record(listOf("settings:app")) },
         shareTranscript = { _, _ -> null },
         openCloudDesktop = { null },

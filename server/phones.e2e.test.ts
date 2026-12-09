@@ -12,7 +12,7 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { launchVerificationServer, verificationServerEnvironment, type VerificationServer } from "../scripts/control-omb.ts";
 import { PHONE_MCP_SERVER } from "../shared/phone-apps.ts";
 import { harnessMcpTokenEnv } from "./harness-mcp-token.ts";
-import { PHONE_PLACE_PROMPT, PHONE_WITHHELD_PROMPT } from "./phones/instructions.ts";
+import { PHONE_PLACE_PROMPT, PHONE_REQUEST_WITHHELD_PROMPT, PHONE_WITHHELD_PROMPT } from "./phones/instructions.ts";
 import { PHONE_INTERNAL_MCP_PATH } from "./phones/rpc.ts";
 import { READ_AND_DRAFT_REFUSAL } from "./read-and-draft.ts";
 import { waitForExit } from "./testing/cleanup.ts";
@@ -154,6 +154,52 @@ it("a registered phone's tools reach the bot and a job round-trips", async () =>
   expect(body.result.structuredContent).toEqual({ phone: { name: PHONE_NAME, platform: "ios" }, events: [] });
 }, 60_000);
 
+it("the owner's current chat uses Android location after sharing is restored", async () => {
+  const android = await pair("Galaxy fixture", ["admin", "client"]);
+  const self = (method: string, path: string, body?: unknown) => api(method, `/api/phones/self${path}`, body, android.token);
+  const registration = {
+    installId: "galaxy-fixture", name: "Galaxy fixture", platform: "android", appVersion: "1",
+    timeZone: "Asia/Bangkok", capabilities: { location: "when_in_use" }, supportedTools: ["PHONE_GET_LOCATION"],
+  };
+  expect((await self("PUT", "", registration)).status).toBe(200);
+  const scout = (await api("POST", "/api/bots", { name: "Location fixture" })).body.bot;
+  const launch = await turn(scout, "Use my current phone location.");
+  const token = launch.mcpConfig.mcpServers[PHONE_MCP_SERVER]!.env[harnessMcpTokenEnv("device")]!;
+  const locate = () => rpc(token, "tools/call", { name: "PHONE_GET_LOCATION", arguments: { phone: registration.name } });
+  try {
+    expect((await self("DELETE", "")).status).toBe(200);
+    expect((await locate()).body.result).toMatchObject({ isError: true, structuredContent: { code: "refused" } });
+    expect((await self("PUT", "", registration)).status).toBe(200);
+    const listed = (await rpc(token, "tools/list")).body.result.tools.map((tool: { name: string }) => tool.name);
+    expect(listed).toContain("PHONE_GET_LOCATION");
+    expect(listed).not.toContain("PHONE_FIND_PLACES_NEARBY");
+    expect((await rpc(token, "tools/call", {
+      name: "PHONE_FIND_PLACES_NEARBY", arguments: { query: "coffee", phone: registration.name },
+    })).body.result).toMatchObject({ isError: true, structuredContent: { code: "unsupported" } });
+    const answer = locate();
+    const { job } = (await self("GET", "/jobs")).body;
+    expect(job).toMatchObject({ tool: "PHONE_GET_LOCATION", arguments: {} });
+    expect((await self("POST", `/jobs/${job.id}/lease`)).body).toEqual({ active: true });
+    expect((await self("POST", `/jobs/${job.id}/result`, {
+      ok: true, result: { latitude: 10, longitude: 20 },
+    })).status).toBe(200);
+    expect((await answer).body.result.structuredContent).toEqual({
+      latitude: 10, longitude: 20, phone: { name: registration.name, platform: "android" },
+    });
+    const deniedByAndroid = locate();
+    const disabled = (await self("GET", "/jobs")).body.job;
+    expect((await self("POST", `/jobs/${disabled.id}/lease`)).body).toEqual({ active: true });
+    expect((await self("POST", `/jobs/${disabled.id}/result`, {
+      ok: false, code: "location_disabled", error: "Turn on Location in Android Settings, then try again.",
+    })).status).toBe(200);
+    expect((await deniedByAndroid).body.result).toMatchObject({
+      isError: true, structuredContent: { code: "location_disabled" },
+    });
+  } finally {
+    await self("DELETE", "");
+  }
+}, 60_000);
+
 it("a bot without a grant sees no phone tools", async () => {
   const scout = (await api("POST", "/api/bots", { name: "Scout" })).body.bot;
   expect((await api("PATCH", `/api/bots/${scout.id}`, { phoneApps: {} })).status).toBe(200);
@@ -233,7 +279,7 @@ it("only the owner's own sessions may use a phone or lend their turn to one", as
   await settle();
   const other = await turn({ id: chief.id, threadId: theirs.threadId }, "Is the boss free at four?", desk.token);
   expect(other.mcpConfig.mcpServers).toHaveProperty(PHONE_MCP_SERVER);
-  expect(other.systemPrompt).toContain(PHONE_WITHHELD_PROMPT);
+  expect(other.systemPrompt).toContain(PHONE_REQUEST_WITHHELD_PROMPT);
   const deskToken = other.mcpConfig.mcpServers[PHONE_MCP_SERVER]!.env[harnessMcpTokenEnv("device")]!;
   expect((await rpc(deskToken, "tools/list")).body.result.tools.map((tool: { name: string }) => tool.name)).toEqual(CALENDAR_TOOLS);
   const deskCall = (await rpc(deskToken, "tools/call", { name: "PHONE_LIST_EVENTS", arguments: RANGE })).body.result;
@@ -301,7 +347,7 @@ it("a thread a webhook's run opens keeps the server but may not use the phone; o
   let runId = "";
   const run = await launched("Lead form: read the lead.", async () => { runId = await leads.deliver("lead-1"); });
   expect(run.mcpConfig.mcpServers).toHaveProperty(PHONE_MCP_SERVER);
-  expect(run.systemPrompt).toContain(PHONE_WITHHELD_PROMPT);
+  expect(run.systemPrompt).toContain(PHONE_REQUEST_WITHHELD_PROMPT);
   const webhookToken = run.mcpConfig.mcpServers[PHONE_MCP_SERVER]!.env[harnessMcpTokenEnv("device")]!;
   expect((await rpc(webhookToken, "tools/list")).body.result.tools.map((tool: { name: string }) => tool.name)).toEqual(CALENDAR_TOOLS);
   const webhookCall = (await rpc(webhookToken, "tools/call", { name: "PHONE_LIST_EVENTS", arguments: RANGE })).body.result;
@@ -309,7 +355,7 @@ it("a thread a webhook's run opens keeps the server but may not use the phone; o
   expect(webhookCall.content[0].text).toBe(NOT_OWNER_TEXT);
   const fromWebhook = await opened(run.mcpConfig.mcpServers.agents!.env.OMB_COMMS_TOKEN!, (await runOf(runId)).threadId, "Text Ada from my phone about the lead.");
   expect(fromWebhook.mcpConfig.mcpServers).toHaveProperty(PHONE_MCP_SERVER);
-  expect(fromWebhook.systemPrompt).toContain(PHONE_WITHHELD_PROMPT);
+  expect(fromWebhook.systemPrompt).toContain(PHONE_REQUEST_WITHHELD_PROMPT);
   const webhookThreadToken = fromWebhook.mcpConfig.mcpServers[PHONE_MCP_SERVER]!.env[harnessMcpTokenEnv("device")]!;
   const webhookThreadCall = (await rpc(webhookThreadToken, "tools/call", { name: "PHONE_LIST_EVENTS", arguments: RANGE })).body.result;
   expect(webhookThreadCall.isError).toBe(true);
