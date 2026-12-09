@@ -46,22 +46,22 @@ it("loads shared Hindsight into a direct chat and retains the completed user mes
       await ask("Do not remember this private fixture message.");
       expect(received).toHaveLength(2);
 
-      const post = async (path: string, data: unknown, token?: string) => {
+      const post = async <T>(path: string, data: unknown, token?: string) => {
         const response = await fetch(fixture.info.url + path, {
           method: "POST",
           headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
           body: JSON.stringify(data),
         });
         expect(response.ok, path).toBe(true);
-        return response.json();
+        return await response.json() as T;
       };
       const pair = async (label: string, scopes: string[]) => {
-        const { code } = await post("/api/auth/pairing", { label, scopes });
-        const { token } = await post("/api/auth/pair", { code, label });
-        return token as string;
+        const { code } = await post<{ code: string }>("/api/auth/pairing", { label, scopes });
+        const { token } = await post<{ token: string }>("/api/auth/pair", { code, label });
+        return token;
       };
       const typed = async (text: string, sendId: string, token: string) => {
-        const { message } = await post(`/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text, sendId }, token);
+        const { message } = await post<{ message: { sender?: { id: string } } }>(`/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text, sendId }, token);
         expect(message.sender?.id).toBeTruthy();
         await runControlOmb(["wait", "--bot", bot.id, "--timeout", "30"], { env });
       };
