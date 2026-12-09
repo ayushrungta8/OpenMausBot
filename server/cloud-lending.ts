@@ -174,6 +174,27 @@ export function routineFingerprint(routine: RoutineShape): string {
   ])).digest("hex");
 }
 
+export function undoRoutineOwnership(
+  authors: ReturnType<typeof createCloudRoutineAuthors> | null,
+  undo: { action: string; routineId: string; restoredId?: string; ownersBefore?: boolean },
+  held: (id: string) => RoutineShape | undefined,
+  cloudOwner: string | null | undefined,
+): void {
+  if (!authors) return;
+  if (undo.action === "create") {
+    authors.remove(undo.routineId);
+    return;
+  }
+  const id = undo.action === "delete" ? undo.restoredId : undo.action === "update" ? undo.routineId : undefined;
+  if (!id) return;
+  const routine = held(id);
+  if (routine && undo.ownersBefore) {
+    authors.record(id, routine);
+    if (cloudOwner) authors.wrote(id, cloudOwner);
+  } else if (undo.action === "update") authors.forget(id);
+  else if (cloudOwner !== undefined) authors.wrote(id, authors.writer(undo.routineId) === CLOUD_OUTSIDE_KEY ? CLOUD_OUTSIDE_KEY : CLOUD_NOBODY_KEY);
+}
+
 const authorsFile = z.object({
   version: z.literal(1),
   routines: z.record(z.string().max(128), z.string().regex(/^[a-f0-9]{64}$/)),
