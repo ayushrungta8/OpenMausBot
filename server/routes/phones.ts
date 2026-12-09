@@ -50,7 +50,8 @@ export function createPhoneRoutes(deps: PhoneRouteDeps): RouteHandler {
       if (!deps.live(auth)) return json(res, 401, { error: "Session expired" });
       const key = phoneKey(auth);
       const owner = deps.owner(auth);
-      if (!key || !owner) return json(res, 403, { error: SELF_ONLY });
+      if (!key) return json(res, 403, { error: SELF_ONLY });
+      if (!owner) return json(res, 403, { error: "Phone apps require an owner pairing on a personal server." });
       registry.seen(key);
       if (path === "/api/phones/self") {
         if (method === "PUT") {
