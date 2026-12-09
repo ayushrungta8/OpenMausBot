@@ -287,14 +287,27 @@ it("only the owner's own sessions may use a phone or lend their turn to one", as
   expect(deskCall.content[0].text).toBe(NOT_OWNER_TEXT);
 }, 60_000);
 
-it("a conversation a routine reported into keeps the phone", async () => {
+it("a bot-created routine and later owner-directed edit keep phone access in the report chat", async () => {
+  await settle();
   const reports = (await api("POST", `/api/bots/${chief.id}/tasks`, { title: "Morning reports" })).body.task;
-  const created = await api("POST", "/api/routines", {
-    name: "Morning look", prompt: "Morning look: check my calendar.", botId: chief.id,
-    schedule: { type: "interval", everyMinutes: 60, anchorAt: Date.now() + 60 * 60_000 }, resultsThreadId: reports.threadId,
+  const chat = { id: chief.id, threadId: reports.threadId as string };
+  const request = (launch: Launch, operation: object) => api("POST", "/api/internal/trigger-requests", {
+    fromBotId: chat.id, fromThreadId: chat.threadId, ...operation,
+  }, launch.mcpConfig!.mcpServers.agents!.env.OMB_COMMS_TOKEN);
+  const askedToCreate = await turn(chat, "Set up my morning calendar report.", pairing.token);
+  const created = await request(askedToCreate, {
+    action: "create", kind: "schedule", routine: {
+      name: "Morning look", instructions: "Check my calendar.",
+      schedule: { type: "interval", everyMinutes: 60 },
+    },
   });
-  expect(created.status).toBe(201);
-  const routineId = created.body.routine.id as string;
+  expect(created).toMatchObject({ status: 201, body: { state: "applied" } });
+  const routineId = created.body.result.resultId as string;
+  const authors = () => JSON.parse(readFileSync(join(fixture.info.dataDir, "owner-routines.json"), "utf8")).routines;
+  const original = authors()[routineId];
+  expect(original).toMatch(/^[a-f0-9]{64}$/u);
+  await settle();
+  expect((await api("PATCH", `/api/routines/${routineId}`, { resultsThreadId: chat.threadId })).status).toBe(200);
   // Let the run finish, so its report lands in the conversation; later turns hang again.
   writeFileSync(release, "");
   try {
@@ -304,8 +317,32 @@ it("a conversation a routine reported into keeps the phone", async () => {
   } finally {
     rmSync(release, { force: true });
   }
-  const launch = await turn({ id: chief.id, threadId: reports.threadId }, "Anything after that on my calendar?");
-  expect(launch.mcpConfig.mcpServers).toHaveProperty(PHONE_MCP_SERVER);
+  const askedToEdit = await turn(chat, "Edit my morning calendar report.", pairing.token);
+  expect(askedToEdit.systemPrompt).not.toContain(PHONE_WITHHELD_PROMPT);
+  expect(await request(askedToEdit, {
+    action: "update", triggerId: routineId, changes: { instructions: "Check my afternoon calendar." },
+  })).toMatchObject({ status: 201, body: { state: "applied" } });
+  expect(authors()[routineId]).not.toBe(original);
+  await settle();
+  const galaxy = await pair("Routine location fixture", ["admin", "client"]);
+  const device = (method: string, path: string, body?: object) =>
+    api(method, `/api/phones/self${path}`, body, galaxy.token);
+  expect((await device("PUT", "", {
+    installId: "routine-galaxy", name: "Routine location fixture", platform: "android",
+    appVersion: "1", timeZone: "Asia/Bangkok", capabilities: { location: "when_in_use" }, supportedTools: ["PHONE_GET_LOCATION"],
+  })).status).toBe(200);
+  try {
+    const launch = await turn(chat, "Where am I right now?", pairing.token);
+    const token = launch.mcpConfig.mcpServers[PHONE_MCP_SERVER]!.env[harnessMcpTokenEnv("device")]!;
+    const pending = rpc(token, "tools/call", { name: "PHONE_GET_LOCATION", arguments: { phone: "Routine location fixture" } });
+    const { job } = (await device("GET", "/jobs")).body;
+    expect(job).toMatchObject({ tool: "PHONE_GET_LOCATION" });
+    expect((await device("POST", `/jobs/${job.id}/lease`)).body).toEqual({ active: true });
+    expect((await device("POST", `/jobs/${job.id}/result`, { ok: true, result: { latitude: 10, longitude: 20 } })).status).toBe(200);
+    expect((await pending).body.result.structuredContent).toMatchObject({ latitude: 10, longitude: 20 });
+  } finally {
+    await device("DELETE", "");
+  }
 }, 60_000);
 
 /** A webhook on the Chief, and one delivery of it: an outside event's run. */
@@ -353,6 +390,14 @@ it("a thread a webhook's run opens keeps the server but may not use the phone; o
   const webhookCall = (await rpc(webhookToken, "tools/call", { name: "PHONE_LIST_EVENTS", arguments: RANGE })).body.result;
   expect(webhookCall.isError).toBe(true);
   expect(webhookCall.content[0].text).toBe(NOT_OWNER_TEXT);
+  const webhookThreadId = (await runOf(runId)).threadId as string;
+  const outsideRoutine = await api("POST", "/api/internal/trigger-requests", {
+    fromBotId: chief.id, fromThreadId: webhookThreadId, action: "create", kind: "schedule",
+    routine: { name: "Outside routine", instructions: "Check incoming leads.", schedule: { type: "interval", everyMinutes: 60 } },
+  }, run.mcpConfig.mcpServers.agents!.env.OMB_COMMS_TOKEN);
+  expect(outsideRoutine).toMatchObject({ status: 201, body: { state: "applied" } });
+  const authors = JSON.parse(readFileSync(join(fixture.info.dataDir, "owner-routines.json"), "utf8")).routines;
+  expect(authors[outsideRoutine.body.result.resultId]).toBeUndefined();
   const fromWebhook = await opened(run.mcpConfig.mcpServers.agents!.env.OMB_COMMS_TOKEN!, (await runOf(runId)).threadId, "Text Ada from my phone about the lead.");
   expect(fromWebhook.mcpConfig.mcpServers).toHaveProperty(PHONE_MCP_SERVER);
   expect(fromWebhook.systemPrompt).toContain(PHONE_REQUEST_WITHHELD_PROMPT);
