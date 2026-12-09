@@ -83,6 +83,15 @@ export function createPhones(deps: PhonesDeps) {
     return desktopPhones() && deps.ownerOrAdmin(auth) ? DESKTOP_OWNER : null;
   }
 
+  const held = (id: string) => {
+    const manager = deps.routines();
+    return manager?.routineHeld ? manager.routineHeld(id) : manager?.listRoutines().find((routine) => routine.id === id);
+  };
+  const owned = (id: string) => {
+    const routine = held(id);
+    return Boolean(routine && routineAuthors?.authored(id, routine));
+  };
+
   /** Whose phones a turn may use: on a Cloud home the owner's, when the lent Mac would allow the turn; elsewhere the desktop owner's. */
   function turnOwner(turn: Turn): string | null {
     if (turnOwnerRefusal(turn) !== null) return null;
@@ -115,10 +124,7 @@ export function createPhones(deps: PhonesDeps) {
     const lending = desktopLendingTurn({ ...deps.cloudLendingTurn(turn), thread: store.messagesFor(turn.threadId) }, {
       adminPersons: () => new Set(deps.sessions.list().filter(counts).map((session) => personKey(session))),
       originIsUser: () => deps.originIsUser(turn),
-      ownerWrote: (id) => {
-        const manager = deps.routines(), routine = manager?.routineHeld ? manager.routineHeld(id) : manager?.listRoutines().find((candidate) => candidate.id === id);
-        return Boolean(routine && routineAuthors?.authored(routine.id, routine));
-      },
+      ownerWrote: owned,
     });
     return cloudHomeLendingRefusal(lending);
   }
@@ -195,6 +201,21 @@ export function createPhones(deps: PhonesDeps) {
       });
     },
     /** Anyone else's edit makes the routine no longer the owner's; the owner's keeps or renews it. */
+    routineChange(turn: Turn, id: string | undefined) {
+      if (!routineAuthors) return undefined;
+      const owner = deps.originIsUser(turn) && turnOwner(turn) !== null;
+      const ownedBefore = id !== undefined && owned(id);
+      return {
+        owner, ownedBefore,
+        applied(action: string, resultId: string) {
+          if (action === "delete") routineAuthors.remove(resultId);
+          if (action !== "create" && action !== "update") return;
+          const routine = held(resultId);
+          if (routine && owner && (action === "create" || ownedBefore)) routineAuthors.record(resultId, routine);
+          else if (action === "update") routineAuthors.forget(resultId);
+        },
+      };
+    },
     routineEdited(auth: RequestAuth, routine: Routine, ownersAgain: boolean) {
       if (!routineAuthors) return;
       if (!deps.ownerOrAdmin(auth)) routineAuthors.forget(routine.id);
