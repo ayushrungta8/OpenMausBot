@@ -1,9 +1,6 @@
 package com.openmausbot.companion.ui
 
-import android.Manifest
 import android.content.ClipData
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -63,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.openmausbot.companion.OpenMausApp
+import com.openmausbot.companion.PhoneLocation
 import com.openmausbot.companion.core.ActivityDetail
 import com.openmausbot.companion.core.Connection
 import com.openmausbot.companion.core.Session
@@ -754,26 +752,18 @@ internal fun shortenedAddress(address: String): String {
 private fun PhoneLocationSettings(connection: Connection) {
     val location = (LocalContext.current.applicationContext as OpenMausApp).phoneLocation
     val enabledFor by location.enabledFor.collectAsState()
-    var pendingConnection by remember { mutableStateOf<String?>(null) }
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        pendingConnection?.let(location::enable)
-        pendingConnection = null
-    }
+    val availability by location.availability.collectAsState()
+    val requestLocation = LocalCompanion.current.requestLocation
     val enabled = enabledFor == connection.id
+    val status = if (!enabled) "Off" else when (val state = availability) {
+        PhoneLocation.Availability.Waiting -> "Waiting for server"
+        PhoneLocation.Availability.Ready -> "On for this server"
+        is PhoneLocation.Availability.Failed -> state.message
+    }
     SettingsSection("Phone location") {
-        SettingsRow("Status", if (enabled) "On for this server" else "Off")
+        SettingsRow("Status", status)
         SettingsButton(if (enabled) "Stop sharing" else "Allow location requests") {
-            if (enabled) {
-                location.disable(connection.id)
-            } else if (location.hasPermission()) {
-                location.enable(connection.id)
-            } else {
-                pendingConnection = connection.id
-                permission.launch(arrayOf(
-                    Manifest.permission.ACCESS_FINE_LOCATION,
-                    Manifest.permission.ACCESS_COARSE_LOCATION,
-                ))
-            }
+            if (enabled) location.disable(connection.id) else requestLocation(connection.id)
         }
         Footnote("While MausBot is open, bots on this server can request your location without another prompt. A recent Android reading may be reused for up to 30 seconds.")
     }
