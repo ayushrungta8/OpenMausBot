@@ -118,6 +118,7 @@ internal class WiringScene(
         ),
         chatDrafts = ChatDraftHolder(),
         requestPermissions = {},
+        requestLocation = {},
         openAppSettings = {},
         shareTranscript = { _, _ -> null },
         openCloudDesktop = { null },
