@@ -5,10 +5,15 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
+import android.provider.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -100,6 +105,8 @@ internal class ForkUpdates(
     private val context: Context,
     private val scope: CoroutineScope,
     private val installed: Long? = installedForkVersion(context),
+    private val download: suspend (ForkUpdate) -> Uri = { downloadForkUpdate(context, it) },
+    private val canInstall: () -> Boolean = { context.packageManager.canRequestPackageInstalls() },
     private val lookup: suspend (Long) -> ForkUpdate? = ForkReleaseLookup::latest,
 ) {
     private val preferences = context.getSharedPreferences("fork_updates", Context.MODE_PRIVATE)
@@ -109,10 +116,17 @@ internal class ForkUpdates(
         private set
     private var manualCheck = false
     private var lastAutomaticCheck: Long? = null
+    private var installer: Uri? = null
+    private var openedInstallSettings = false
+    var downloading by mutableStateOf(false)
+        private set
+    var needsInstallPermission by mutableStateOf(false)
+        private set
     val snackbar = SnackbarHostState()
 
     fun check(manual: Boolean) {
         val code = installed ?: return
+        if (downloading || needsInstallPermission) return
         if (!manual) {
             val now = SystemClock.elapsedRealtime()
             if (checking || lastAutomaticCheck?.let { now - it < 3_600_000 } == true) return
@@ -138,12 +152,32 @@ internal class ForkUpdates(
                 snackbar.currentSnackbarData?.dismiss()
                 val action = snackbar.showSnackbar(
                     "OpenMausBot ${update.version} is available",
-                    "Download",
+                    "Update",
                     withDismissAction = true,
                     duration = SnackbarDuration.Long,
                 )
-                if (action == SnackbarResult.ActionPerformed && !openInstaller(update.installer)) {
-                    snackbar.showSnackbar("Couldn’t open the download")
+                if (action == SnackbarResult.ActionPerformed && !downloading) {
+                    downloading = true
+                    val apk = try {
+                        download(update)
+                    } catch (_: IOException) {
+                        null
+                    } catch (_: IllegalArgumentException) {
+                        null
+                    } finally {
+                        downloading = false
+                    }
+                    if (apk == null) {
+                        val retry = snackbar.showSnackbar(
+                            "Couldn’t download the update. Check your connection.",
+                            "Retry",
+                            withDismissAction = true,
+                        )
+                        if (retry == SnackbarResult.ActionPerformed) check(manual = true)
+                    } else {
+                        installer = apk
+                        startInstaller()
+                    }
                 }
             } else if (showResult) {
                 snackbar.currentSnackbarData?.dismiss()
@@ -152,10 +186,56 @@ internal class ForkUpdates(
         }
     }
 
-    private fun openInstaller(url: String): Boolean = try {
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    private fun startInstaller() {
+        val apk = installer ?: return
+        if (!canInstall()) {
+            needsInstallPermission = true
+            return
+        }
+        needsInstallPermission = false
+        if (!openActivity(Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apk, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            })) {
+            reportInstallerFailure("Couldn’t open the installer.")
+        }
+    }
+
+    fun allowInstallation() {
+        if (openActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")))) {
+            openedInstallSettings = true
+        } else {
+            cancelInstallation()
+            reportInstallerFailure("Couldn’t open install permissions.")
+        }
+    }
+
+    fun cancelInstallation() {
+        needsInstallPermission = false
+        installer = null
+    }
+
+    fun resumeInstallation() {
+        if (!openedInstallSettings) return
+        openedInstallSettings = false
+        startInstaller()
+    }
+
+    private fun reportInstallerFailure(message: String) {
+        scope.launch {
+            val retry = snackbar.showSnackbar(message, "Retry", withDismissAction = true)
+            if (retry == SnackbarResult.ActionPerformed) {
+                if (installer != null) startInstaller() else check(manual = true)
+            }
+        }
+    }
+
+    private fun openActivity(intent: Intent): Boolean = try {
+        context.startActivity(intent)
         true
     } catch (_: ActivityNotFoundException) {
+        false
+    } catch (_: SecurityException) {
         false
     }
 
@@ -179,5 +259,25 @@ internal fun ForkUpdateNotice(updates: ForkUpdates, modifier: Modifier = Modifie
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
         updates.check(manual = false)
     }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        updates.resumeInstallation()
+    }
     SnackbarHost(updates.snackbar, modifier)
+    if (updates.downloading) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Downloading update…") },
+            text = { CircularProgressIndicator() },
+            confirmButton = {},
+        )
+    }
+    if (updates.needsInstallPermission) {
+        AlertDialog(
+            onDismissRequest = updates::cancelInstallation,
+            title = { Text("Allow OpenMausBot to install updates") },
+            text = { Text("Turn on Allow from this source in Android Settings, then return here to install the update.") },
+            confirmButton = { TextButton(onClick = updates::allowInstallation) { Text("Open Settings") } },
+            dismissButton = { TextButton(onClick = updates::cancelInstallation) { Text("Cancel") } },
+        )
+    }
 }
