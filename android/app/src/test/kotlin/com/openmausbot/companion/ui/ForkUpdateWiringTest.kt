@@ -2,6 +2,7 @@ package com.openmausbot.companion.ui
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -36,12 +37,16 @@ class ForkUpdateWiringTest {
         val calls = AtomicInteger()
         val version = "0.1.198-fork.10"
         val installer = "https://github.com/ayushrungta8/OpenMausBot/releases/download/ayush-v$version/OpenMausBot-android.apk"
+        val staged = Uri.parse("content://com.openmausbot.companion.ayush.updates/updates/OpenMausBot.apk")
         val preferences = compose.activity.getSharedPreferences("fork_updates", Context.MODE_PRIVATE)
         preferences.edit().putString("last_notified_release", version).commit()
         compose.setContent {
             val scope = rememberCoroutineScope()
             val updates = remember {
-                ForkUpdates(compose.activity, scope, installed = 1_119_802L) {
+                ForkUpdates(compose.activity, scope, installed = 1_119_802L, download = {
+                    assertEquals(ForkUpdate(version, installer), it)
+                    staged
+                }, canInstall = { true }) {
                     calls.incrementAndGet()
                     ForkUpdate(version, installer)
                 }
@@ -56,14 +61,16 @@ class ForkUpdateWiringTest {
             }
         }
         compose.waitUntil(5_000) { calls.get() == 1 }
-        assertEquals(0, compose.onAllNodesWithText("Download").fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("Update").fetchSemanticsNodes().size)
 
         compose.onNodeWithText("Check for Updates").performScrollTo().performClick()
         compose.waitUntil(5_000) { calls.get() == 2 }
-        compose.onNodeWithText("Download").performClick()
+        compose.onNodeWithText("Update").performClick()
 
         val intent = shadowOf(compose.activity).nextStartedActivity
         assertEquals(Intent.ACTION_VIEW, intent.action)
-        assertEquals(installer, intent.dataString)
+        assertEquals(staged, intent.data)
+        assertEquals("application/vnd.android.package-archive", intent.type)
+        assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION, intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
 }
