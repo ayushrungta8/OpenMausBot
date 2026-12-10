@@ -1,4 +1,6 @@
 import AppKit
+import CryptoKit
+import Darwin
 import WebKit
 
 private struct ClientUpdate {
@@ -18,6 +20,53 @@ private struct ClientUpdate {
     }
 
     static let endpoint = URL(string: "https://api.github.com/repos/ayushrungta8/OpenMausBot/releases/latest")!
+
+    func download(from fixture: URL?) async throws -> URL {
+        let folder = fixture ?? installer.deletingLastPathComponent()
+        let name = installer.lastPathComponent
+        let (checksums, checksumResponse) = try await URLSession.shared.data(
+            for: URLRequest(url: folder.appendingPathComponent("SHA256SUMS-macos.txt"), timeoutInterval: 20)
+        )
+        guard (checksumResponse as? HTTPURLResponse)?.statusCode == 200,
+              checksums.count < 4096,
+              let line = String(data: checksums, encoding: .utf8)?.split(whereSeparator: \.isNewline).first
+        else { throw URLError(.cannotDecodeContentData) }
+        let fields = line.split(whereSeparator: \.isWhitespace)
+        guard fields.count == 2, fields[0].count == 64, fields[1] == name else {
+            throw URLError(.cannotDecodeContentData)
+        }
+        let (temporary, response) = try await URLSession.shared.download(
+            for: URLRequest(url: folder.appendingPathComponent(name), timeoutInterval: 60)
+        )
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        let file = try FileHandle(forReadingFrom: temporary)
+        defer { try? file.close() }
+        var hash = SHA256()
+        while let bytes = try file.read(upToCount: 256 * 1024), !bytes.isEmpty {
+            hash.update(data: bytes)
+        }
+        let actual = hash.finalize().map { String(format: "%02x", $0) }.joined()
+        guard actual == fields[0].lowercased() else { throw URLError(.cannotDecodeContentData) }
+
+        let files = FileManager.default
+        let cache = try files.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        let staging = cache.appendingPathComponent("com.openmausbot.client.ayush/Updates/\(UUID().uuidString)", isDirectory: true)
+        try files.createDirectory(at: staging, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let destination = staging.appendingPathComponent(name)
+        try files.moveItem(at: temporary, to: destination)
+        if fixture == nil {
+            // URLSession downloads do not acquire the browser's quarantine metadata.
+            let value = "0081;\(String(Int(Date().timeIntervalSince1970), radix: 16));OpenMausBot Client;\(UUID().uuidString)"
+            let status = value.withCString { bytes in
+                destination.path.withCString { path in
+                    setxattr(path, "com.apple.quarantine", bytes, strlen(bytes), 0, 0)
+                }
+            }
+            guard status == 0 else { throw POSIXError(.EIO) }
+        }
+        return destination
+    }
 
     static func versionParts(_ version: String) -> [Int]? {
         let pattern = #"^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})-fork\.[1-9][0-9]?$"#
@@ -48,7 +97,7 @@ private struct ClientUpdate {
 }
 
 @MainActor
-final class Client: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate {
+final class Client: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     private var window: NSWindow!
     private var web: WKWebView!
     private var server: URL?
@@ -58,6 +107,12 @@ final class Client: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
     private var offeredUpdate: ClientUpdate?
     private let updateBanner = NSStackView()
     private let updateMessage = NSTextField(labelWithString: "")
+    private let updateButton = NSButton()
+    private let dismissUpdateButton = NSButton()
+    private let updateProgress = NSProgressIndicator()
+    private var installer: URL?
+    private var downloadingUpdate = false
+    private var fixtureRetriedDownload = false
     private var updateBannerWidth: NSLayoutConstraint?
     private var lastNotifiedRelease: String? {
         get { smokeURL == nil ? UserDefaults.standard.string(forKey: "lastNotifiedClientRelease") : fixtureNotice }
@@ -86,6 +141,9 @@ final class Client: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
         installMenu()
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = smokeURL == nil ? .default() : .nonPersistent()
+        if installedReleaseVersion != nil {
+            configuration.userContentController.add(self, name: "checkForOpenMausBotClientUpdates")
+        }
         web = WKWebView(frame: .zero, configuration: configuration)
         web.navigationDelegate = self
         web.uiDelegate = self
@@ -95,16 +153,24 @@ final class Client: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
                           backing: .buffered, defer: false)
         window.title = "OpenMausBot Client"
         window.minSize = NSSize(width: 360, height: 460)
-        let download = NSButton(title: "Download…", target: self, action: #selector(downloadOfferedUpdate))
-        let dismiss = NSButton(title: "Dismiss", target: self, action: #selector(dismissUpdateBanner))
+        updateButton.title = "Update"
+        updateButton.target = self
+        updateButton.action = #selector(downloadOfferedUpdate)
+        dismissUpdateButton.title = "Dismiss"
+        dismissUpdateButton.target = self
+        dismissUpdateButton.action = #selector(dismissUpdateBanner)
+        updateProgress.style = .spinning
+        updateProgress.controlSize = .small
+        updateProgress.isHidden = true
         updateBanner.spacing = 8
         updateBanner.edgeInsets = NSEdgeInsets(top: 5, left: 12, bottom: 5, right: 12)
         updateMessage.lineBreakMode = .byTruncatingTail
         updateMessage.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         updateBanner.addArrangedSubview(updateMessage)
         updateBanner.addArrangedSubview(NSView())
-        updateBanner.addArrangedSubview(download)
-        updateBanner.addArrangedSubview(dismiss)
+        updateBanner.addArrangedSubview(updateProgress)
+        updateBanner.addArrangedSubview(updateButton)
+        updateBanner.addArrangedSubview(dismissUpdateButton)
         updateBanner.isHidden = true
         let content = NSStackView(views: [updateBanner, web])
         content.orientation = .vertical
@@ -173,8 +239,15 @@ final class Client: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
         checkForUpdates(manual: true)
     }
 
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == "checkForOpenMausBotClientUpdates", message.frameInfo.isMainFrame,
+              let origin = message.frameInfo.request.url, sameServer(origin) else { return }
+        requestUpdateCheck()
+    }
+
     private func checkForUpdates(manual: Bool) {
-        guard let installedReleaseVersion, let installed = ClientUpdate.versionParts(installedReleaseVersion) else { return }
+        guard !downloadingUpdate, let installedReleaseVersion,
+              let installed = ClientUpdate.versionParts(installedReleaseVersion) else { return }
         manualUpdateCheck = manualUpdateCheck || manual
         guard !updateCheckRunning else { return }
         updateCheckRunning = true
@@ -200,7 +273,9 @@ final class Client: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
         if case let .success(update?) = result {
             if manual || lastNotifiedRelease != update.version {
                 lastNotifiedRelease = update.version
+                if offeredUpdate?.version != update.version { installer = nil }
                 offeredUpdate = update
+                updateButton.title = installer == nil ? "Update" : "Open Installer"
                 updateMessage.stringValue = "OpenMausBot \(update.version) is available"
                 updateBanner.isHidden = false
                 updateBannerWidth?.isActive = true
@@ -220,12 +295,58 @@ final class Client: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
     }
 
     @objc private func downloadOfferedUpdate() {
-        guard let offeredUpdate, NSWorkspace.shared.open(offeredUpdate.installer) else { return }
-        dismissUpdateBanner()
+        guard let offeredUpdate, !downloadingUpdate else { return }
+        if let installer {
+            openInstaller(installer)
+            return
+        }
+        downloadingUpdate = true
+        updateButton.isEnabled = false
+        dismissUpdateButton.isEnabled = false
+        updateMessage.stringValue = "Downloading OpenMausBot \(offeredUpdate.version)…"
+        updateProgress.isHidden = false
+        updateProgress.startAnimation(nil)
+        Task {
+            let download = try? await offeredUpdate.download(from: smokeURL)
+            downloadingUpdate = false
+            updateProgress.stopAnimation(nil)
+            updateProgress.isHidden = true
+            updateButton.isEnabled = true
+            dismissUpdateButton.isEnabled = true
+            guard let download else {
+                updateMessage.stringValue = "Couldn’t download the update."
+                updateButton.title = "Retry"
+                if smokeURL != nil {
+                    guard !fixtureRetriedDownload else { exit(1) }
+                    fixtureRetriedDownload = true
+                    updateButton.performClick(nil)
+                }
+                return
+            }
+            installer = download
+            updateButton.title = "Open Installer"
+            if smokeURL != nil {
+                try? FileManager.default.removeItem(at: download.deletingLastPathComponent())
+                guard fixtureRetriedDownload else { exit(1) }
+                print("Retried the failed download and verified the Mac installer from the isolated fixture")
+                exit(0)
+            }
+            openInstaller(download)
+        }
+    }
+
+    private func openInstaller(_ installer: URL) {
+        if NSWorkspace.shared.open(installer) {
+            updateMessage.stringValue = "Replace OpenMausBot Client using the opened installer."
+        } else {
+            NSWorkspace.shared.activateFileViewerSelecting([installer])
+            updateMessage.stringValue = "Open the downloaded installer in Finder."
+        }
     }
 
     @objc private func dismissUpdateBanner() {
         offeredUpdate = nil
+        installer = nil
         updateBannerWidth?.isActive = false
         updateBanner.isHidden = true
     }
@@ -243,8 +364,9 @@ final class Client: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
             FileHandle.standardError.write(Data("Client repeated the same update notice\n".utf8))
             exit(1)
         }
-        print("Client rendered the isolated server fixture and checked for its Apple Silicon update")
-        exit(0)
+        showUpdateResult(result, manual: true)
+        updateButton.performClick(nil)
+        guard downloadingUpdate && !updateProgress.isHidden else { exit(1) }
     }
 
     private static func address(_ value: String?) -> URL? {
@@ -326,6 +448,8 @@ final class Client: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
                 if (document.title !== "OpenMausBot client fixture") return "Unexpected fixture page";
                 if (!window.isSecureContext) return "Fixture is not a secure context";
                 if (typeof navigator.mediaDevices?.getUserMedia !== "function") return "Microphone capture API is unavailable";
+                if (typeof window.webkit?.messageHandlers?.checkForOpenMausBotClientUpdates?.postMessage !== "function")
+                    return "Help can’t reach the Mac updater";
                 return "";
             })()
             """) { result, error in
