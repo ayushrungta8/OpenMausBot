@@ -572,10 +572,19 @@ export function useSessionState(): SessionState | null {
  * happens, else the server's own check. */
 export function useUpdateEntry(cloudHome: boolean): UpdateEntry | null {
   const desktopUpdate = useUpdateItem();
-  const serverUpdate = useServerUpdateItem(!window.ogb?.updater);
+  const clientUpdate = (window as Window & { webkit?: { messageHandlers?: {
+    checkForOpenMausBotClientUpdates?: { postMessage(value: null): void };
+  } } }).webkit?.messageHandlers?.checkForOpenMausBotClientUpdates;
+  const serverUpdate = useServerUpdateItem(!window.ogb?.updater && !clientUpdate);
   const openComputer = window.ogb?.rail?.openComputer;
   const elsewhere = !desktopUpdate && !pageIsThisComputer() && Boolean(window.ogb) && cloudHome && openComputer;
   if (desktopUpdate) return desktopUpdate;
+  if (clientUpdate) {
+    const label = t("settings.updates.check");
+    return { phase: "idle", pending: false, label, item: {
+      key: "update", label, icon: <RefreshCw size={16} />, onSelect: () => clientUpdate.postMessage(null),
+    } };
+  }
   if (elsewhere) {
     const label = t("settings.updates.checkFrom", { place: t("rail.thisComputer") });
     return { phase: "idle", pending: false, label,
