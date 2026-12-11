@@ -204,6 +204,27 @@ class RoutineClientTest {
         assertEquals(7, server.requestCount)
     }
 
+    @Test
+    fun routineUpdatesWriteMembershipOnlyWhenEdited() = runBlocking {
+        val several = routineJson().replaceFirst("{", """{"botIds":["bot-1","bot-2"],""")
+        listOf(several, several, routineJson()).forEach { server.enqueue(json("""{"routine":$it}""")) }
+        val input = RoutineInput("Check", "Check for updates", "bot-1", schedule = RoutineSchedule.once(2_000_000.0))
+
+        assertEquals(listOf("bot-1", "bot-2"), client.updateRoutine("routine-1", input).botIds)
+        assertFalse("botIds" in kotlinx.serialization.json.Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject)
+
+        client.updateRoutine("routine-1", input.copy(botIds = listOf("bot-1", "bot-2")))
+        assertEquals(
+            listOf("bot-1", "bot-2"),
+            kotlinx.serialization.json.Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject.getValue("botIds").jsonArray.map {
+                it.jsonPrimitive.content
+            },
+        )
+
+        client.updateRoutine("routine-1", input.copy(botIds = emptyList()))
+        assertEquals(0, kotlinx.serialization.json.Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject.getValue("botIds").jsonArray.size)
+    }
+
     private fun json(body: String): MockResponse = MockResponse()
         .setResponseCode(200)
         .setHeader("Content-Type", "application/json")
