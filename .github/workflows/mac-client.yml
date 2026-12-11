@@ -12,6 +12,9 @@ on:
         description: Fork release version, for example 1.27.0-fork.1
         type: string
         default: ""
+    secrets:
+      OMB_MAC_UPDATE_SIGNING_SEED:
+        required: false
 
 permissions:
   contents: read
@@ -48,24 +51,40 @@ jobs:
           if [[ -n "$RELEASE_VERSION" ]]; then
             printf '%s\n' "$RELEASE_VERSION" > output/RELEASE_VERSION
           fi
+      - name: Fetch the pinned Sparkle framework
+        shell: bash
+        run: |
+          set -euo pipefail
+          sparkle="$RUNNER_TEMP/sparkle"
+          mkdir "$sparkle"
+          curl --fail --silent --show-error --location --output "$sparkle/download.tar.xz" \
+            https://github.com/sparkle-project/Sparkle/releases/download/2.10.1/Sparkle-2.10.1.tar.xz
+          printf '%s  %s\n' 1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27 "$sparkle/download.tar.xz" |
+            shasum -a 256 -c -
+          tar -xJf "$sparkle/download.tar.xz" -C "$sparkle"
+          printf 'SPARKLE_DIR=%s\n' "$sparkle" >> "$GITHUB_ENV"
       - name: Compile the client
         shell: bash
         env:
           RELEASE_VERSION: ${{ inputs.release_version }}
         run: |
           app="staging/OpenMausBot Client.app"
-          mkdir -p "$app/Contents/MacOS" output
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" output
+          ditto "$SPARKLE_DIR/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
           swiftc -swift-version 5 -parse-as-library -O -target arm64-apple-macos14.0 \
+            -F "$SPARKLE_DIR" -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
             apps/mac-client/main.swift -o "$app/Contents/MacOS/OpenMausBot Client"
           cp apps/mac-client/Info.plist "$app/Contents/"
           if [[ -n "$RELEASE_VERSION" ]]; then
             plist="$app/Contents/Info.plist"
             /usr/libexec/PlistBuddy -c "Set CFBundleShortVersionString ${RELEASE_VERSION%-fork.*}" "$plist"
-            /usr/libexec/PlistBuddy -c "Set CFBundleVersion ${RELEASE_VERSION##*.}" "$plist"
+            IFS='.' read -r major minor patch <<< "${RELEASE_VERSION%-fork.*}"
+            build=$(( (major * 1000000 + minor * 1000 + patch) * 100 + ${RELEASE_VERSION##*.} ))
+            /usr/libexec/PlistBuddy -c "Set CFBundleVersion $build" "$plist"
             /usr/libexec/PlistBuddy -c "Add OpenMausBotReleaseVersion string $RELEASE_VERSION" "$plist"
           fi
-          codesign --force --sign - "$app"
-          codesign --verify --strict "$app"
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict "$app"
           test "$(lipo -archs "$app/Contents/MacOS/OpenMausBot Client")" = arm64
       - name: Verify launch against a disposable local server
         shell: bash
@@ -78,6 +97,15 @@ jobs:
             "output/$DMG_NAME"
           cd output
           shasum -a 256 "$DMG_NAME" > SHA256SUMS-macos.txt
+      - name: Sign the Mac update
+        if: inputs.release_version != ''
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+          OMB_MAC_UPDATE_SIGNING_SEED: ${{ secrets.OMB_MAC_UPDATE_SIGNING_SEED }}
+        run: |
+          apps/mac-client/package-update.sh "staging/OpenMausBot Client.app" \
+            "$RELEASE_VERSION" "output/$DMG_NAME" "$SPARKLE_DIR/bin/sign_update"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: ${{ env.ARTIFACT_NAME }}

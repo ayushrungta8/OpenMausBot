@@ -74,6 +74,8 @@ jobs:
   macos:
     if: github.repository == 'ayushrungta8/OpenMausBot' && github.ref == 'refs/heads/main' && inputs.platform != 'linux'
     uses: ./.github/workflows/mac-client.yml
+    secrets:
+      OMB_MAC_UPDATE_SIGNING_SEED: ${{ secrets.OMB_MAC_UPDATE_SIGNING_SEED }}
     with:
       source_sha: ${{ inputs.source_sha }}
       release_version: ${{ inputs.release_version }}
