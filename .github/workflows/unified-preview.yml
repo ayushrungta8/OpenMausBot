@@ -43,7 +43,7 @@ jobs:
           OMB_TEST_PACKAGED_HINDSIGHT: "1"
         run: |
           pnpm exec vitest run server/codex-review.e2e.test.ts server/drivers/codex-turns-3.test.ts \
-            server/phone-push.e2e.test.ts server/hindsight-turns.e2e.test.ts \
+            server/phone-push.e2e.test.ts server/hindsight-turns.e2e.test.ts server/request-auth.test.ts server/limit-reset-requests.test.ts \
             server/live-call.e2e.test.ts server/live-config-auth.e2e.test.ts \
             server/routine-model.e2e.test.ts server/routines-multi-bot.test.ts
       - name: Package the server and web app
