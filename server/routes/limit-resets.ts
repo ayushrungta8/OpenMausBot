@@ -1,11 +1,10 @@
-// The engines' usage limits and the automations that wait for them to reset. All four need admin scope
-// (request-auth's default):
+// Admins and personal paired devices may read the limits. Changes require admin scope.
 //   GET  /api/limit-resets              each engine's limit: how full, when it resets, whether it refuses work
 //   POST /api/limit-resets/continue     {botId, threadId}: the stopped turn's "Continue when your limit resets"
 //   POST /api/limit-resets/after-reset  {routineId, engine}: move only that automation's next run past the reset
 //   POST /api/limit-resets/release      {engine}: "Try again now", end the engine's limit hold at once
 import { AFTER_RESET_MS, type LimitResetSchedule } from "../../shared/limit-reset.ts";
-import type { RequestAuth } from "../request-auth.ts";
+import { ownerOrAdmin, type RequestAuth } from "../request-auth.ts";
 import type { LimitResetClock } from "../limit-resets.ts";
 import { LIMIT_RECHECK_MS } from "../limit-poll.ts";
 import type { RoutineRequestService } from "../routine-requests.ts";
@@ -14,6 +13,7 @@ import { PASS, type RouteHandler } from "./table.ts";
 
 export interface LimitResetRouteDeps {
   clock: LimitResetClock;
+  personalPairedRead?(): boolean;
   now?: () => number;
   routines: RoutineManager;
   requests: Pick<RoutineRequestService, "submit">;
@@ -85,12 +85,21 @@ export async function continueAfterReset(deps: LimitResetRouteDeps, botId: strin
   }
 }
 
+function pairedUsageRead(auth: RequestAuth): boolean {
+  if (auth.kind !== "session" || auth.via !== "bearer") return false;
+  const { email, token, installation, audience } = auth.session;
+  return !email && !token && !installation && audience !== "guest";
+}
+
 export function createLimitResetRoutes(deps: LimitResetRouteDeps): RouteHandler {
   return async ({ req, res, url, path, method, auth, json, readBody }) => {
     if (path === "/api/limit-resets" && method === "GET") {
+      const admin = ownerOrAdmin(auth);
+      if (!admin && !(pairedUsageRead(auth) && deps.personalPairedRead?.())) {
+        return json(res, 403, { error: "This device cannot read this workspace’s usage limits." });
+      }
       res.setHeader("cache-control", "no-store");
-      // Check again reads usage again unless it was read moments ago; a background look keeps to the five-minute read.
-      const refresh = url.searchParams.get("refresh") === "1";
+      const refresh = admin && url.searchParams.get("refresh") === "1";
       const fresh = deps.clock.ensureFresh(refresh ? LIMIT_RECHECK_MS : undefined);
       if (refresh || deps.clock.report().checkedAt === 0) await fresh;
       return json(res, 200, deps.clock.report());
