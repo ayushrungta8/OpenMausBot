@@ -6,8 +6,9 @@ import { sameFields, useStoreSelector } from "@/state/store-select";
 import { nextShortcutBot, shortcutBots, shownBotIds } from "@/lib/sidebar-shortcut-order";
 import { useShowThreads } from "@/lib/thread-preferences";
 import { useWelcomeViewer } from "@/components/onboarding/welcome-viewer";
+import { FirstConversationTour } from "@/components/onboarding/FirstConversationTour";
 import {
-  LazyAppNotices, LazyConversationShareDialogs, LazyFirstConversationTour, LazyGuidedTour,
+  LazyAppNotices, LazyConversationShareDialogs, LazyGuidedTour,
   LazyMausBotWelcome, LazyPublishTemplateHost, LazyWelcomeGate,
 } from "@/components/lazy-overlays";
 import { NewBotNameHost } from "@/components/NewBotName";
@@ -657,7 +658,7 @@ function Application() {
         <CloudTimeZoneSync viewer={viewer} />
         <LazyGuidedTour />
         <LiveCallHost />
-        <LazyFirstConversationTour quiet={spotlightsQuiet(viewer)} />
+        <FirstConversationTour quiet={spotlightsQuiet(viewer)} />
       </StoreProvider>
     </DesktopCapabilitiesProvider>
   );
