@@ -132,18 +132,18 @@ describe("the request service", () => {
 });
 
 describe("the limit-reset routes", () => {
-  function routes(reset: number | null = NOW + 2 * HOUR) {
+  function routes(reset: number | null = NOW + 2 * HOUR, personal = false) {
     const h = harness(reset);
     const created = vi.fn();
     const handler = createLimitResetRoutes({
       clock: h.clock, now: () => NOW, routines: h.routines, requests: h.service, engineName: (engine) => engine === "claude" ? "Claude" : engine,
       threadTitle: (botId, threadId) => botId === "scout" && threadId === "thread-1" ? "Quarterly report" : null,
-      threadEngine: () => "claude", created,
+      threadEngine: () => "claude", created, personalPairedRead: () => personal,
     });
-    const call = async (method: string, path: string, body?: unknown) => {
+    const call = async (method: string, path: string, body?: unknown, auth: unknown = { kind: "loopback", scopes: [] }) => {
       let status = 0, payload: any;
       const ctx = {
-        req: {}, res: { setHeader: () => {} }, url: new URL(`http://x${path}`), path: path.split("?")[0], method, auth: { kind: "loopback", scopes: [] },
+        req: {}, res: { setHeader: () => {} }, url: new URL(`http://x${path}`), path: path.split("?")[0], method, auth,
         json: (_res: unknown, code: number, value: unknown) => { status = code; payload = value; },
         readBody: async () => body ?? null,
       } as unknown as RouteContext;
@@ -215,6 +215,17 @@ describe("the limit-reset routes", () => {
     expect(await continueAfterReset(deps, "scout", "thread-1", undefined, { engine: "claude", who: "Builder" }))
       .toMatchObject({ status: 200, routine: { id: own.ok ? own.routine!.id : "" } });
     expect(h.routines.listRoutines()).toHaveLength(2);
+  });
+
+  it("shows the usage report only to a personal pairing or an admin", async () => {
+    const paired = { kind: "session", via: "bearer", scopes: ["client"], session: {} };
+    const personal = routes(undefined, true);
+    const usage = "/api/limit-resets";
+    expect(await personal.call("GET", usage, undefined, paired)).toMatchObject({ status: 200 });
+    expect(await routes().call("GET", usage, undefined, paired)).toMatchObject({ status: 403 });
+    for (const session of [{ audience: "guest" }, { email: "member@example.test" }, { token: true }, { installation: "extension" }]) {
+      expect(await personal.call("GET", usage, undefined, { ...paired, session })).toMatchObject({ status: 403 });
+    }
   });
 
   it("lists each engine's limit and moves one automation past the reset", async () => {
