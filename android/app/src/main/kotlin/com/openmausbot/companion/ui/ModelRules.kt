@@ -1,7 +1,24 @@
 package com.openmausbot.companion.ui
 
+import com.openmausbot.companion.core.EngineUsageLimit
 import com.openmausbot.companion.core.Instance
 import com.openmausbot.companion.core.ModelSelection
+import java.text.DateFormat
+import java.util.Date
+import kotlin.math.roundToInt
+
+internal fun EngineUsageLimit.summary(): String {
+    val used = usedPercent
+    val usage = when {
+        blocked -> "Limit reached"
+        used != null -> "${(100 - used).coerceIn(0.0, 100.0).roundToInt()}% left"
+        else -> "Usage unavailable"
+    }
+    val subject = meter?.let { "$it: $usage" } ?: usage
+    return resetsAt?.let {
+        "$subject · Resets ${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it))}"
+    } ?: subject
+}
 
 /** One row of the model picker. */
 data class ModelChoice(val id: String, val label: String)
