@@ -35,6 +35,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -63,6 +64,7 @@ import com.openmausbot.companion.OpenMausApp
 import com.openmausbot.companion.PhoneLocation
 import com.openmausbot.companion.core.ActivityDetail
 import com.openmausbot.companion.core.Connection
+import com.openmausbot.companion.core.EngineUsageLimit
 import com.openmausbot.companion.core.Session
 import com.openmausbot.companion.storage.ThemePreference
 import com.openmausbot.companion.storage.ListDensity
@@ -244,6 +246,7 @@ fun SettingsScreen(
             }
 
             connection?.let { paired ->
+                UsageLimitSettings(session, paired)
                 PhoneLocationSettings(paired)
             }
 
@@ -747,6 +750,35 @@ internal fun shortenedAddress(address: String): String {
     return address.take(leading) + "…" + address.takeLast(6)
 }
 
+
+@Composable
+private fun UsageLimitSettings(session: Session, connection: Connection) {
+    var expanded by rememberSaveable(connection) { mutableStateOf(false) }
+    var limits by remember(connection) { mutableStateOf<List<EngineUsageLimit>?>(null) }
+    var loaded by remember(connection) { mutableStateOf(false) }
+    LaunchedEffect(connection, expanded) {
+        if (expanded) {
+            loaded = false
+            limits = session.engineUsageLimits()
+            loaded = true
+        }
+    }
+    SettingsSection("AI providers") {
+        SettingsButton(
+            text = if (expanded) "Hide usage limits" else "Show usage limits",
+            onClick = { expanded = !expanded },
+        )
+        if (expanded) {
+            val report = limits
+            when {
+                !loaded -> Footnote("Loading usage limits…")
+                report == null -> Footnote("Couldn’t read usage limits from this workspace.")
+                report.isEmpty() -> Footnote("No providers reported a usage limit.")
+                else -> report.forEach { SettingsRow(it.name, it.summary()) }
+            }
+        }
+    }
+}
 
 @Composable
 private fun PhoneLocationSettings(connection: Connection) {
