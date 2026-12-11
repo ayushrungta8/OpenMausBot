@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -125,9 +126,11 @@ internal fun RoutineEditorSheet(
 
     var name by rememberSaveable { mutableStateOf(seed?.name ?: "") }
     var prompt by rememberSaveable { mutableStateOf(seed?.prompt ?: "") }
+    val originalAdditionalBots = seed?.botIds.orEmpty().filter { it != seed?.botId }
     var agent by rememberSaveable(stateSaver = AgentChoiceSaver) {
-        mutableStateOf(AgentChoice(seed?.botId ?: ""))
+        mutableStateOf(AgentChoice(seed?.botId.orEmpty(), additionalBots = originalAdditionalBots))
     }
+    var additionalBotsExpanded by rememberSaveable { mutableStateOf(originalAdditionalBots.isNotEmpty()) }
     var runOn by rememberSaveable(stateSaver = RunLocationSaver) {
         mutableStateOf(seed?.runLocation ?: RoutineRunLocation.MAUS)
     }
@@ -252,6 +255,32 @@ internal fun RoutineEditorSheet(
                     enabled = !saving,
                     onSelect = { agent = agent.choose(it) },
                 )
+                if (seed?.allowsSeveralBots != false && (bots.size > 1 || agent.additionalBots.isNotEmpty())) {
+                    TextButton(onClick = { additionalBotsExpanded = !additionalBotsExpanded }) {
+                        Text(if (additionalBotsExpanded) "Hide additional agents" else "Also run for other agents")
+                    }
+                    if (additionalBotsExpanded) {
+                        val botNames = bots.associate { it.id to it.name }
+                        val choices = (botNames.keys + agent.additionalBots) - agent.botId
+                        choices.forEach { id ->
+                            val checked = id in agent.additionalBots
+                            Row(
+                                modifier = Modifier.fillMaxWidth().heightIn(min = MIN_TOUCH_TARGET)
+                                    .toggleable(
+                                        value = checked,
+                                        enabled = !saving && (checked || agent.additionalBots.size < 9),
+                                        role = Role.Checkbox,
+                                        onValueChange = { agent = agent.toggleAdditional(id) },
+                                    ),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Checkbox(checked = checked, onCheckedChange = null)
+                                Text(botNames[id] ?: RoutineRules.DELETED_AGENT)
+                            }
+                        }
+                    }
+                }
 
                 OutlinedTextField(
                     value = prompt,
@@ -536,6 +565,9 @@ internal fun RoutineEditorSheet(
                             schedule = schedule,
                             durationMinutes = legacyDurationMinutes,
                             timeoutMinutes = timeoutMinutes,
+                            botIds = if (agent.additionalBots == originalAdditionalBots) null
+                                else if (agent.additionalBots.isEmpty()) emptyList()
+                                else listOf(agent.botId) + agent.additionalBots,
                         )
                         saving = true
                         saveError = null
@@ -994,8 +1026,8 @@ private val OnceDraftSaver = listSaver<OnceDraft, String>(
  * sheet uses: "survives a recreation" is a claim about this representation.
  */
 internal val AgentChoiceSaver = listSaver<AgentChoice, String>(
-    save = { listOf(it.botId, it.applied.toString()) },
-    restore = { AgentChoice(botId = it[0], applied = it[1].toBooleanStrict()) },
+    save = { listOf(it.botId, it.applied.toString()) + it.additionalBots },
+    restore = { AgentChoice(botId = it[0], applied = it[1].toBooleanStrict(), additionalBots = it.drop(2)) },
 )
 
 private val WeekdaysSaver = listSaver<Set<Int>, Int>(

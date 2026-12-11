@@ -17,6 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -134,6 +135,14 @@ internal fun LiveCallScreen(bot: Bot, onDismiss: () -> Unit) {
         onDismissRequest = onDismiss,
         title = { Text("Live with ${bot.name}") },
         text = {
+            if (starting) {
+                val dialogView = LocalView.current
+                DisposableEffect(dialogView) {
+                    val previous = dialogView.keepScreenOn
+                    dialogView.keepScreenOn = true
+                    onDispose { dialogView.keepScreenOn = previous }
+                }
+            }
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     when {

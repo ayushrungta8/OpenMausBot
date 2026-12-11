@@ -155,7 +155,8 @@ object RoutineRules {
         zone: ZoneId = ZoneId.systemDefault(),
         locale: Locale = Locale.getDefault(),
     ): String = listOf(
-        botName ?: DELETED_AGENT,
+        (botName ?: DELETED_AGENT) + routine.botIds.orEmpty().count { it != routine.botId }
+            .takeIf { it > 0 }?.let { " +$it" }.orEmpty(),
         scheduleSummary(routine.schedule, zone, locale),
         locationLabel(routine.runLocation),
     ).joinToString(" · ")
@@ -331,6 +332,7 @@ object RoutineRules {
         schedule: RoutineSchedule,
         durationMinutes: Int,
         timeoutMinutes: Int? = null,
+        botIds: List<String>? = null,
     ): RoutineInput {
         require(validTimeout(timeoutMinutes)) {
             "Timeout must be empty or a whole number from 5 to 240"
@@ -345,6 +347,7 @@ object RoutineRules {
             durationMinutes = durationMinutes,
             timeoutMinutes = timeoutMinutes,
             clearTimeout = timeoutMinutes == null,
+            botIds = botIds,
         )
     }
 }
@@ -397,15 +400,30 @@ data class OnceDraft(
  * "Choose an agent" hands it the first agent instead. [applied] is what carries
  * that distinction across the recreation.
  */
-data class AgentChoice(val botId: String, val applied: Boolean = false) {
+data class AgentChoice(
+    val botId: String,
+    val applied: Boolean = false,
+    val additionalBots: List<String> = emptyList(),
+) {
     /**
      * The default, once. Every later call is a no-op whatever was chosen — the
      * Swift's `onAppear` fires once too, so a fleet frame landing afterwards
      * never re-seeds either.
      */
     fun withDefault(firstAgentId: String?): AgentChoice =
-        if (applied) this else AgentChoice(botId.ifEmpty { firstAgentId.orEmpty() }, applied = true)
+        if (applied) this else copy(botId = botId.ifEmpty { firstAgentId.orEmpty() }, applied = true)
 
     /** Any pick from the picker is a made choice, the empty tag included. */
-    fun choose(id: String): AgentChoice = AgentChoice(id, applied = true)
+    fun choose(id: String): AgentChoice {
+        val additional = if (id in additionalBots) {
+            (additionalBots - id) + listOfNotNull(botId.takeIf { it.isNotEmpty() })
+        } else {
+            additionalBots
+        }
+        return copy(botId = id, applied = true, additionalBots = additional)
+    }
+
+    fun toggleAdditional(id: String): AgentChoice = copy(
+        additionalBots = if (id in additionalBots) additionalBots - id else additionalBots + id,
+    )
 }

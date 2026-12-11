@@ -81,6 +81,7 @@ import com.openmausbot.companion.core.Bot
 import com.openmausbot.companion.core.forTask
 import com.openmausbot.companion.core.BotProfilePatch
 import com.openmausbot.companion.core.ConfigStatus
+import com.openmausbot.companion.core.EngineUsageLimit
 import com.openmausbot.companion.core.Instance
 import com.openmausbot.companion.core.ModelSelection
 import com.openmausbot.companion.core.Voice
@@ -152,6 +153,11 @@ internal fun AgentProfileSheet(
     // The Model section. The draft survives rotation; the catalog is reloaded.
     var instances by remember { mutableStateOf<List<Instance>>(emptyList()) }
     var modelsLoaded by remember { mutableStateOf(false) }
+    val connection by session.connection.collectAsState()
+    var usage by remember(connection) { mutableStateOf<List<EngineUsageLimit>>(emptyList()) }
+    LaunchedEffect(connection) {
+        usage = session.engineUsageLimits().orEmpty()
+    }
     var savedModel by remember { mutableStateOf(opened.modelSelection) }
     var selectedInstanceId by rememberSaveable { mutableStateOf(opened.modelSelection.instanceId) }
     var selectedModelId by rememberSaveable { mutableStateOf(opened.modelSelection.model) }
@@ -325,7 +331,7 @@ internal fun AgentProfileSheet(
                                         VoiceChoice(
                                             id = it.instanceId,
                                             label = ModelRules.instanceLabel(it),
-                                            detail = null,
+                                            detail = usage.firstOrNull { limit -> limit.engine == it.instanceId }?.summary(),
                                             enabled = it.snapshot.isAvailable,
                                         ),
                                     )
@@ -352,6 +358,9 @@ internal fun AgentProfileSheet(
                                 markSelection = true,
                                 onSelect = { showModel(modelDraft.copy(model = it)) },
                             )
+                            usage.firstOrNull { it.engine == selectedInstanceId }?.let { limit ->
+                                Text(limit.summary(), style = MaterialTheme.typography.bodySmall, color = secondaryTint)
+                            }
                             val effortLevels = ModelRules.effortLevels(selectedInstance)
                             if (effortLevels.isNotEmpty()) {
                                 ChoicePicker(

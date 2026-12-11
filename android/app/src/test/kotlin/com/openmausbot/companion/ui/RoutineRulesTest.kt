@@ -684,6 +684,15 @@ class RoutineRulesTest {
     }
 
     @Test
+    fun `editing a routine keeps its other agents through primary changes and rotation`() {
+        val editing = AgentChoice("bot-1", additionalBots = listOf("bot-2", "bot-3"))
+        val promoted = rotate(editing.choose("bot-2"))
+        assertEquals("bot-2", promoted.botId)
+        assertEquals(setOf("bot-1", "bot-3"), promoted.additionalBots.toSet())
+        assertEquals(listOf("bot-1"), promoted.toggleAdditional("bot-3").additionalBots)
+    }
+
+    @Test
     fun `appearing with an empty fleet still counts as having run`() {
         // Swift: `?? ""` inside a once-only `onAppear`.
         val none = AgentChoice("").withDefault(null)

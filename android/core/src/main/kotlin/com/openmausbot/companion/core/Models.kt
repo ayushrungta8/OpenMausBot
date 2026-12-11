@@ -1107,7 +1107,17 @@ data class Routine(
     val nextRunAt: Double? = null,
     val createdAt: Double,
     val updatedAt: Double,
+    val botIds: List<String>? = null,
+    val target: String = "bot",
+    val checks: List<String>? = null,
+    val deliver: String? = null,
+    val sameConversation: Boolean = false,
+    val script: JsonElement? = null,
 ) {
+    val allowsSeveralBots: Boolean
+        get() = target == "bot" && checks.isNullOrEmpty() && deliver == null &&
+            !sameConversation && script == null && schedule.type != RoutineSchedule.Kind.UNKNOWN
+
     val runLocation: RoutineRunLocation
         get() = RoutineRunLocation.entries.firstOrNull { it.wireValue == runOn }
             ?: RoutineRunLocation.MAUS
@@ -1160,7 +1170,21 @@ data class RoutineInput(
     val timeoutMinutes: Int? = null,
     /** Interpreted by CompanionClient as an explicit JSON null. */
     @kotlinx.serialization.Transient val clearTimeout: Boolean = false,
+    val botIds: List<String>? = null,
 )
+
+@Serializable
+data class EngineUsageLimit(
+    val engine: String,
+    val name: String,
+    val usedPercent: Double? = null,
+    val resetsAt: Long? = null,
+    val blocked: Boolean = false,
+    val meter: String? = null,
+)
+
+@Serializable
+internal data class EngineUsageLimitsResponse(val engines: List<EngineUsageLimit>)
 
 @Serializable
 enum class RoutineRunLocation(val wireValue: String) {

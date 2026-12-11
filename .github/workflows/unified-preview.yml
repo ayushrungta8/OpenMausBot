@@ -34,12 +34,18 @@ jobs:
             android/**/*.gradle.kts
             android/gradle/wrapper/gradle-wrapper.properties
       - run: pnpm install --frozen-lockfile
+      - name: Lint
+        run: pnpm lint
       - name: Build the server bundle
         run: pnpm build:server
       - name: Server checks
         env:
           OMB_TEST_PACKAGED_HINDSIGHT: "1"
-        run: pnpm exec vitest run server/codex-review.e2e.test.ts server/phone-push.e2e.test.ts server/hindsight-turns.e2e.test.ts
+        run: |
+          pnpm exec vitest run server/codex-review.e2e.test.ts server/drivers/codex-turns-3.test.ts \
+            server/phone-push.e2e.test.ts server/hindsight-turns.e2e.test.ts \
+            server/live-call.e2e.test.ts server/live-config-auth.e2e.test.ts \
+            server/routine-model.e2e.test.ts server/routines-multi-bot.test.ts
       - name: Package the server and web app
         if: github.event_name == 'workflow_dispatch'
         env:
