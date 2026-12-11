@@ -26,6 +26,7 @@ class CompanionServerIntegrationTest {
         assertTrue(client.fleet(messages = 1).bots.any { it.id == botId })
         val hello = withTimeout(10_000) { client.events(since = null).first().frame }
         assertIs<Frame.Hello>(hello)
+        client.engineUsageLimits()
         val pushStatus = client.pushDeviceStatus()["push"]?.jsonPrimitive?.content
         assertTrue(pushStatus in setOf("off", "no-account"), "Unexpected fixture push status: $pushStatus")
     }
