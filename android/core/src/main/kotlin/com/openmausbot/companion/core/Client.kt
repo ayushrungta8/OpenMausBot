@@ -570,6 +570,9 @@ class CompanionClient(
         }))
     }
 
+    suspend fun engineUsageLimits(): List<EngineUsageLimit> =
+        send<EngineUsageLimitsResponse>(makeRequest("GET", "/api/limit-resets")).engines
+
     suspend fun createRoutine(input: RoutineInput): Routine {
         requireSupported(input.schedule)
         requireValidTimeout(input.timeoutMinutes)
@@ -1167,6 +1170,7 @@ class CompanionClient(
             put("name", input.name)
             put("prompt", input.prompt)
             put("botId", input.botId)
+            input.botIds?.let { ids -> put("botIds", JsonArray(ids.map(::JsonPrimitive))) }
             put("runOn", input.runOn)
             input.enabled?.let { put("enabled", it) }
             put("schedule", buildJsonObject {

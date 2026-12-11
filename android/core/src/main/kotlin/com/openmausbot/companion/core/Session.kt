@@ -1926,6 +1926,17 @@ class Session(
         }
     }
 
+    suspend fun engineUsageLimits(): List<EngineUsageLimit>? {
+        val activeClient = client ?: return null
+        return try {
+            activeClient.engineUsageLimits().takeIf { client === activeClient }
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     suspend fun updateModel(
         selection: ModelSelection,
         forBot: Bot,
