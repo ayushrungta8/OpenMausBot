@@ -26,7 +26,11 @@ class CompanionServerIntegrationTest {
         assertTrue(client.fleet(messages = 1).bots.any { it.id == botId })
         val hello = withTimeout(10_000) { client.events(since = null).first().frame }
         assertIs<Frame.Hello>(hello)
-        client.engineUsageLimits()
+        try {
+            client.engineUsageLimits()
+        } catch (error: APIError.Status) {
+            throw AssertionError("The paired usage limits request returned HTTP ${error.code}", error)
+        }
         val pushStatus = client.pushDeviceStatus()["push"]?.jsonPrimitive?.content
         assertTrue(pushStatus in setOf("off", "no-account"), "Unexpected fixture push status: $pushStatus")
     }
