@@ -235,6 +235,13 @@ describe("scopes", () => {
     expect(requiredScope("GET", "/api/instances")).toBe("client");
   });
 
+  it("leaves usage limit changes to admins", () => {
+    expect(requiredScope("GET", "/api/limit-resets")).toBe("client");
+    for (const suffix of ["release", "continue", "after-reset"]) {
+      expect(requiredScope("POST", `/api/limit-resets/${suffix}`)).toBe("admin");
+    }
+  });
+
   it("lets a Team Cloud member reach only their own connections; who connects what stays an admin's", () => {
     for (const [method, path] of [
       ["GET", "/api/team/my-connections"], ["POST", "/api/team/my-connections/apps/gmail/connect"], ["DELETE", "/api/team/my-connections/apps/gmail"],
