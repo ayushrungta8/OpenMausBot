@@ -3,7 +3,7 @@ package com.openmausbot.companion.notifications
 import com.openmausbot.companion.core.NotificationFrame
 
 /**
- * Pure mapping from companion notify frames to Android channel + dedupe id.
+ * Pure mapping from companion notify frames to Android channel and notification tag.
  * JVM-testable; [LocalNotificationPoster] is the Android glue.
  */
 object NotificationMapping {
@@ -25,8 +25,8 @@ object NotificationMapping {
         else -> CHANNEL_DONE
     }
 
-    /** Matches iOS: `openmaus.{threadId}.{seq}` (title fallback when seq is null). */
-    fun dedupeId(notification: NotificationFrame, sequence: Int?): String {
+    fun notificationTag(notification: NotificationFrame, sequence: Int?): String {
+        if (notification.kind == "done") return "openmaus:bot:${notification.botId}"
         val suffix = sequence?.toString() ?: notification.title
         return "openmaus.${notification.threadId}.$suffix"
     }
