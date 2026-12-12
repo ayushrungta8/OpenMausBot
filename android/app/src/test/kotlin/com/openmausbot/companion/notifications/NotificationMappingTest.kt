@@ -28,10 +28,10 @@ class NotificationMappingTest {
     }
 
     @Test
-    fun dedupeIdMatchesIosContract() {
+    fun actionableNotificationTagMatchesRelayContract() {
         val notification = frame("approval", threadId = "thread-9", title = "Allow?")
-        assertEquals("openmaus.thread-9.42", NotificationMapping.dedupeId(notification, 42))
-        assertEquals("openmaus.thread-9.Allow?", NotificationMapping.dedupeId(notification, null))
+        assertEquals("openmaus.thread-9.42", NotificationMapping.notificationTag(notification, 42))
+        assertEquals("openmaus.thread-9.Allow?", NotificationMapping.notificationTag(notification, null))
     }
 
     private fun frame(

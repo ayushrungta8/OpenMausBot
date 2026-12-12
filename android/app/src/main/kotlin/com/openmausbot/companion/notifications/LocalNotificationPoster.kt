@@ -15,7 +15,7 @@ import com.openmausbot.companion.core.NotificationFrame
 import com.openmausbot.companion.core.NotificationSink
 
 /**
- * Local-only notifications from live/replayed notify frames. No FCM.
+ * Posts notifications from companion frames and phone push.
  * PendingIntent carries both `botId` and `threadId` — the same pair iOS puts
  * in `userInfo` — so a tap opens the exact task (the one allowed quality
  * delta vs iOS, which only presents the banner).
@@ -74,7 +74,7 @@ class LocalNotificationPoster(
                 else NotificationCompat.CATEGORY_STATUS,
             )
         try {
-            manager.notify(NotificationMapping.dedupeId(notification, sequence), 0, builder.build())
+            manager.notify(NotificationMapping.notificationTag(notification, sequence), 0, builder.build())
         } catch (_: SecurityException) {
             // Permission can be revoked between canPost() and notify(). A missed
             // local banner is safer than crashing the live companion session.
