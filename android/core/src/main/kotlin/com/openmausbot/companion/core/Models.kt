@@ -1113,10 +1113,13 @@ data class Routine(
     val deliver: String? = null,
     val sameConversation: Boolean = false,
     val script: JsonElement? = null,
+    val useLentComputer: Boolean = false,
+    val pushLine: String? = null,
+    val modelSelection: ModelSelection? = null,
 ) {
     val allowsSeveralBots: Boolean
         get() = target == "bot" && checks.isNullOrEmpty() && deliver == null &&
-            !sameConversation && script == null && schedule.type != RoutineSchedule.Kind.UNKNOWN
+            script == null && schedule.type != RoutineSchedule.Kind.UNKNOWN
 
     val runLocation: RoutineRunLocation
         get() = RoutineRunLocation.entries.firstOrNull { it.wireValue == runOn }
@@ -1171,6 +1174,10 @@ data class RoutineInput(
     /** Interpreted by CompanionClient as an explicit JSON null. */
     @kotlinx.serialization.Transient val clearTimeout: Boolean = false,
     val botIds: List<String>? = null,
+    val sameConversation: Boolean? = null,
+    val pushLine: String? = null,
+    val modelSelection: ModelSelection? = null,
+    @kotlinx.serialization.Transient val clearModelSelection: Boolean = false,
 )
 
 @Serializable

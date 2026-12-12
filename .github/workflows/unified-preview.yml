@@ -45,7 +45,8 @@ jobs:
           pnpm exec vitest run server/codex-review.e2e.test.ts server/drivers/codex-turns-3.test.ts \
             server/phone-push.e2e.test.ts server/hindsight-turns.e2e.test.ts server/request-auth.test.ts server/limit-reset-requests.test.ts \
             server/live-call.e2e.test.ts server/live-config-auth.e2e.test.ts \
-            server/routine-model.e2e.test.ts server/routines-multi-bot.test.ts
+            server/routine-model.e2e.test.ts server/routines-multi-bot.test.ts server/routine-same-conversation.e2e.test.ts \
+            server/phone-push.test.ts server/routine-push-line.test.ts server/phones.e2e.test.ts
       - name: Package the server and web app
         if: github.event_name == 'workflow_dispatch'
         env:

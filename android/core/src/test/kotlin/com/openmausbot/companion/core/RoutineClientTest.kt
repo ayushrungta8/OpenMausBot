@@ -73,6 +73,9 @@ class RoutineClientTest {
                 schedule = RoutineSchedule.daily("08:05", listOf(1, 2, 3, 4, 5)),
                 durationMinutes = 240,
                 timeoutMinutes = 240,
+                sameConversation = true,
+                pushLine = "Morning brief is ready",
+                modelSelection = ModelSelection("claude", "sonnet"),
             ),
         )
         client.updateRoutine(
@@ -86,6 +89,9 @@ class RoutineClientTest {
                     anchorAtMillis = 2_500_000L,
                 ),
                 clearTimeout = true,
+                sameConversation = false,
+                pushLine = "",
+                clearModelSelection = true,
             ),
         )
         client.setRoutineEnabled("routine-1", true)
@@ -134,6 +140,9 @@ class RoutineClientTest {
         assertFalse(update.getValue("enabled").jsonPrimitive.content.toBoolean())
         assertEquals(240, update.getValue("durationMinutes").jsonPrimitive.content.toInt())
         assertEquals(240, update.getValue("timeoutMinutes").jsonPrimitive.content.toInt())
+        assertEquals("true", update.getValue("sameConversation").jsonPrimitive.content)
+        assertEquals("Morning brief is ready", update.getValue("pushLine").jsonPrimitive.content)
+        assertEquals("sonnet", update.getValue("modelSelection").jsonObject.getValue("model").jsonPrimitive.content)
         val schedule = update.getValue("schedule").jsonObject
         assertEquals("daily", schedule.getValue("type").jsonPrimitive.content)
         assertEquals("08:05", schedule.getValue("time").jsonPrimitive.content)
@@ -153,6 +162,9 @@ class RoutineClientTest {
             interval.mapValues { it.value.jsonPrimitive.content },
         )
         assertEquals(JsonNull, intervalUpdate.getValue("timeoutMinutes"))
+        assertEquals("false", intervalUpdate.getValue("sameConversation").jsonPrimitive.content)
+        assertEquals(JsonNull, intervalUpdate.getValue("pushLine"))
+        assertEquals(JsonNull, intervalUpdate.getValue("modelSelection"))
 
         assertEquals(
             mapOf("enabled" to "true"),
