@@ -21,7 +21,7 @@ class PhonePushMessageTest {
         assertEquals("scout", message.frame.botId)
         assertEquals("th_second", message.frame.threadId)
         assertEquals("", message.frame.body)
-        assertEquals(data["tag"], NotificationMapping.dedupeId(message.frame, message.sequence))
+        assertEquals(data["tag"], NotificationMapping.notificationTag(message.frame, message.sequence))
     }
 
     @Test
