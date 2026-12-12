@@ -83,6 +83,8 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.openmausbot.companion.R
+import com.openmausbot.companion.core.Instance
+import com.openmausbot.companion.core.ModelSelection
 import com.openmausbot.companion.core.Routine
 import com.openmausbot.companion.core.RoutineRunAvailability
 import com.openmausbot.companion.core.RoutineRunLocation
@@ -126,6 +128,12 @@ internal fun RoutineEditorSheet(
 
     var name by rememberSaveable { mutableStateOf(seed?.name ?: "") }
     var prompt by rememberSaveable { mutableStateOf(seed?.prompt ?: "") }
+    var pushLine by rememberSaveable { mutableStateOf(seed?.pushLine.orEmpty()) }
+    var sameConversation by rememberSaveable { mutableStateOf(seed?.sameConversation ?: true) }
+    var modelParts by rememberSaveable {
+        mutableStateOf(seed?.modelSelection?.let { arrayListOf(it.instanceId, it.model, it.effort.orEmpty()) })
+    }
+    val modelSelection = modelParts?.let { ModelSelection(it[0], it[1], it[2].ifEmpty { null }) }
     val originalAdditionalBots = seed?.botIds.orEmpty().filter { it != seed?.botId }
     var agent by rememberSaveable(stateSaver = AgentChoiceSaver) {
         mutableStateOf(AgentChoice(seed?.botId.orEmpty(), additionalBots = originalAdditionalBots))
@@ -180,7 +188,8 @@ internal fun RoutineEditorSheet(
     var newIntervalTimeoutApplied by rememberSaveable { mutableStateOf(seed != null) }
     var advancedExpanded by rememberSaveable {
         mutableStateOf(
-            seed?.timeoutMinutes?.let { it != RoutineRules.DEFAULT_INTERVAL_TIMEOUT } ?: false,
+            seed?.modelSelection != null || !seed?.pushLine.isNullOrEmpty() ||
+                (seed?.timeoutMinutes?.let { it != RoutineRules.DEFAULT_INTERVAL_TIMEOUT } ?: false),
         )
     }
     var saving by remember { mutableStateOf(false) }
@@ -206,6 +215,12 @@ internal fun RoutineEditorSheet(
 
     val cloudSelectable = RoutineRules.cloudSelectable(availability, runOn)
     val intervalMinutes = RoutineRules.intervalMinutes(intervalMinutesText)
+    val canKeepConversation = (kind == RoutineSchedule.Kind.DAILY || kind == RoutineSchedule.Kind.INTERVAL) &&
+        agent.additionalBots.isEmpty() && (seed == null ||
+            (seed.target == "bot" && !seed.useLentComputer && seed.deliver == null))
+    val canEditPushLine = seed?.deliver != "brief"
+    val modelBot = bots.firstOrNull { it.id == agent.botId }
+        ?.takeIf { agent.additionalBots.isEmpty() && (seed == null || seed.target == "bot") }
     val canSave = RoutineRules.canSave(
         saving = saving,
         kind = kind,
@@ -253,7 +268,10 @@ internal fun RoutineEditorSheet(
                     bots = bots,
                     selected = agent.botId,
                     enabled = !saving,
-                    onSelect = { agent = agent.choose(it) },
+                    onSelect = {
+                        if (seed == null && it != agent.botId) modelParts = null
+                        agent = agent.choose(it)
+                    },
                 )
                 if (seed?.allowsSeveralBots != false && (bots.size > 1 || agent.additionalBots.isNotEmpty())) {
                     TextButton(onClick = { additionalBotsExpanded = !additionalBotsExpanded }) {
@@ -522,6 +540,42 @@ internal fun RoutineEditorSheet(
                 )
                 if (advancedExpanded) {
                     TimeoutPicker(value = timeoutMinutes, enabled = !saving, onSelect = { timeoutMinutes = it })
+                    if (canKeepConversation) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().heightIn(min = MIN_TOUCH_TARGET)
+                                .toggleable(sameConversation, enabled = !saving, role = Role.Checkbox) {
+                                    sameConversation = it
+                                },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Checkbox(checked = sameConversation, onCheckedChange = null)
+                            Text("Keep one conversation")
+                        }
+                    }
+                    if (modelBot != null) {
+                        var instances by remember { mutableStateOf<List<Instance>>(emptyList()) }
+                        LaunchedEffect(session) { instances = session.modelInstances() }
+                        RoutineModelFields(modelBot.modelSelection, modelSelection, instances, !saving) { selection ->
+                            modelParts = selection?.let { arrayListOf(it.instanceId, it.model, it.effort.orEmpty()) }
+                        }
+                    }
+                    if (canEditPushLine) {
+                        OutlinedTextField(
+                            value = pushLine,
+                            onValueChange = { text ->
+                                val end = text.offsetByCodePoints(
+                                    0, minOf(text.codePointCount(0, text.length), RoutineRules.PUSH_LINE_LIMIT),
+                                )
+                                pushLine = text.substring(0, end)
+                            },
+                            label = { Text("Words for the phone alert") },
+                            supportingText = { Text("This line can appear on the lock screen.") },
+                            enabled = !saving,
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             }
         }
@@ -568,6 +622,15 @@ internal fun RoutineEditorSheet(
                             botIds = if (agent.additionalBots == originalAdditionalBots) null
                                 else if (agent.additionalBots.isEmpty()) emptyList()
                                 else listOf(agent.botId) + agent.additionalBots,
+                            sameConversation = when {
+                                canKeepConversation -> sameConversation
+                                seed?.sameConversation == true &&
+                                    (kind == RoutineSchedule.Kind.ONCE || agent.additionalBots.isNotEmpty()) -> false
+                                else -> null
+                            },
+                            pushLine = pushLine.takeIf { canEditPushLine && it != seed?.pushLine.orEmpty() },
+                            modelSelection = modelSelection.takeIf { modelBot != null && it != seed?.modelSelection },
+                            clearModelSelection = modelBot != null && modelSelection == null && seed?.modelSelection != null,
                         )
                         saving = true
                         saveError = null
