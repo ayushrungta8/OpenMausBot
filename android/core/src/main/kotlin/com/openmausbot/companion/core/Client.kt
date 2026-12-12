@@ -1171,6 +1171,12 @@ class CompanionClient(
             put("prompt", input.prompt)
             put("botId", input.botId)
             input.botIds?.let { ids -> put("botIds", JsonArray(ids.map(::JsonPrimitive))) }
+            input.sameConversation?.let { put("sameConversation", it) }
+            input.pushLine?.let { put("pushLine", if (it.isBlank()) JsonNull else JsonPrimitive(it)) }
+            val selection = input.modelSelection
+            if (selection != null) {
+                put("modelSelection", CompanionJson.encodeToJsonElement(ModelSelection.serializer(), selection))
+            } else if (input.clearModelSelection) put("modelSelection", JsonNull)
             put("runOn", input.runOn)
             input.enabled?.let { put("enabled", it) }
             put("schedule", buildJsonObject {

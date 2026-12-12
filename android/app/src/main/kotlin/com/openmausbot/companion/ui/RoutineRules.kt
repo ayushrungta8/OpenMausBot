@@ -1,5 +1,6 @@
 package com.openmausbot.companion.ui
 
+import com.openmausbot.companion.core.ModelSelection
 import com.openmausbot.companion.core.Routine
 import com.openmausbot.companion.core.RoutineInput
 import com.openmausbot.companion.core.RoutineRun
@@ -16,8 +17,7 @@ import java.util.Locale
  * Tasks & Routines, as rules — the decision half of
  * `ios/App/TasksRoutinesView.swift`.
  *
- * A task is one conversation and result; a routine runs with fresh context and
- * collects results in one thread. No cron syntax reaches the phone, and the two
+ * A task is one conversation and result. No cron syntax reaches the phone, and the two
  * operations not on the paired allowlist — webhook management, and cancel/seen on a run —
  * have no representation here at all.
  */
@@ -27,6 +27,7 @@ object RoutineRules {
 
     /** `String(prompt.trimming….prefix(20_000))`. */
     const val PROMPT_LIMIT: Int = 20_000
+    const val PUSH_LINE_LIMIT: Int = 100
 
     /** Kept on requests for compatibility with desktop builds that still require the field. */
     const val LEGACY_DURATION_MINUTES: Int = 30
@@ -333,6 +334,10 @@ object RoutineRules {
         durationMinutes: Int,
         timeoutMinutes: Int? = null,
         botIds: List<String>? = null,
+        sameConversation: Boolean? = null,
+        pushLine: String? = null,
+        modelSelection: ModelSelection? = null,
+        clearModelSelection: Boolean = false,
     ): RoutineInput {
         require(validTimeout(timeoutMinutes)) {
             "Timeout must be empty or a whole number from 5 to 240"
@@ -348,6 +353,10 @@ object RoutineRules {
             timeoutMinutes = timeoutMinutes,
             clearTimeout = timeoutMinutes == null,
             botIds = botIds,
+            sameConversation = sameConversation,
+            pushLine = pushLine,
+            modelSelection = modelSelection,
+            clearModelSelection = clearModelSelection,
         )
     }
 }

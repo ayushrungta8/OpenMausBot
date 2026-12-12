@@ -1,6 +1,8 @@
 package com.openmausbot.companion.core
 
 import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -33,5 +35,24 @@ class CompanionServerIntegrationTest {
         }
         val pushStatus = client.pushDeviceStatus()["push"]?.jsonPrimitive?.content
         assertTrue(pushStatus in setOf("off", "no-account"), "Unexpected fixture push status: $pushStatus")
+
+        val draft = RoutineInput(
+            name = "Fixture routine",
+            prompt = "Check the test fixture",
+            botId = botId,
+            enabled = false,
+            schedule = RoutineSchedule.daily("08:00", listOf(1)),
+            pushLine = "Fixture report ready",
+        )
+        val routine = client.createRoutine(draft)
+        try {
+            assertTrue(routine.sameConversation)
+            assertEquals("Fixture report ready", routine.pushLine)
+            val updated = client.updateRoutine(routine.id, draft.copy(sameConversation = false, pushLine = ""))
+            assertFalse(updated.sameConversation)
+            assertEquals(null, updated.pushLine)
+        } finally {
+            client.deleteRoutine(routine.id)
+        }
     }
 }
