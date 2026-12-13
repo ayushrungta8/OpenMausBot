@@ -899,6 +899,7 @@ private fun LoadedChat(
                                 openThread = ::openThread,
                             )
                             is TranscriptRow.ActivityRun -> ActivityRunChip(message.items, ::openThread)
+                            is TranscriptRow.Plan -> TurnPlanCard(message, active = chat.busy && message.latestTurn)
                             is TranscriptRow.AssistantTurn -> AssistantTurnChip(
                                 turn = message,
                                 chat = chat,
