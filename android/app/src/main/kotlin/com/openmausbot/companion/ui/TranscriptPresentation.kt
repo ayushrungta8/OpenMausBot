@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -44,6 +45,7 @@ import com.openmausbot.companion.core.Chat
 import com.openmausbot.companion.core.DisplayedMessageAttachment
 import com.openmausbot.companion.core.DownloadedFile
 import com.openmausbot.companion.core.Message
+import com.openmausbot.companion.core.PlanMark
 import com.openmausbot.companion.core.ThreadRef
 import com.openmausbot.companion.core.TranscriptRow
 import com.openmausbot.companion.core.WebhookMessageContent
@@ -129,6 +131,62 @@ fun WebhookMessageBody(content: WebhookMessageContent, foreground: Color) {
                         payload, fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = foreground,
                         modifier = Modifier.heightIn(max = 180.dp).verticalScroll(rememberScrollState()),
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun TurnPlanCard(plan: TranscriptRow.Plan, active: Boolean) {
+    var expanded by remember(plan.id, active) { mutableStateOf(active) }
+    val colors = MaterialTheme.colorScheme
+    Column(
+        modifier = Modifier.fillMaxWidth()
+            .background(colors.surfaceContainer, RoundedCornerShape(18.dp))
+            .padding(horizontal = 12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = MIN_TOUCH_TARGET)
+                .clickable(role = Role.Button) { expanded = !expanded }
+                .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" },
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Plan", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            Text(plan.label, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            Icon(
+                if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                contentDescription = null,
+                tint = colors.onSurfaceVariant,
+            )
+        }
+        if (expanded) {
+            Column(
+                modifier = Modifier.padding(bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                plan.steps.forEach { step ->
+                    val done = step.mark == PlanMark.DONE
+                    val inProgress = step.mark == PlanMark.DOING && active
+                    val status = when {
+                        done -> "Done"
+                        inProgress -> "In progress"
+                        else -> "Pending"
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {
+                            stateDescription = status
+                        },
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (done) {
+                            Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                        } else {
+                            Text(if (inProgress) "◐" else "○", modifier = Modifier.size(18.dp))
+                        }
+                        Text(step.text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    }
                 }
             }
         }
