@@ -72,6 +72,7 @@ sealed interface TranscriptRow {
     fun containsMessage(messageId: String): Boolean = when (this) {
         is Single -> message.id == messageId
         is ActivityRun -> items.any { it.id == messageId }
+        is Plan -> updates.any { it.id == messageId }
         is AssistantTurn -> items.any { it.id == messageId }
     }
 
@@ -90,6 +91,14 @@ sealed interface TranscriptRow {
         override val id: String get() = "run.${head.id}"
         override val endAt: Double get() = items.last().at
         val running: Boolean get() = items.any { it.tool?.ok == null }
+    }
+
+    data class Plan(val updates: List<Message>, val steps: List<PlanStep>, val latestTurn: Boolean) : TranscriptRow {
+        override val head: Message get() = updates.first()
+        override val id: String get() = "plan.${head.id}"
+        override val endAt: Double get() = head.at
+        val done: Int get() = steps.count { it.mark == PlanMark.DONE }
+        val label: String get() = "${done} of ${steps.size} steps done"
     }
 
     data class AssistantTurn(val turnId: String, val items: List<Message>, val elapsed: Double) : TranscriptRow {
@@ -124,6 +133,7 @@ fun rosterPreview(messages: List<Message>, detail: ActivityDetail): String =
         is TranscriptRow.Single -> previewText(last.message)
         is TranscriptRow.ActivityRun ->
             "${if (last.running) "Running" else "Ran"} ${last.items.size} steps"
+        is TranscriptRow.Plan -> "Plan · ${last.label}"
         is TranscriptRow.AssistantTurn -> last.label
     }
 
@@ -185,6 +195,9 @@ fun transcriptRows(messages: List<Message>, detail: ActivityDetail): List<Transc
             narration.getOrPut(turnId) { mutableListOf() }.add(message)
         }
     }
+    val plans = if (detail == ActivityDetail.HIDDEN) emptyList() else transcriptPlans(messages)
+    val plansByAnchor = plans.associateBy { it.head.id }
+    plans.forEach { plan -> hiddenIds.addAll(plan.updates.map { it.id }) }
     return buildList {
         val run = mutableListOf<Message>()
         fun flush() {
@@ -198,8 +211,12 @@ fun transcriptRows(messages: List<Message>, detail: ActivityDetail): List<Transc
 
         messages.forEach { message ->
             if (message.kind == Message.Kind.DIGEST) return@forEach
+            val plan = plansByAnchor[message.id]
             val turn = folds[message.id]
-            if (turn != null) {
+            if (plan != null) {
+                flush()
+                add(plan)
+            } else if (turn != null) {
                 flush()
                 add(turn)
             } else if (message.id in hiddenIds || (detail == ActivityDetail.HIDDEN && isActivityReceipt(message))) {
