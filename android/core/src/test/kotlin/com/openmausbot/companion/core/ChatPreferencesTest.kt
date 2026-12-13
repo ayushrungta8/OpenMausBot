@@ -97,6 +97,33 @@ class ChatPreferencesTest {
     }
 
     @Test
+    fun planReceiptsShareOneCardPerTurnAndUseTheLatestChecklist() {
+        fun plan(id: String, turn: String, name: String, input: String) = activity(id).copy(
+            turnId = turn,
+            tool = ToolActivity(name = name, input = input),
+        )
+        val first = plan("start", "one", "update_plan", "- [ ] Read requirements")
+        val latest = plan("update", "one", "TodoWrite", "- [x] Read requirements\n- [~] Run tests")
+        val next = plan("next", "two", "Plan: 0 of 1 done", "- [ ] Make a backup")
+        val stopped = activity("stop", ok = false).copy(
+            turnId = "two", tool = ToolActivity(name = "stopped: Stopped", ok = false),
+        )
+        val malformed = plan("raw", "three", "update_plan", "An unsupported preview")
+        val messages = listOf(first, text("note"), latest, next, stopped, malformed)
+        val rows = transcriptRows(messages, ActivityDetail.REDUCED)
+        assertEquals(listOf("plan.start", "note", "plan.next", "stop", "raw"), rows.map { it.id })
+        val firstCard = assertIs<TranscriptRow.Plan>(rows[0])
+        assertEquals(listOf(PlanMark.DONE, PlanMark.DOING), firstCard.steps.map { it.mark })
+        assertEquals("1 of 2 steps done", firstCard.label)
+        assertTrue(firstCard.containsMessage("update"))
+        assertFalse(firstCard.latestTurn)
+        val nextCard = assertIs<TranscriptRow.Plan>(rows[2])
+        assertFalse(nextCard.latestTurn)
+        assertEquals(listOf("note"), transcriptRows(messages, ActivityDetail.HIDDEN).map { it.id })
+        assertTrue(assertIs<TranscriptRow.Plan>(transcriptRows(messages.take(4), ActivityDetail.FULL).last()).latestTurn)
+    }
+
+    @Test
     fun quickRepliesRoundTripAndDistinguishEmptyListFromEmptyStore() {
         val mine = listOf(
             QuickReply(title = "Deploy", prompt = "Deploy to staging", icon = "send"),

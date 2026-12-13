@@ -146,6 +146,7 @@ data class ToolActivity(
      * the command to run by hand. Older computers omit it.
      */
     val claudeUpdate: Boolean? = null,
+    val input: String? = null,
 )
 
 /**
