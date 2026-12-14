@@ -69,8 +69,17 @@ jobs:
       - name: Assemble the release variant
         env:
           OMB_ANDROID_RELEASE_VERSION: ${{ inputs.release_version }}
+          GOOGLE_SERVICES_BASE64: ${{ secrets.OMB_ANDROID_GOOGLE_SERVICES_BASE64 }}
         working-directory: android
-        run: ./gradlew --no-daemon --max-workers=2 :app:assembleRelease
+        run: |
+          if [[ -n "$GOOGLE_SERVICES_BASE64" ]]; then
+            umask 077
+            google_services="$(mktemp)"
+            trap 'rm -f "$google_services"' EXIT
+            printf '%s' "$GOOGLE_SERVICES_BASE64" | base64 --decode > "$google_services"
+            export OPENMAUS_GOOGLE_SERVICES="$google_services"
+          fi
+          ./gradlew --no-daemon --max-workers=2 :app:assembleRelease
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: unsigned-android-release
