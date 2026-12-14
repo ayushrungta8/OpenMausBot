@@ -259,6 +259,32 @@ function routineFields(args: Json): { fields: Json; error?: string } {
   if (args.clear_timeout === true && timeoutMinutes != null) {
     return { fields, error: "Choose timeout_minutes or clear_timeout, not both." };
   }
+  if (args.clear_model != null && typeof args.clear_model !== "boolean") {
+    return { fields, error: "clear_model must be true or false." };
+  }
+  if (args.clear_model === true && args.model_selection != null) {
+    return { fields, error: "Choose model_selection or clear_model, not both." };
+  }
+  if (args.model_selection !== undefined && args.model_selection !== null) {
+    const selection = jsonRecord(args.model_selection) ? args.model_selection : null;
+    if (!selection || typeof selection.instanceId !== "string" || !selection.instanceId.trim()
+      || typeof selection.model !== "string" || !selection.model.trim()) {
+      return { fields, error: "model_selection needs instanceId and model, as list_models gives them." };
+    }
+    if ((selection.effort !== undefined && (typeof selection.effort !== "string" || !selection.effort.trim()))
+      || (selection.variant !== undefined && (typeof selection.variant !== "string" || !selection.variant.trim()))) {
+      return { fields, error: "model_selection effort and variant must be non-empty strings when supplied." };
+    }
+    if (selection.effort !== undefined && selection.variant !== undefined) {
+      return { fields, error: "Choose either effort or variant in model_selection, not both." };
+    }
+    const clean: Json = { instanceId: selection.instanceId.trim(), model: selection.model.trim() };
+    if (typeof selection.effort === "string" && selection.effort.trim()) clean.effort = selection.effort.trim();
+    if (typeof selection.variant === "string" && selection.variant.trim()) clean.variant = selection.variant.trim();
+    fields.modelSelection = clean;
+  } else if (args.clear_model === true) {
+    fields.modelSelection = null;
+  }
   const script = scriptField(args);
   if (typeof script === "string") return { fields, error: script };
   if (script !== undefined) fields.script = script;
@@ -476,6 +502,7 @@ async function listEvents(args: Json, context: ToolCallContext): Promise<ToolCal
 }
 
 async function createTrigger(args: Json, forBotId: string | undefined, context: ToolCallContext): Promise<ToolCallResult> {
+  if (args.clear_model === true) return { text: "clear_model applies only to action=update.", isError: true };
   const when = args.when;
   if (when !== "schedule" && when !== "webhook" && when !== "app_event" && when !== "limit_reset") return { text: `trigger action=create needs when: "schedule", "app_event", "webhook" or "limit_reset".${TAKES()}`, isError: true };
   if (when !== "limit_reset") {
@@ -501,12 +528,14 @@ async function createTrigger(args: Json, forBotId: string | undefined, context: 
       ...(typeof args.account === "string" && args.account.trim() ? { account: args.account.trim() } : {}),
       ...(fields.filter ? { filter: fields.filter } : {}), ...(fields.config ? { config: fields.config } : {}), ...(fields.runOn ? { runOn: fields.runOn } : {}),
       ...(fields.sameConversation !== undefined ? { sameConversation: fields.sameConversation } : {}),
+      ...(fields.modelSelection ? { modelSelection: fields.modelSelection } : {}),
     };
     return request({ action: "create", kind: "app", trigger, ...(forBotId ? { forBotId } : {}) }, context, `Created the app-event trigger “${String(fields.name)}”`);
   }
   if (when === "limit_reset") {
     const misplaced = ["schedule", "webhook_event_types", "webhook_payload_filter", "run_on_startup", "runOnStartup"].find((key) => args[key] !== undefined && args[key] !== null);
     if (misplaced) return { text: `A limit-reset trigger runs when the engine's limit resets, so it takes no ${misplaced}.`, isError: true };
+    if (fields.modelSelection) return { text: "A limit-reset trigger continues its conversation on that conversation's model.", isError: true };
     const timing = limitResetSchedule(args.engine, args.repeat);
     if (timing.error) return { text: timing.error, isError: true };
     const { eventTypes: _unused, payloadFilter: _unusedFilter, ...routine } = fields;
@@ -525,6 +554,7 @@ async function createTrigger(args: Json, forBotId: string | undefined, context: 
   if (misplaced) return { text: `A webhook trigger fires when its link is called, so it takes no ${misplaced}.`, isError: true };
   const webhook = { name: fields.name, instructions: fields.instructions, ...(fields.runOn ? { runOn: fields.runOn } : {}), ...(fields.eventTypes ? { eventTypes: fields.eventTypes } : {}),
     ...(fields.payloadFilter ? { payloadFilter: fields.payloadFilter } : {}),
-    ...(fields.sameConversation !== undefined ? { sameConversation: fields.sameConversation } : {}) };
+    ...(fields.sameConversation !== undefined ? { sameConversation: fields.sameConversation } : {}),
+    ...(fields.modelSelection ? { modelSelection: fields.modelSelection } : {}) };
   return request({ action: "create", kind: "webhook", webhook, ...(forBotId ? { forBotId } : {}) }, context, `Created ${label}`);
 }

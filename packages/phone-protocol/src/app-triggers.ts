@@ -127,9 +127,13 @@ export interface AppTriggerDefinition {
   runOn?: RoutineRunOn;
   /** Each run continues the automation's previous run conversation. */
   sameConversation?: boolean;
+  /** Optional model override for this automation; missing means the bot's own model. */
+  modelSelection?: ModelSelection;
 }
 
-export type AppTriggerChange = Partial<Pick<AppTriggerDefinition, "name" | "instructions" | "filter" | "config" | "runOn" | "sameConversation">>;
+export type AppTriggerChange = Partial<Pick<AppTriggerDefinition, "name" | "instructions" | "filter" | "config" | "runOn" | "sameConversation">> & {
+  modelSelection?: ModelSelection | null;
+};
 
 export type AppTriggerRequestOperation =
   | { action: "create"; trigger: AppTriggerDefinition; forBot?: { botId: string; name: string } }
@@ -149,7 +153,7 @@ export interface AppTriggerRequestCardData {
     name: string;
     /** The automation's revision right after the change; Undo refuses once it moved. */
     appliedUpdatedAt?: number;
-    before?: { name: string; prompt: string; runOn: RoutineRunOn; enabled: boolean; filter?: AppTriggerFilter; config: Record<string, unknown>; sameConversation?: boolean };
+    before?: { name: string; prompt: string; runOn: RoutineRunOn; enabled: boolean; filter?: AppTriggerFilter; config: Record<string, unknown>; sameConversation?: boolean; modelSelection?: ModelSelection };
   };
 }
 

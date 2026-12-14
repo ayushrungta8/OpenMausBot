@@ -187,3 +187,40 @@ describe("a schedule's script in the trigger tool", () => {
     expect(calls).toEqual([]);
   });
 });
+
+describe("model_selection and clear_model in the trigger tool", () => {
+  it("forwards model_selection on create and update, and clear_model on update", async () => {
+    const { calls, context: ctx } = context();
+    const model = { instanceId: "claude", model: "claude-haiku-4-5", effort: "low" };
+    await callTool("trigger", { action: "create", when: "schedule", name: "Sweep", instructions: "Sweep mail.", schedule: { type: "daily", time: "09:00" }, model_selection: model }, ctx);
+    expect(calls[0]!.body).toMatchObject({ action: "create", kind: "schedule", routine: { modelSelection: model } });
+
+    await callTool("trigger", { action: "create", when: "webhook", name: "Hook", instructions: "Review.", model_selection: model }, ctx);
+    expect(calls[1]!.body).toMatchObject({ action: "create", kind: "webhook", webhook: { modelSelection: model } });
+
+    await callTool("trigger", { action: "create", when: "app_event", name: "Mail", instructions: "Draft.", app: "gmail", event: "GMAIL_NEW_GMAIL_MESSAGE", model_selection: model }, ctx);
+    expect(calls[2]!.body).toMatchObject({ action: "create", kind: "app", trigger: { modelSelection: model } });
+
+    await callTool("trigger", { action: "update", trigger_id: "t-1", model_selection: { instanceId: "codex", model: "gpt-5" } }, ctx);
+    expect(calls[3]!.body).toMatchObject({ action: "update", triggerId: "t-1", changes: { modelSelection: { instanceId: "codex", model: "gpt-5" } } });
+
+    await callTool("trigger", { action: "update", trigger_id: "t-1", clear_model: true }, ctx);
+    expect(calls[4]!.body).toMatchObject({ action: "update", triggerId: "t-1", changes: { modelSelection: null } });
+  });
+
+  it("refuses invalid model_selection, clear_model on create, and model_selection on limit_reset", async () => {
+    const { calls, context: ctx } = context();
+    const text = async (args: Record<string, unknown>) => (await callTool("trigger", args, ctx)).text;
+    expect(await text({ action: "create", when: "schedule", name: "A", instructions: "B", schedule: { type: "daily", time: "09:00" }, clear_model: true }))
+      .toContain("clear_model applies only to action=update");
+    expect(await text({ action: "create", when: "limit_reset", name: "A", instructions: "B", model_selection: { instanceId: "claude", model: "claude-haiku-4-5" } }))
+      .toContain("continues its conversation");
+    expect(await text({ action: "update", trigger_id: "t-1", model_selection: { instanceId: "claude", model: "x" }, clear_model: true }))
+      .toContain("not both");
+    expect(await text({ action: "update", trigger_id: "t-1", model_selection: { instanceId: "claude", model: "x", effort: "low", variant: "fast" } }))
+      .toContain("not both");
+    expect(await text({ action: "update", trigger_id: "t-1", model_selection: { instanceId: "claude" } }))
+      .toContain("needs instanceId and model");
+    expect(calls).toEqual([]);
+  });
+});

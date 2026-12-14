@@ -34,6 +34,7 @@ export function restorePatch(before: RoutineRequestSnapshot, now: number): Parti
     continuity: before.continuity === true, sameConversation: before.sameConversation === true,
     overlap: before.overlap ?? "skip",
     runOnStartup: before.runOnStartup === true,
+    modelSelection: before.modelSelection ?? null,
     // A snapshot never holds a script (a routine with one gets no Undo): one added since goes.
     script: null,
   };
