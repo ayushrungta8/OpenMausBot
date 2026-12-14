@@ -72,25 +72,29 @@ private val releaseKeystore: java.io.File? = when {
 // code the Play Store has already accepted.
 private val appVersionName = "1.5.0"
 
-private val previewFirebaseResources = providers.environmentVariable("OPENMAUS_PREVIEW_GOOGLE_SERVICES")
-    .orNull?.let { path ->
-        val config = JsonSlurper().parse(file(path)) as Map<*, *>
-        val project = config["project_info"] as Map<*, *>
-        val clients = (config["client"] as List<*>).filterIsInstance<Map<*, *>>()
-        val client = clients.single { entry ->
-            val info = entry["client_info"] as Map<*, *>
-            val android = info["android_client_info"] as Map<*, *>
-            android["package_name"] == "com.openmausbot.companion.preview"
-        }
-        val clientInfo = client["client_info"] as Map<*, *>
-        val apiKey = (client["api_key"] as List<*>).first() as Map<*, *>
-        mapOf(
-            "google_app_id" to (clientInfo["mobilesdk_app_id"] as String),
-            "google_api_key" to (apiKey["current_key"] as String),
-            "gcm_defaultSenderId" to (project["project_number"] as String),
-            "project_id" to (project["project_id"] as String),
-        )
-    }.orEmpty()
+private val googleServicesFile = providers.environmentVariable("OPENMAUS_GOOGLE_SERVICES").orNull
+    ?: providers.environmentVariable("OPENMAUS_PREVIEW_GOOGLE_SERVICES").orNull
+    ?: rootProject.file("app/google-services.json").takeIf { it.isFile }?.absolutePath
+
+private fun firebaseResources(packageName: String): Map<String, String> {
+    val path = googleServicesFile ?: return emptyMap()
+    val config = JsonSlurper().parse(file(path)) as Map<*, *>
+    val project = config["project_info"] as Map<*, *>
+    val clients = (config["client"] as List<*>).filterIsInstance<Map<*, *>>()
+    val client = clients.singleOrNull { entry ->
+        val info = entry["client_info"] as Map<*, *>
+        val android = info["android_client_info"] as Map<*, *>
+        android["package_name"] == packageName
+    } ?: return emptyMap()
+    val clientInfo = client["client_info"] as Map<*, *>
+    val apiKey = (client["api_key"] as List<*>).first() as Map<*, *>
+    return mapOf(
+        "google_app_id" to (clientInfo["mobilesdk_app_id"] as String),
+        "google_api_key" to (apiKey["current_key"] as String),
+        "gcm_defaultSenderId" to (project["project_number"] as String),
+        "project_id" to (project["project_id"] as String),
+    )
+}
 
 // Play orders uploads by `versionCode` alone and refuses one it has already
 // seen, so the code has to rise whenever the name does — and rise in the
@@ -155,7 +159,7 @@ android {
             // Reuse Gradle's local debug key; this package installs alongside
             // the separately signed release and keeps its own pairing/data.
             signingConfig = signingConfigs.getByName("debug")
-            previewFirebaseResources.forEach { (name, value) ->
+            firebaseResources("com.openmausbot.companion.preview").forEach { (name, value) ->
                 resValue("string", name, value)
             }
         }
@@ -164,6 +168,9 @@ android {
             // Null whenever no signing material was supplied — the unsigned
             // handover build — and the "release" config whenever it was.
             signingConfig = signingConfigs.findByName("release")
+            firebaseResources("com.openmausbot.companion.ayush").forEach { (name, value) ->
+                resValue("string", name, value)
+            }
 
             // R8 is off deliberately, and this line says so rather than letting
             // the default imply it.
@@ -245,7 +252,7 @@ androidComponents {
 
 dependencies {
     implementation(project(":core"))
-    add("previewImplementation", "com.google.firebase:firebase-messaging:25.0.1")
+    implementation("com.google.firebase:firebase-messaging:25.0.1")
 
     val composeBom = platform("androidx.compose:compose-bom:2025.10.01")
     implementation(composeBom)
