@@ -4,7 +4,8 @@ import { relayLink, type LiveEventSourceLike } from "./relay-server";
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 export function isDirectWebBrowser(): boolean {
-  return typeof window !== "undefined" && typeof WebSocket === "function" && !window.ogb?.platform && !relayLink()
+  return typeof window !== "undefined" && typeof WebSocket === "function"
+    && (!window.ogb?.platform || window.ogb.thinClient === true) && !relayLink()
     && !LOOPBACK_HOSTS.has(window.location?.hostname ?? "");
 }
 
