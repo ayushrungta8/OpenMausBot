@@ -2,7 +2,6 @@ import { instructionsUpdateRefusal } from "./automation-instructions.ts";
 import { requestScript, scriptCadenceLine, scriptCardSection, scriptNeedsApproval, withoutSavedScript } from "./routine-request-script.ts";
 import { asSchedule, restorePatch } from "./routine-request-restore.ts";
 import type { RoutineScript } from "../shared/routines.ts";
-import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { routineRunLimits } from "./routine-run-limits.ts";
 import { formatInstant, routineCronText } from "./routine-cron-text.ts";
@@ -12,13 +11,16 @@ import { normalizeCronSchedule, nextCronRuns } from "../shared/routine-schedule.
 import { newId } from "./contracts.ts";
 import { UNDO_STALE, type DirectApply, type DirectApplyCheck } from "./direct-apply.ts";
 import { redactSecretsInText } from "./redact.ts";
-import { parseJson, schemaIssue, type JsonObject, type JsonValue } from "./schema.ts";
+import { schemaIssue } from "./schema.ts";
 import {
-  ENGINE_ID, intervalWindowMinutes, jsonObjectSchema, MAX_DATE_MS, ROUTINE_ID, routineProposalSchema, routineRequestCardDataSchema, storedScheduleSchema,
+  ENGINE_ID, intervalWindowMinutes, MAX_DATE_MS, ROUTINE_ID, routineProposalSchema, routineRequestCardDataSchema, storedScheduleSchema,
   storedSnapshotSchema, storedUndoSchema, TIME, type ParsedRoutineProposal, type RoutineToolChangesInput, type RoutineToolDefinitionInput,
   type RoutineToolScheduleInput,
 } from "./routine-request-schemas.ts";
-import { runsOnce } from "../shared/limit-reset.ts"; import { keepsOneConversationByDefault } from "./routine-input.ts";
+import { runsOnce } from "../shared/limit-reset.ts";
+import { keepsOneConversationByDefault, type RoutineModelChecks } from "./routine-input.ts";
+import { ROUTINE_REQUEST_FINGERPRINT_VERSION, routineRequestFingerprint } from "./routine-request-fingerprint.ts";
+import { routineModelRequestRefusal } from "./routine-request-model.ts";
 import { limitResetOccurrence, noFutureResumeMessage } from "./routine-schedules.ts"; import { heldRoutineOf, routineOf, routineWhereOf } from "./routine-list.ts";
 import {
   intervalHasRestrictions,
@@ -62,7 +64,7 @@ const ACTION_COPY = {
   run_now: { title: "Run now", detail: "Run routine now" },
   delete: { title: "Delete", detail: "Delete routine" },
 } as const satisfies Record<RoutineRequestOperation["action"], { title: string; detail: string }>;
-const ROUTINE_REQUEST_FINGERPRINT_VERSION = 1 as const;
+export { routineRequestFingerprint } from "./routine-request-fingerprint.ts";
 
 export type { RoutineProposalInput, RoutineToolChangesInput, RoutineToolDefinitionInput, RoutineToolScheduleInput } from "./routine-request-schemas.ts";
 
@@ -121,6 +123,7 @@ export interface RoutineRequestServiceOptions {
   /** Re-authorizes a cross-bot target at propose and confirm time: the card can outlive the target's section. */
   validateTarget?: (proposerBotId: string, target: { botId: string; name: string }) => string | null;
   engines?: LimitResetEngines; /** The computer the person chose for a chat, which a routine made there keeps. */ chatComputer?: (botId: string, threadId: string) => RoutineInput["computer"];
+  modelChecks?: RoutineModelChecks;
 }
 
 export interface ProposeRoutineRequestArgs {
@@ -366,10 +369,14 @@ function normalizeScheduleChanges(
 
 function normalizeDefinition(input: RoutineToolDefinitionInput, now: number, ownEngine?: string): RoutineRequestDefinition {
   const timeoutMinutes = timeout(input.timeoutMinutes);
+  const schedule = normalizeSchedule(input.schedule, now, ownEngine);
+  if (input.modelSelection && schedule.type === "limit_reset") {
+    throw new RoutineRequestError("A limit-reset routine continues its conversation on that conversation's model");
+  }
   return {
     name: text(input.name, "name", 80),
     instructions: text(input.instructions, "instructions", 20_000),
-    schedule: normalizeSchedule(input.schedule, now, ownEngine),
+    schedule,
     runOn: runOn(input.runOn),
     durationMinutes: duration(input.durationMinutes),
     ...(timeoutMinutes == null ? {} : { timeoutMinutes }),
@@ -377,6 +384,7 @@ function normalizeDefinition(input: RoutineToolDefinitionInput, now: number, own
     ...(input.overlap === "queue" ? { overlap: "queue" as const } : {}),
     ...(input.runOnStartup === true ? { runOnStartup: true } : {}),
     ...(input.script ? { script: requestScript(input.script) } : {}),
+    ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
   };
 }
 
@@ -392,6 +400,7 @@ function normalizeChanges(input: RoutineToolChangesInput, now: number, ownEngine
   if (input.overlap !== undefined) changes.overlap = input.overlap;
   if (input.runOnStartup !== undefined) changes.runOnStartup = input.runOnStartup === true;
   if (input.script !== undefined) changes.script = input.script === null ? null : requestScript(input.script, kept);
+  if (input.modelSelection !== undefined) changes.modelSelection = input.modelSelection;
   return changes;
 }
 
@@ -598,9 +607,10 @@ function effectiveDefinition(operation: RoutineRequestOperation, manager: Routin
     ...(existing.continuity ? { continuity: true } : {}), ...(existing.sameConversation ? { sameConversation: true } : {}),
     ...(existing.overlap ? { overlap: existing.overlap } : {}),
     ...(existing.runOnStartup ? { runOnStartup: true } : {}),
+    ...(existing.modelSelection ? { modelSelection: existing.modelSelection } : {}),
   };
   if (operation.action !== "update") return base;
-  const { schedule, timeoutMinutes, script, ...changes } = operation.changes;
+  const { schedule, timeoutMinutes, script, modelSelection, ...changes } = operation.changes;
   const merged: RoutineRequestDefinition = {
     ...base,
     ...changes,
@@ -609,6 +619,8 @@ function effectiveDefinition(operation: RoutineRequestOperation, manager: Routin
   };
   if (timeoutMinutes === null) delete merged.timeoutMinutes;
   else if (timeoutMinutes !== undefined) merged.timeoutMinutes = timeoutMinutes;
+  if (modelSelection === null) delete merged.modelSelection;
+  else if (modelSelection !== undefined) merged.modelSelection = modelSelection;
   if (runsOnce(merged.schedule)) delete merged.runOnStartup;
   return merged;
 }
@@ -681,6 +693,7 @@ function cardCopy(
         ? [`Next 3 runs (${plainTimeZone(scheduleTimeZone)}): ${nextCronRuns(definition.schedule, now, 3).map((at) => formatInstant(at, scheduleTimeZone)).join(" · ")}`]
         : []),
       `Runs on: ${destination}`,
+      ...(definition.modelSelection ? [`Model: ${definition.modelSelection.instanceId} / ${definition.modelSelection.model}${definition.modelSelection.effort ? ` (${definition.modelSelection.effort})` : definition.modelSelection.variant ? ` (${definition.modelSelection.variant})` : ""}`] : []),
       `Run limit: ${definition.timeoutMinutes === undefined ? "No limit" : `${definition.timeoutMinutes} minutes`}`,
       `Continuity: ${definition.sameConversation ? serverLine(language, "server.routines.card.conversationKept") : definition.continuity ? "Carries the previous run's report into the next run" : "Each run starts fresh"}`,
       `While busy: ${definition.overlap === "queue" ? "Queue one scheduled run; skip further occurrences until it starts" : "Skip overlapping scheduled occurrences"}`,
@@ -714,6 +727,7 @@ function inputFromDefinition(definition: RoutineRequestDefinition, botId: string
     ...(definition.overlap === "queue" ? { overlap: "queue" as const } : {}),
     ...(definition.runOnStartup ? { runOnStartup: true } : {}),
     ...(definition.script ? { script: definition.script } : {}),
+    ...(definition.modelSelection ? { modelSelection: definition.modelSelection } : {}),
   };
 }
 
@@ -733,36 +747,8 @@ function updateFromChanges(
   if (changes.overlap !== undefined) patch.overlap = changes.overlap;
   if (changes.runOnStartup !== undefined) patch.runOnStartup = changes.runOnStartup;
   if (changes.script !== undefined) patch.script = changes.script;
+  if (changes.modelSelection !== undefined) patch.modelSelection = changes.modelSelection;
   return patch;
-}
-
-function canonicalValue(value: JsonValue): JsonValue {
-  if (Array.isArray(value)) return value.map(canonicalValue);
-  const parsedObject = jsonObjectSchema.safeParse(value);
-  if (!parsedObject.success) return value;
-  const sorted: JsonObject = {};
-  for (const key of Object.keys(parsedObject.data).sort()) {
-    const child = parsedObject.data[key];
-    if (child !== undefined) sorted[key] = canonicalValue(child);
-  }
-  return sorted;
-}
-
-/** Bound to the card owner as well as the operation; sorted keys keep old receipts valid across refactors. */
-export function routineRequestFingerprint(
-  payload: Pick<RoutineRequestCardData, "version" | "requestId" | "botId" | "threadId" | "operation">,
-  messageId: string,
-): string {
-  const document = parseJson(JSON.stringify({
-    fingerprintVersion: ROUTINE_REQUEST_FINGERPRINT_VERSION,
-    cardVersion: payload.version,
-    requestId: payload.requestId,
-    messageId,
-    botId: payload.botId,
-    threadId: payload.threadId,
-    operation: payload.operation,
-  }));
-  return createHash("sha256").update(JSON.stringify(canonicalValue(document))).digest("hex");
 }
 
 function verifyManageSnapshot(
@@ -892,6 +878,7 @@ function routineSnapshot(routine: Routine, enabledOnly = false, deleting = false
     ...(!enabledOnly && routine.continuity ? { continuity: true } : {}), ...(!enabledOnly && routine.sameConversation ? { sameConversation: true } : {}),
     ...(!enabledOnly && routine.overlap === "queue" ? { overlap: "queue" as const } : {}),
     ...(!enabledOnly && routine.runOnStartup ? { runOnStartup: true } : {}), ...(deleting && routine.pushLine ? { pushLine: routine.pushLine } : {}),
+    ...(!enabledOnly && routine.modelSelection ? { modelSelection: routine.modelSelection } : {}),
     enabled: routine.enabled,
     ...(!enabledOnly && routine.target === "room-goal" ? { target: "room-goal" as const } : {}),
     ...(!enabledOnly && routine.groupId ? { groupId: routine.groupId } : {}),
@@ -912,6 +899,7 @@ export class RoutineRequestService {
   private readonly validateTarget?: RoutineRequestServiceOptions["validateTarget"];
   private readonly autoApply?: RoutineRequestServiceOptions["autoApply"];
   private readonly engines?: LimitResetEngines; private readonly chatComputer?: RoutineRequestServiceOptions["chatComputer"];
+  private readonly modelChecks?: RoutineModelChecks;
 
   constructor(options: RoutineRequestServiceOptions) {
     this.store = options.store;
@@ -923,6 +911,7 @@ export class RoutineRequestService {
     this.validateTarget = options.validateTarget;
     this.autoApply = options.autoApply;
     this.engines = options.engines; this.chatComputer = options.chatComputer;
+    this.modelChecks = options.modelChecks;
   }
 
   /** Writes the card without applying it, the first half of submit(); no production path stops here since Triggers v2. */
@@ -951,6 +940,12 @@ export class RoutineRequestService {
     if (operation.forBot && this.validateTarget) {
       const refusal = this.validateTarget(botId, operation.forBot);
       if (refusal) throw new RoutineRequestError(refusal, 403);
+    }
+    const owner = operation.forBot?.botId ?? botId;
+    if (this.modelChecks) {
+      const existing = operation.action === "update" ? ownedRoutine(this.routines, operation.routineId, owner) ?? undefined : undefined;
+      const refusal = routineModelRequestRefusal(this.modelChecks, operation, owner, existing);
+      if (refusal) throw new RoutineRequestError(refusal.error, refusal.status);
     }
     await this.requireCloudReadiness(operation, botId);
     // The probe is async: re-check the captured revision before persisting the snapshot.
@@ -981,7 +976,6 @@ export class RoutineRequestService {
       },
     };
     if (args.from) messageInput.from = args.from;
-    const owner = operation.forBot?.botId ?? botId;
     // A submitted change always applies: OpenMausBot shows no confirmation card of its own. The grant only names why.
     const grant = submitted ? this.autoApply?.(botId, threadId, owner) ?? null : null;
     // A script's tools run with nobody watching: the person approves them once, on the card, unless at Full access.
@@ -1132,6 +1126,7 @@ export class RoutineRequestService {
             ...(before.continuity ? { continuity: true } : {}), sameConversation: before.sameConversation === true,
             ...(before.overlap === "queue" ? { overlap: "queue" as const } : {}),
             ...(before.runOnStartup ? { runOnStartup: true } : {}), pushLine: before.pushLine,
+            ...(before.modelSelection ? { modelSelection: before.modelSelection } : {}),
             ...(before.resultsThreadId ? { resultsThreadId: before.resultsThreadId } : {}),
           }).id;
           break;

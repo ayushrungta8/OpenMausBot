@@ -7,6 +7,7 @@
 import type { LimitResetRepeat } from "./limit-reset.ts";
 import type { RoutineCronSchedule } from "./routine-schedule.ts";
 import type { RoutineScript } from "./routines.ts";
+import type { ModelSelection } from "./wire.ts";
 
 export type RoutineRequestRunOn = "maus" | "cloud";
 
@@ -66,16 +67,20 @@ export interface RoutineRequestDefinition {
   sameConversation?: boolean;
   /** Runs on each tick with no AI; only its `send` starts a run. Shown whole on the card the person approves. */
   script?: RoutineScript;
+  /** Optional model override for this routine; missing means the bot's own model. */
+  modelSelection?: ModelSelection;
 }
 
 export type RoutineRequestChanges =
-  & Omit<Partial<RoutineRequestDefinition>, "schedule" | "timeoutMinutes" | "script">
+  & Omit<Partial<RoutineRequestDefinition>, "schedule" | "timeoutMinutes" | "script" | "modelSelection">
   & {
     schedule?: RoutineRequestScheduleChanges;
     /** `null` removes an existing safety cap. */
     timeoutMinutes?: number | null;
     /** `null` removes the script. */
     script?: RoutineScript | null;
+    /** `null` clears the routine's model so it uses the bot's own model. */
+    modelSelection?: ModelSelection | null;
   };
 
 /** Another bot in the proposer's section that this proposal targets: a
