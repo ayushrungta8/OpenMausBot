@@ -25,11 +25,11 @@ export function SignInPlaceNote({ className }: { className?: string }) {
   return <p data-sign-in-place className={cn("text-[12px] leading-relaxed text-ink-secondary", className)}>{t("engineSetup.signInSavedOn", { place })}</p>;
 }
 
-export function CopySignInLink({ link }: { link: string }) {
+export function CopySignInLink({ link, disabled = false }: { link: string; disabled?: boolean }) {
   const { state, copy } = useCopyFeedback(link);
   return (
-    <button type="button" onClick={copy} data-copy-sign-in-link
-      className="flex w-fit items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12px] font-medium text-ink-secondary hover:bg-control hover:text-ink">
+    <button type="button" disabled={disabled} onClick={copy} data-copy-sign-in-link
+      className="flex w-fit items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12px] font-medium text-ink-secondary hover:bg-control hover:text-ink disabled:opacity-50">
       {state === "copied" ? <Check size={12} className="text-success" /> : state === "failed" ? <X size={12} className="text-danger" /> : <Copy size={12} />}
       {t(state === "copied" ? "engineSetup.copied" : state === "failed" ? "common.copyFailed" : "engineSetup.copyLink")}
     </button>

@@ -168,4 +168,18 @@ describe("a sign-in whose page ends on a code", () => {
     const sent = (fetched.mock.calls as unknown as Array<[RequestInfo | URL, RequestInit]>).find(([input]) => String(input).includes("/auth/complete"))!;
     expect(JSON.parse(String(sent[1].body))).toEqual({ flowId: "flow-1", callbackUrl: "4/0AbcCode" });
   });
+
+  it("offers Copy link when opening the Google page is blocked in a browser or thin client", async () => {
+    vi.stubGlobal("ogb", undefined);
+    vi.stubGlobal("open", vi.fn(() => null));
+    const fetched = vi.fn(async (input: RequestInfo | URL) => String(input).includes("/auth/status")
+      ? auth({ phase: "waiting", flowId: "flow-1" })
+      : auth({ phase: "waiting", flowId: "flow-1", ...native }));
+    vi.stubGlobal("fetch", fetched);
+    const store = { state: { config: {} }, dispatch: vi.fn(), refreshInstances: vi.fn(async () => {}), refreshModels: vi.fn(async () => {}) } as unknown as ReturnType<typeof useStore>;
+    flushSync(() => root.render(createElement(BotEditorStore, { value: store, children: createElement(EngineSetup, { instance: antigravity }) })));
+    const button = [...host.querySelectorAll("button")].find((b) => b.textContent?.includes("Sign in with Google"))!;
+    button.click();
+    await vi.waitFor(() => expect(host.querySelector("[data-copy-sign-in-link]")).not.toBeNull());
+  });
 });
