@@ -147,6 +147,8 @@ const __APP_VERSION__: string;
     pointCard?: import("../../shared/point-and-ask").PointCardBridge;
     ogb?: {
       platform: NodeJS.Platform;
+      /** Native thin client (apps/mac-client) without a local server or Electron session proxy. */
+      thinClient?: boolean;
       /** Point and ask's captures made while this app's own window is in front (absent on a remote page). */
       pointCaptures?: import("../../shared/point-and-ask").PointCapturesBridge;
       softwareRendering?: boolean;
