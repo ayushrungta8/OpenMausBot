@@ -9,6 +9,7 @@
   <key>CFBundleVersion</key><string>1</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSMicrophoneUsageDescription</key><string>OpenMausBot Client uses the microphone for voice calls.</string>
+  <key>NSCameraUsageDescription</key><string>OpenMausBot Client uses the camera for calls when requested.</string>
   <key>SUFeedURL</key><string>https://github.com/ayushrungta8/OpenMausBot/releases/latest/download/appcast.xml</string>
   <key>SUPublicEDKey</key><string>6lkfROuuGTkuzTNOmSLJ35aQ0Lp4PDDXYkPo9q8otNM=</string>
   <key>SUVerifyUpdateBeforeExtraction</key><true/>
