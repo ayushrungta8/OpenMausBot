@@ -331,6 +331,7 @@ function ManagedEngineSetup({ instance, signInOnly, autoStart = false, onDone }:
   const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [flow, setFlow] = useState<GoogleFlow | null>(null);
+  const [openBlocked, setOpenBlocked] = useState(false);
   const [callbackUrl, setCallbackUrl] = useState("");
   const managed = instance.install!.managed!;
   const remotePlace = useRemoteSignInPlace();
@@ -345,6 +346,7 @@ function ManagedEngineSetup({ instance, signInOnly, autoStart = false, onDone }:
     const ended = (line: string | null) => {
       if (!live) return;
       setFlow((current) => current?.flowId === flowId ? null : current);
+      setOpenBlocked(false);
       if (line) setError(line);
     };
     const check = async () => {
@@ -391,8 +393,13 @@ function ManagedEngineSetup({ instance, signInOnly, autoStart = false, onDone }:
   });
 
   const openLink = async (link: string) => {
-    if (window.ogb?.openExternal) await window.ogb.openExternal(link);
-    else window.open(link, "_blank", "noopener,noreferrer");
+    if (window.ogb?.openExternal) {
+      setOpenBlocked(false);
+      await window.ogb.openExternal(link);
+      return;
+    }
+    const popup = window.open(link, "_blank", "noopener,noreferrer");
+    setOpenBlocked(popup === null);
   };
 
   const signedIn = async () => {
@@ -436,6 +443,7 @@ function ManagedEngineSetup({ instance, signInOnly, autoStart = false, onDone }:
     const started = googleFlow(auth);
     if (!started) throw new Error(t("engineSetup.googleNoLink"));
     setFlow(started);
+    setOpenBlocked(false);
     if (opensLinkLater()) await openLink(started.authorizationUrl);
   });
 
@@ -510,7 +518,7 @@ function ManagedEngineSetup({ instance, signInOnly, autoStart = false, onDone }:
             ? t(remotePlace ? "engineSetup.openGoogle" : "engineSetup.openGoogleAgain")
             : t("engineSetup.signInGoogle")}
       </button>
-      {flow && remotePlace && <CopySignInLink link={flow.authorizationUrl} />}
+      {flow && (remotePlace || openBlocked) && <CopySignInLink link={flow.authorizationUrl} disabled={waiting} />}
       {busy === "signin" && <p role="status" className="text-[12px] text-ink-secondary">{t(remotePlace ? "engineSetup.antigravitySlowLink" : "engineSetup.antigravitySlow")}</p>}
       {flow?.pastedCode && (
         <div data-code-paste className="rounded-lg border border-hairline/50 bg-app px-2.5 py-2 text-[12px] text-ink-secondary">
