@@ -154,6 +154,10 @@ describe("parseTriggerRequest", () => {
       .toMatchObject({ ok: false, error: expect.stringContaining("delete it and create a new one") });
     expect(parseTriggerRequest({ ...source, action: "update", triggerId: "r1", changes: { sameConversation: true } }, isSchedule))
       .toMatchObject({ ok: true, kind: "schedule", proposal: { action: "update", routineId: "r1", changes: { sameConversation: true } } });
+    expect(parseTriggerRequest({ ...source, action: "update", triggerId: "w1", changes: { modelSelection: { instanceId: "claude", model: "claude-haiku-4-5" } } }, isSchedule))
+      .toMatchObject({ ok: true, kind: "webhook", operation: { webhookId: "w1", changes: { modelSelection: { instanceId: "claude", model: "claude-haiku-4-5" } } } });
+    expect(parseTriggerRequest({ ...source, action: "update", triggerId: "a1", changes: { modelSelection: null } }, isSchedule))
+      .toMatchObject({ ok: true, kind: "app", operation: { triggerId: "a1", changes: { modelSelection: null } } });
     expect(parseTriggerRequest({ ...source, action: "create", kind: "email", routine: {} }, isSchedule)).toMatchObject({ ok: false });
     expect(parseTriggerRequest({ ...source, action: "create", kind: "schedule", routine: {}, extra: 1 }, isSchedule)).toMatchObject({ ok: false });
   });
