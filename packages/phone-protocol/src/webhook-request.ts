@@ -3,6 +3,8 @@
  * confirmation), so the card is a receipt: what changed, and what Undo needs to put it back.
  */
 
+import type { ModelSelection } from "./wire.ts";
+
 export interface WebhookRequestDefinition {
   name: string;
   /** Instructions for every call; empty means each call's own task is used. */
@@ -13,11 +15,13 @@ export interface WebhookRequestDefinition {
   payloadFilter?: Record<string, string>;
   /** Each run continues the webhook's previous run conversation. */
   sameConversation?: boolean;
+  /** Optional model override for this webhook; missing means the bot's own model. */
+  modelSelection?: ModelSelection;
 }
 
 export type WebhookRequestOperation =
   | { action: "create"; webhook: WebhookRequestDefinition; forBot?: { botId: string; name: string } }
-  | { action: "update"; webhookId: string; changes: Partial<WebhookRequestDefinition>; forBot?: { botId: string; name: string } }
+  | { action: "update"; webhookId: string; changes: Omit<Partial<WebhookRequestDefinition>, "modelSelection"> & { modelSelection?: ModelSelection | null }; forBot?: { botId: string; name: string } }
   | { action: "pause" | "resume" | "run_now" | "delete"; webhookId: string; forBot?: { botId: string; name: string } };
 
 /** The webhook as it stood before an update, so Undo can restore it. */

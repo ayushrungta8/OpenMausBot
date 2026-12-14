@@ -52,7 +52,7 @@ function withoutBlankTeamSetupFields(input: Json): Json {
 }
 
 /** Tools whose model choice (effort / variant) strict engines fill with blanks, and the argument that holds it. */
-const MODEL_CHOICE_ARGUMENT: Readonly<Record<string, string>> = { create_bot: "modelSelection", propose_model: "model_selection", start_thread: "model_selection" };
+const MODEL_CHOICE_ARGUMENT: Readonly<Record<string, string>> = { create_bot: "modelSelection", propose_model: "model_selection", start_thread: "model_selection", trigger: "model_selection" };
 
 export function dropBlankArguments(name: string, input: Json): Json {
   if (!jsonRecord(input)) return input;

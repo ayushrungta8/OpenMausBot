@@ -2278,6 +2278,33 @@
             "type": "boolean",
             "description": "Update: true removes the script."
           },
+          "model_selection": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "model": {
+                "type": "string"
+              },
+              "effort": {
+                "type": "string"
+              },
+              "variant": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "model"
+            ],
+            "description": "Optional: ids (and effort or variant, not both) from list_models. Default: the bot's own model."
+          },
+          "clear_model": {
+            "type": "boolean",
+            "description": "Update: true clears the routine's model so it uses the bot's own model."
+          },
           "app": {
             "type": "string",
             "description": "app_event: slug from trigger_info action=events."
