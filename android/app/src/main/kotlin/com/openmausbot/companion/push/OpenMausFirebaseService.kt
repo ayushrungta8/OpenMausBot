@@ -2,6 +2,7 @@ package com.openmausbot.companion.push
 
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
+import com.openmausbot.companion.OpenMausApp
 import com.openmausbot.companion.core.Session
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -9,11 +10,11 @@ import kotlinx.coroutines.withTimeoutOrNull
 class OpenMausFirebaseService : FirebaseMessagingService() {
     @Deprecated("The OpenMaus relay currently uses FCM registration tokens")
     override fun onNewToken(token: String) {
-        (application as PreviewPushApp).refreshedToken.value = token
+        (application as OpenMausApp).refreshedToken.value = token
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
-        val app = application as PreviewPushApp
+        val app = application as OpenMausApp
         val push = PhonePushMessage.decode(message.data, app.chatPreferences.pushReplyPreviews.value) ?: return
         runBlocking {
             withTimeoutOrNull(2_000) {
