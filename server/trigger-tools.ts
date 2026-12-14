@@ -104,6 +104,7 @@ export function agentRoutine(routine: Routine, latestRun?: RoutineRun, botId?: s
     failureStreak: routine.failureStreak ?? 0,
     enabled: routine.enabled,
     runOn: routine.runOn,
+    ...(routine.modelSelection ? { modelSelection: routine.modelSelection } : {}),
     durationMinutes: routine.durationMinutes,
     ...(routine.timeoutMinutes === undefined ? {} : { timeoutMinutes: routine.timeoutMinutes }),
     schedule: agentSchedule(routine.schedule),
@@ -122,6 +123,7 @@ export function agentWebhook(webhook: WebhookTrigger, latestRun?: RoutineRun, bo
     when: "When another app sends something to its address. For the address to paste into that app's setup, call trigger_info with this trigger_id and include_address; the person also has Copy address on the Automations page.",
     enabled: webhook.enabled,
     runOn: webhook.runOn,
+    ...(webhook.modelSelection ? { modelSelection: webhook.modelSelection } : {}),
     eventTypes: webhook.eventTypes ?? [],
     ...(webhook.payloadFilter ? { payloadFilter: webhook.payloadFilter } : {}),
     sameConversation: webhook.sameConversation === true,
@@ -150,6 +152,7 @@ export function agentAppTrigger(trigger: AppTrigger, latestRun?: RoutineRun, bot
     sameConversation: trigger.sameConversation === true,
     enabled: trigger.enabled,
     runOn: trigger.runOn,
+    ...(trigger.modelSelection ? { modelSelection: trigger.modelSelection } : {}),
     eventsReceived: trigger.received,
     lastEventAt: timestamp(trigger.lastEventAt),
     ...(trigger.lastEventAt ? {} : { waiting: trigger.delivery === "poll" ? "Waiting for the first event; it checks every 15 minutes." : "Waiting for the first event." }),
@@ -218,8 +221,8 @@ const triggerRequestSchema = z.union([
   z.object({ ...source, action: z.enum(["pause", "resume", "run_now", "delete"]), triggerId: z.string().min(1).max(200) }).strict(),
 ]);
 
-const WEBHOOK_FIELDS = new Set(["name", "instructions", "runOn", "eventTypes", "payloadFilter", "sameConversation"]);
-const APP_FIELDS = new Set(["name", "instructions", "runOn", "filter", "config", "sameConversation"]);
+const WEBHOOK_FIELDS = new Set(["name", "instructions", "runOn", "eventTypes", "payloadFilter", "sameConversation", "modelSelection"]);
+const APP_FIELDS = new Set(["name", "instructions", "runOn", "filter", "config", "sameConversation", "modelSelection"]);
 
 export type ParsedTriggerRequest =
   | { ok: false; error: string }

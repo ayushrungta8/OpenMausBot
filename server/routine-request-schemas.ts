@@ -5,6 +5,7 @@ import {
   ENGINE_ID, MAX_DATE_MS, TIME, intervalWindowMinutes, refineStoredInterval, storedCronScheduleSchema,
   storedIntervalWindowSchema, storedLimitResetDefinition, storedWeekdaysSchema,
 } from "../shared/routine-schedule-schema.ts";
+import { automationModelSchema } from "./routine-load.ts";
 import type { JsonValue } from "./schema.ts";
 
 export { ENGINE_ID, MAX_DATE_MS, TIME, intervalWindowMinutes, storedCronScheduleSchema, storedIntervalWindowSchema, storedWeekdaysSchema };
@@ -54,12 +55,13 @@ export const routineToolDefinitionSchema = z.object({
   overlap: z.enum(["skip", "queue"]).optional(),
   runOnStartup: z.boolean().optional(),
   script: toolScriptSchema.optional(),
+  modelSelection: automationModelSchema.optional(),
 }).strict();
 
 export const routineToolChangesSchema = routineToolDefinitionSchema
-  .omit({ timeoutMinutes: true, script: true })
+  .omit({ timeoutMinutes: true, script: true, modelSelection: true })
   .partial()
-  .extend({ timeoutMinutes: z.number().nullable().optional(), script: toolScriptChangeSchema.nullable().optional() })
+  .extend({ timeoutMinutes: z.number().nullable().optional(), script: toolScriptChangeSchema.nullable().optional(), modelSelection: automationModelSchema.nullable().optional() })
   .strict()
   .refine(
   (changes) => Object.values(changes).some((value) => value !== undefined),
@@ -128,14 +130,16 @@ export const storedDefinitionSchema = z.object({
   overlap: z.enum(["skip", "queue"]).optional(),
   runOnStartup: z.boolean().optional(),
   script: storedScriptSchema.optional(),
+  modelSelection: automationModelSchema.optional(),
 }).strict();
 export const storedChangesSchema = storedDefinitionSchema
-  .omit({ schedule: true, timeoutMinutes: true, script: true })
+  .omit({ schedule: true, timeoutMinutes: true, script: true, modelSelection: true })
   .partial()
   .extend({
     schedule: storedScheduleChangesSchema.optional(),
     script: storedScriptSchema.nullable().optional(),
     timeoutMinutes: z.number().int().min(5).max(1_440).nullable().optional(),
+    modelSelection: automationModelSchema.nullable().optional(),
   })
   .strict()
   .refine(

@@ -118,6 +118,19 @@ const TRIGGER_FIELDS_SCHEMA = {
   script: { type: "string", maxLength: 32_768, description: "Schedules: JavaScript run on each tick with no AI; it wakes the bot with the instructions only when it returns { send: { prompt } }. For checks that usually find nothing. trigger_info action=script gives its API first." },
   script_args: { type: "object", description: "With script: JSON the script reads as args." },
   clear_script: { type: "boolean", description: "Update: true removes the script." },
+  model_selection: {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      instanceId: { type: "string", minLength: 1 },
+      model: { type: "string", minLength: 1 },
+      effort: { type: "string", minLength: 1 },
+      variant: { type: "string", minLength: 1 },
+    },
+    required: ["instanceId", "model"],
+    description: "Optional: ids (and effort or variant, not both) from list_models. Default: the bot's own model.",
+  },
+  clear_model: { type: "boolean", description: "Update: true clears the routine's model so it uses the bot's own model." },
 } as const;
 
 const MESSAGE_MAX = 12_000;

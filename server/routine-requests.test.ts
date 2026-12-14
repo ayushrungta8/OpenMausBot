@@ -2224,4 +2224,66 @@ describe("a bot's own routine changes", () => {
     expect(service.undo({ botId: "bot-b", threadId: "ask-thread", requestId: applied.requestId })).toMatchObject({ state: "invalid", status: 403 });
     expect(undo(service, "missing")).toEqual({ claimed: false });
   });
+
+  it("creates, updates, clears, checks permissions, and undoes routine modelSelection", async () => {
+    const clock = { now: Date.parse("2026-08-28T10:00:00Z") };
+    const dir = mkdtempSync(join(tmpdir(), "omb-routine-model-req-"));
+    tempDirs.push(dir);
+    const routines = new RoutineManager({
+      file: join(dir, "routines.json"),
+      now: () => clock.now,
+      botState: () => "busy",
+      createTask: () => null,
+      startTurn: async () => {},
+    });
+    const store = new MemoryStore();
+    const HAIKU = { instanceId: "claude", model: "claude-haiku-4-5" };
+    const CODEX = { instanceId: "codex", model: "gpt-5" };
+    const service = new RoutineRequestService({
+      store,
+      routines,
+      now: () => clock.now,
+      timeZone: () => "Asia/Kolkata",
+      autoApply: () => "self",
+      modelChecks: {
+        check: (raw) => ({ ok: true, selection: raw as typeof HAIKU }),
+        bot: (botId) => ({ modelSelection: CODEX, approvalMode: botId === "bot-a" ? "full" : "custom" }),
+        engineSwitchNeedsAsk: (mode, from, to) => mode === "custom" && from.instanceId !== to.instanceId,
+      },
+    });
+
+    const created = await service.submit({
+      botId: "bot-a",
+      threadId: "ask-thread",
+      proposal: createProposal({ modelSelection: HAIKU }),
+    });
+    const routineId = created.result!.resultId;
+    expect(routines.listRoutines()[0]?.modelSelection).toEqual(HAIKU);
+
+    clock.now += 1_000;
+    const updated = await service.submit({
+      botId: "bot-a",
+      threadId: "ask-thread",
+      proposal: { action: "update", routineId, changes: { modelSelection: CODEX } },
+    });
+    expect(routines.listRoutines()[0]?.modelSelection).toEqual(CODEX);
+    expect(undo(service, updated.requestId)).toMatchObject({ state: "undone" });
+    expect(routines.listRoutines()[0]?.modelSelection).toEqual(HAIKU);
+
+    clock.now += 1_000;
+    const cleared = await service.submit({
+      botId: "bot-a",
+      threadId: "ask-thread",
+      proposal: { action: "update", routineId, changes: { modelSelection: null } },
+    });
+    expect(routines.listRoutines()[0]?.modelSelection).toBeUndefined();
+    expect(undo(service, cleared.requestId)).toMatchObject({ state: "undone" });
+    expect(routines.listRoutines()[0]?.modelSelection).toEqual(HAIKU);
+
+    await expect(service.submit({
+      botId: "bot-b",
+      threadId: "ask-thread",
+      proposal: createProposal({ instructions: "Cross-engine.", modelSelection: HAIKU }),
+    })).rejects.toThrow(/another engine/);
+  });
 });

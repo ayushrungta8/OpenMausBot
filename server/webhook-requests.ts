@@ -7,6 +7,9 @@ import { instructionsUpdateRefusal } from "./automation-instructions.ts";
 import { newId } from "./contracts.ts";
 import { UNDO_STALE } from "./direct-apply.ts";
 import { redactSecretsInText } from "./redact.ts";
+import { routineModelRefusal, type RoutineModelChecks } from "./routine-input.ts";
+import { automationModelSchema } from "./routine-load.ts";
+import type { JsonObject } from "./schema.ts";
 import type { WebhookManager, WebhookTrigger } from "./webhooks.ts";
 
 export interface WebhookRequestCard {
@@ -49,10 +52,12 @@ const definitionSchema = z.object({
   eventTypes: z.array(z.string().trim().min(1).max(200)).max(20).optional(),
   payloadFilter: z.record(z.string().trim().min(1).max(200), z.string().trim().max(200)).optional(),
   sameConversation: z.boolean().optional(),
+  modelSelection: automationModelSchema.optional(),
 }).strict();
 const changesSchema = definitionSchema.partial().extend({
   instructions: definitionSchema.shape.instructions.removeDefault().optional(),
   runOn: definitionSchema.shape.runOn.removeDefault().optional(),
+  modelSelection: automationModelSchema.nullable().optional(),
 }).strict()
   .refine((changes) => Object.keys(changes).length > 0, "The update action needs at least one field in changes");
 const webhookIdSchema = z.string().trim().min(1).max(200);
@@ -89,10 +94,11 @@ function snapshot(webhook: WebhookTrigger, enabledOnly = false): WebhookRequestS
     ...(!enabledOnly && webhook.eventTypes?.length ? { eventTypes: [...webhook.eventTypes] } : {}),
     ...(!enabledOnly && webhook.payloadFilter ? { payloadFilter: { ...webhook.payloadFilter } } : {}),
     ...(!enabledOnly && webhook.sameConversation ? { sameConversation: true } : {}),
+    ...(!enabledOnly && webhook.modelSelection ? { modelSelection: webhook.modelSelection } : {}),
   };
 }
 
-function managerInput(definition: Partial<WebhookRequestDefinition>) {
+function managerInput(definition: Partial<Omit<WebhookRequestDefinition, "modelSelection">> & { modelSelection?: WebhookRequestDefinition["modelSelection"] | null }) {
   return {
     ...(definition.name !== undefined ? { name: definition.name } : {}),
     ...(definition.instructions !== undefined ? { prompt: definition.instructions } : {}),
@@ -100,6 +106,9 @@ function managerInput(definition: Partial<WebhookRequestDefinition>) {
     ...(definition.eventTypes !== undefined ? { eventTypes: definition.eventTypes } : {}),
     ...(definition.payloadFilter !== undefined ? { payloadFilter: definition.payloadFilter } : {}),
     ...(definition.sameConversation !== undefined ? { sameConversation: definition.sameConversation } : {}),
+    ...(definition.modelSelection !== undefined
+      ? { modelSelection: definition.modelSelection ? ({ ...definition.modelSelection } as JsonObject) : null }
+      : {}),
   };
 }
 
@@ -125,6 +134,7 @@ interface WebhookRequestServiceOptions {
   store: WebhookRequestStore;
   webhooks: WebhookManager;
   botName: (botId: string) => string;
+  modelChecks?: RoutineModelChecks;
   now?: () => number;
 }
 
@@ -161,6 +171,13 @@ export class WebhookRequestService {
     if (operation.action === "update") {
       const refusal = instructionsUpdateRefusal(before!.prompt, operation.changes.instructions);
       if (refusal) throw new WebhookRequestError(refusal, 409);
+    }
+    if (this.options.modelChecks && (operation.action === "create" || operation.action === "update")) {
+      const body = operation.action === "create"
+        ? { botId: owner, modelSelection: operation.webhook.modelSelection }
+        : { modelSelection: operation.changes.modelSelection };
+      const refusal = routineModelRefusal(body, this.options.modelChecks, before);
+      if (refusal) throw new WebhookRequestError(refusal.error, refusal.status);
     }
     if (operation.action === "create") {
       const duplicate = webhooks.list().find((webhook) => webhook.botId === owner && webhook.enabled &&
@@ -259,7 +276,7 @@ export class WebhookRequestService {
           const before = payload.undo?.before;
           if (!current || current.updatedAt !== payload.undo?.appliedUpdatedAt) return stale;
           const patch = operation.action === "update"
-            ? before ? { ...managerInput(before), eventTypes: before.eventTypes ?? [], payloadFilter: before.payloadFilter ?? null, sameConversation: before.sameConversation === true, enabled: before.enabled } : undefined
+            ? before ? { ...managerInput(before), modelSelection: before.modelSelection ? ({ ...before.modelSelection } as JsonObject) : null, eventTypes: before.eventTypes ?? [], payloadFilter: before.payloadFilter ?? null, sameConversation: before.sameConversation === true, enabled: before.enabled } : undefined
             : { enabled: before?.enabled ?? (operation.action === "pause") };
           if (!patch || !webhooks.update(webhookId, patch)) return stale;
           break;

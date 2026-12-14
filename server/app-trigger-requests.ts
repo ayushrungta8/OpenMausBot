@@ -9,6 +9,8 @@ import { instructionsUpdateRefusal } from "./automation-instructions.ts";
 import { newId } from "./contracts.ts";
 import { UNDO_STALE } from "./direct-apply.ts";
 import { redactSecretsInText } from "./redact.ts";
+import { routineModelRefusal, type RoutineModelChecks } from "./routine-input.ts";
+import { automationModelSchema } from "./routine-load.ts";
 
 export interface AppTriggerRequestCard {
   title: string;
@@ -48,9 +50,10 @@ const definitionSchema = z.object({
   config: z.record(z.string(), z.unknown()).optional(),
   runOn: z.enum(["maus", "cloud"]).optional(),
   sameConversation: z.boolean().optional(),
+  modelSelection: automationModelSchema.optional(),
 }).strict();
 const changesSchema = definitionSchema.pick({ name: true, instructions: true, filter: true, config: true, runOn: true, sameConversation: true }).partial()
-  .extend({ instructions: definitionSchema.shape.instructions.removeDefault().optional() }).strict()
+  .extend({ instructions: definitionSchema.shape.instructions.removeDefault().optional(), modelSelection: automationModelSchema.nullable().optional() }).strict()
   .refine((changes) => Object.keys(changes).length > 0, "The update action needs at least one field in changes");
 const idSchema = z.string().trim().min(1).max(200);
 const targetSchema = z.object({ botId: z.string(), name: z.string() }).optional();
@@ -101,6 +104,7 @@ interface AppTriggerRequestServiceOptions {
   store: AppTriggerRequestStore;
   triggers: AppTriggerManager;
   botName: (botId: string) => string;
+  modelChecks?: RoutineModelChecks;
   now?: () => number;
 }
 
@@ -128,6 +132,13 @@ export class AppTriggerRequestService {
     if (operation.action === "update") {
       const refusal = instructionsUpdateRefusal(before!.prompt, operation.changes.instructions);
       if (refusal) throw new AppTriggerError(refusal, 409);
+    }
+    if (this.options.modelChecks && (operation.action === "create" || operation.action === "update")) {
+      const body = operation.action === "create"
+        ? { botId: owner, modelSelection: operation.trigger.modelSelection }
+        : { modelSelection: operation.changes.modelSelection };
+      const refusal = routineModelRefusal(body, this.options.modelChecks, before);
+      if (refusal) throw new AppTriggerError(refusal.error, refusal.status);
     }
     if (args.canCommit && !args.canCommit()) throw new AppTriggerError("The requesting turn ended before this change could be saved", 401);
     let after: AppTrigger | null = null;
@@ -172,7 +183,8 @@ export class AppTriggerRequestService {
         ...(before && operation.action !== "run_now"
           ? { before: { name: enabledOnly ? redactSecretsInText(before.name) : before.name, prompt: enabledOnly ? redactSecretsInText(before.prompt) : before.prompt,
             runOn: before.runOn, enabled: before.enabled, config: enabledOnly ? {} : before.config, ...(!enabledOnly && before.filter ? { filter: before.filter } : {}),
-            ...(!enabledOnly && before.sameConversation ? { sameConversation: true } : {}) } }
+            ...(!enabledOnly && before.sameConversation ? { sameConversation: true } : {}),
+            ...(!enabledOnly && before.modelSelection ? { modelSelection: before.modelSelection } : {}) } }
           : {}),
       },
     };
@@ -224,7 +236,7 @@ export class AppTriggerRequestService {
           if (!mine || mine.updatedAt !== payload.undo?.appliedUpdatedAt) return stale;
           const patch = operation.action === "update"
             ? before ? { name: before.name, prompt: before.prompt, runOn: before.runOn, enabled: before.enabled, filter: before.filter ?? null, restoreConfig: before.config,
-              sameConversation: before.sameConversation === true } : undefined
+              sameConversation: before.sameConversation === true, modelSelection: before.modelSelection ?? null } : undefined
             : { enabled: before?.enabled ?? (operation.action === "pause") };
           if (!patch || !await triggers.update(triggerId, patch)) return stale;
           break;
