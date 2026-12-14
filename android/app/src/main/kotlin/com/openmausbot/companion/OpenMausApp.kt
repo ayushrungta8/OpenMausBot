@@ -1,8 +1,13 @@
 package com.openmausbot.companion
 
 import android.app.Application
+import com.google.firebase.FirebaseApp
+import com.google.firebase.messaging.FirebaseMessaging
+import com.openmausbot.companion.core.APIError
 import com.openmausbot.companion.storage.ChatPreferences
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.openmausbot.companion.audio.VoicePreviewPlayer
 import com.openmausbot.companion.audio.VoiceNotePlayer
 import com.openmausbot.companion.avatar.AvatarImageStore
@@ -21,12 +26,22 @@ import com.openmausbot.companion.storage.DataStoreConnectionStore
 import com.openmausbot.companion.storage.OnboardingPreferences
 import com.openmausbot.companion.storage.KeystoreTokenStore
 import com.openmausbot.companion.ui.FilePreviews
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * Application entry: owns the long-lived [Session] and wires
@@ -65,6 +80,7 @@ open class OpenMausApp : Application() {
     lateinit var shareInbox: ShareInbox
         private set
     val chatPreferences by lazy { ChatPreferences(this) }
+    internal val refreshedToken = MutableStateFlow<String?>(null)
     lateinit var alwaysOn: AlwaysOnPreferences
         private set
 
@@ -130,5 +146,66 @@ open class OpenMausApp : Application() {
         if (alwaysOn.enabled.value) {
             AlwaysOnConnectionService.start(this)
         }
+        startPushRegistration()
+    }
+
+    private fun startPushRegistration() {
+        if (FirebaseApp.getApps(this).isEmpty()) return
+        val firebase = FirebaseMessaging.getInstance()
+        appScope.launch {
+            ProcessLifecycleOwner.get().lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                combine(
+                    session.connection, session.status, refreshedToken, chatPreferences.pushReplyPreviews,
+                ) { connection, status, token, previews ->
+                    Triple(connection?.id?.takeIf { status == Session.Status.Live }, token, previews)
+                }.collectLatest { (pairingId, token, previews) ->
+                    if (pairingId != null) syncPushRegistration(firebase, pairingId, token, previews)
+                }
+            }
+        }
+    }
+
+    private suspend fun syncPushRegistration(
+        firebase: FirebaseMessaging,
+        pairingId: String,
+        refreshed: String?,
+        previews: Boolean,
+    ) {
+        while (true) {
+            try {
+                val complete = session.withShareClient(pairingId) { client ->
+                    val status = client.pushDeviceStatus()
+                    if (!notifications.canPost()) {
+                        if (status["device"] is JsonObject) {
+                            client.unregisterPushDevice()
+                        }
+                        return@withShareClient true
+                    }
+                    if (status["push"] != JsonPrimitive("on")) return@withShareClient true
+                    val answer = client.registerPushDevice(
+                        refreshed ?: firebase.registrationToken(),
+                        pairingId,
+                        replyPreviews = previews.takeIf { status["replyPreviews"] == JsonPrimitive(true) },
+                    )
+                    answer["relay"] == JsonPrimitive("registered") || answer["relay"] == JsonPrimitive("off")
+                }
+                if (complete) return
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: APIError.Status) {
+                if (error.code in 400..499 && error.code != 429) return
+            } catch (_: Exception) {
+                // Retry while foregrounded. The live notification stream continues independently.
+            }
+            delay(30_000)
+        }
+    }
+}
+
+@Suppress("DEPRECATION") // The existing OpenMaus relay takes an FCM registration token.
+private suspend fun FirebaseMessaging.registrationToken(): String = suspendCancellableCoroutine { continuation ->
+    token.addOnCompleteListener { result ->
+        if (result.isSuccessful) continuation.resume(result.result)
+        else continuation.resumeWithException(result.exception ?: IllegalStateException("FCM token unavailable"))
     }
 }
