@@ -26,7 +26,7 @@ object NotificationMapping {
     }
 
     fun notificationTag(notification: NotificationFrame, sequence: Int?): String {
-        if (notification.kind == "done") return "openmaus:bot:${notification.botId}"
+        if (notification.botId.isNotBlank()) return "openmaus:bot:${notification.botId}"
         val suffix = sequence?.toString() ?: notification.title
         return "openmaus.${notification.threadId}.$suffix"
     }

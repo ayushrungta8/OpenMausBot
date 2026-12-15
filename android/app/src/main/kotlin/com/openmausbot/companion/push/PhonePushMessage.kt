@@ -29,7 +29,7 @@ internal data class PhonePushMessage(val pairing: String, val frame: Notificatio
             val prefix = "openmaus.${push.threadId}."
             val sequence = data["tag"]?.takeIf { it.startsWith(prefix) }
                 ?.removePrefix(prefix)?.toIntOrNull()
-            val preview = if (showReplyPreview && push.kind == "done") {
+            val preview = if (showReplyPreview && push.kind in setOf("done", "question", "approval")) {
                 data["replyPreview"].orEmpty().take(640)
             } else ""
             return PhonePushMessage(
