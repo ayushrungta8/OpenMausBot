@@ -63,6 +63,7 @@ const ID = /^[\w-]{1,120}$/;
 const KIND = /^[a-z][a-z-]{0,39}$/;
 const PAIRING = /^[A-Za-z0-9_-]{8,64}$/;
 const NEEDS_YOU = new Set(["approval", "question", "sign-in", "mention"]);
+const REPLY_PREVIEW_KINDS = new Set(["approval", "question", "done"]);
 /** The phone app's notification categories (action buttons) and Android channels, by the ids the store apps created. */
 const CATEGORY: Record<string, string> = { approval: "OPENMAUS_APPROVAL", question: "OPENMAUS_QUESTION" };
 const CATEGORY_UPDATE = "OPENMAUS_UPDATE";
@@ -116,7 +117,7 @@ export const sendSchema = z.strictObject({
     roomId: z.string().regex(ID).optional(),
     roomName: oneLine(80).optional(),
   }),
-}).refine((body) => !body.replyPreview || body.notification.kind === "done");
+}).refine((body) => !body.replyPreview || REPLY_PREVIEW_KINDS.has(body.notification.kind));
 export type PushSendRequest = z.infer<typeof sendSchema>;
 
 interface CachedApnsConfig {
@@ -287,7 +288,7 @@ export function fcmPayload(request: PushSendRequest, token: string, collapseId: 
       token,
       data: {
         title: notification.title,
-        ...(request.replyPreview && notification.kind === "done" ? { replyPreview: request.replyPreview } : {}),
+        ...(request.replyPreview && REPLY_PREVIEW_KINDS.has(notification.kind) ? { replyPreview: request.replyPreview } : {}),
         tag: collapseId,
         channelId: pushChannel(notification.kind, request.botChannel ? notification.botId : undefined),
         categoryId: pushCategory(notification.kind),

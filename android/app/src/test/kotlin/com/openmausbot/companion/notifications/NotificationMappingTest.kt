@@ -28,8 +28,19 @@ class NotificationMappingTest {
     }
 
     @Test
-    fun actionableNotificationTagMatchesRelayContract() {
-        val notification = frame("approval", threadId = "thread-9", title = "Allow?")
+    fun sameBotNotificationsShareOneTagAcrossKinds() {
+        val tags = listOf("done", "question", "approval", "sign-in").map { kind ->
+            NotificationMapping.notificationTag(
+                frame(kind, threadId = "thread-$kind", title = "title $kind"),
+                42,
+            )
+        }
+        assertEquals(setOf("openmaus:bot:b1"), tags.toSet())
+    }
+
+    @Test
+    fun blankBotIdFallsBackToThreadAndSequenceOrTitle() {
+        val notification = frame("approval", threadId = "thread-9", title = "Allow?").copy(botId = " ")
         assertEquals("openmaus.thread-9.42", NotificationMapping.notificationTag(notification, 42))
         assertEquals("openmaus.thread-9.Allow?", NotificationMapping.notificationTag(notification, null))
     }

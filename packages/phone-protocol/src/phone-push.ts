@@ -2,8 +2,8 @@
  * relay in the hosted control plane (cloudflare/control-plane), and what the phone receives from Apple or Google.
  *
  * A push carries the alert kind, a title and opaque routing ids. A routine title may include a line the person wrote
- * for the alert. A compatible Firebase installation may carry a finished reply excerpt when its phone opts in.
- * The phone fetches the full content from its computer when it opens. */
+ * for the alert. A compatible Firebase installation may carry an excerpt of a finished reply, question or approval
+ * when its phone opts in. The phone fetches the full content from its computer when it opens. */
 
 export const PHONE_PUSH_WIRE_VERSION = 1 as const;
 export const PUSH_REPLY_PREVIEW_MAX = 160;
