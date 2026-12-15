@@ -204,6 +204,38 @@ describe("phone push relay, FCM", () => {
     expect(second.message.data.tag).toMatch(/^[0-9a-f]{32}$/);
   });
 
+  it("sends a reply preview for finished replies, questions and approvals, and refuses it for sign-in", async () => {
+    const account = await serviceAccount();
+    const environment = testEnv({ FCM_SERVICE_ACCOUNT: account.json });
+    const providers = fakeProviders();
+    const worker = createWorker(fetch, providers.fetch);
+    const { credential } = await installation(worker, environment, "fcm-preview@example.test");
+    await registerFcm(worker, environment, credential);
+    const kinds = [
+      { kind: "done", title: "Scout finished" },
+      { kind: "question", title: "Scout has a question" },
+      { kind: "approval", title: "Scout needs approval" },
+    ];
+    for (const [index, one] of kinds.entries()) {
+      expect((await send(worker, environment, credential, {
+        notification: { ...notification, ...one },
+        replyPreview: `Preview ${index}`,
+      })).status).toBe(202);
+    }
+    const refused = await send(worker, environment, credential, {
+      notification: { ...notification, kind: "sign-in", title: "Scout needs you to sign in" },
+      replyPreview: "Never sent",
+    });
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toEqual({ error: "invalid_request" });
+    const data = providers.fcm().map((one) => (JSON.parse(one.text) as { message: { data: Record<string, string> } }).message.data);
+    expect(data.map((one) => [one.replyPreview, JSON.parse(one.body).kind])).toEqual([
+      ["Preview 0", "done"],
+      ["Preview 1", "question"],
+      ["Preview 2", "approval"],
+    ]);
+  });
+
   it("puts a bot's message on the bot's own channel when the phone has one, and approvals and routines on theirs", async () => {
     const account = await serviceAccount();
     const environment = testEnv({ FCM_SERVICE_ACCOUNT: account.json });

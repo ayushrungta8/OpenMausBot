@@ -270,7 +270,7 @@ fun SettingsScreen(
                         checked = previews,
                         onCheckedChange = environment.chatPreferences::setPushReplyPreviews,
                     )
-                    Footnote("Show a short excerpt of finished replies. The excerpt is sent through Firebase.")
+                    Footnote("Show a short excerpt of replies, questions, and approvals. The excerpt is sent through Firebase.")
                 }
                 SettingsDivider()
                 val alwaysOnEnabled by environment.alwaysOnEnabled.collectAsState()

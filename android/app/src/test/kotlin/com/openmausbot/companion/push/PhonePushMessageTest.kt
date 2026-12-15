@@ -15,22 +15,35 @@ class PhonePushMessageTest {
     )
 
     @Test
-    fun `relay payload shares the local notification identity for the exact thread`() {
+    fun `relay payload shares the per-bot notification identity`() {
         val message = assertNotNull(PhonePushMessage.decode(data))
         assertEquals("fixture-pairing", message.pairing)
         assertEquals("scout", message.frame.botId)
         assertEquals("th_second", message.frame.threadId)
+        assertEquals(184, message.sequence)
         assertEquals("", message.frame.body)
-        assertEquals(data["tag"], NotificationMapping.notificationTag(message.frame, message.sequence))
+        assertEquals("openmaus:bot:scout", NotificationMapping.notificationTag(message.frame, message.sequence))
     }
 
     @Test
-    fun `only opted in finished replies show a preview`() {
+    fun `reply previews are extracted for replies questions and approvals when opted in`() {
         val preview = data + ("replyPreview" to "The reply.")
-        val finished = preview + ("body" to preview.getValue("body").replace("question", "done"))
-        assertEquals("", assertNotNull(PhonePushMessage.decode(finished)).frame.body)
-        assertEquals("The reply.", assertNotNull(PhonePushMessage.decode(finished, true)).frame.body)
-        assertEquals("", assertNotNull(PhonePushMessage.decode(preview, true)).frame.body)
+        for (kind in listOf("done", "question", "approval")) {
+            val payload = preview + (
+                "body" to preview.getValue("body").replace("\"kind\":\"question\"", "\"kind\":\"$kind\"")
+            )
+            assertEquals("", assertNotNull(PhonePushMessage.decode(payload)).frame.body)
+            assertEquals("The reply.", assertNotNull(PhonePushMessage.decode(payload, true)).frame.body)
+        }
+    }
+
+    @Test
+    fun `reply previews are omitted for sign-in pushes`() {
+        val preview = data + ("replyPreview" to "The reply.")
+        val signIn = preview + (
+            "body" to preview.getValue("body").replace("\"kind\":\"question\"", "\"kind\":\"sign-in\"")
+        )
+        assertEquals("", assertNotNull(PhonePushMessage.decode(signIn, true)).frame.body)
     }
 
     @Test
