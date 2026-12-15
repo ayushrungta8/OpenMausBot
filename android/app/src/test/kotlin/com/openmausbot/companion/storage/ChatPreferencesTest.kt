@@ -39,6 +39,16 @@ class ChatPreferencesTest {
     }
 
     @Test
+    fun `push reply previews default to on and can be turned off persistently`() {
+        val name = "push-reply-previews"
+        val preferences = store(name)
+        assertEquals(true, preferences.pushReplyPreviews.value)
+        preferences.setPushReplyPreviews(false)
+        assertEquals(false, preferences.pushReplyPreviews.value)
+        assertEquals(false, store(name).pushReplyPreviews.value)
+    }
+
+    @Test
     fun `message color and list density preserve defaults and explicit preferences`() {
         val name = "chat-presentation"
         val preferences = store(name)

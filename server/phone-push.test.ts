@@ -386,21 +386,27 @@ describe("offering a notify frame", () => {
     expect(push.pending()).toBe(0);
   });
 
-  it("shares a bounded finished reply only with an opted-in Firebase phone", async () => {
+  it("shares a bounded excerpt of finished replies, questions and approvals only with an opted-in Firebase phone", async () => {
     const { push, relay } = harness({ replyPreviews: () => true });
     expect((await push.register(PHONE, { platform: "fcm", token: FCM, replyPreviews: true })).replyPreviews).toBe(true);
     await push.register(OTHER, { platform: "apns", token: APNS });
     push.offer({ notification: notification({ kind: "done", body: "First line\n" + "x".repeat(200) }), seq: 1 }, everyone);
-    push.offer({ notification: notification({ kind: "question", body: "Private question" }), seq: 2 }, everyone);
+    push.offer({ notification: notification({ kind: "question", body: "Private question", threadId: "th_question" }), seq: 2 }, everyone);
+    push.offer({ notification: notification({ kind: "approval", body: "Run deploy?", threadId: "th_approval" }), seq: 3 }, everyone);
+    push.offer({ notification: notification({ kind: "sign-in", body: "Sign in to a website", threadId: "th_signin" }), seq: 4 }, everyone);
     await push.flush();
     const sent = relay.sends().map((call) => call.body);
-    expect(sent.find((body) => body.token === FCM && body.replyPreview !== undefined)).toMatchObject({
-      notification: { kind: "done" },
-      replyPreview: "First line " + "x".repeat(148) + "…",
-    });
-    expect(sent.filter((body) => body.replyPreview !== undefined)).toHaveLength(1);
+    const previews = sent
+      .filter((body) => body.replyPreview !== undefined)
+      .map((body) => [body.token, (body.notification as { kind: string }).kind, body.replyPreview]);
+    expect(previews).toEqual([
+      [FCM, "done", "First line " + "x".repeat(148) + "…"],
+      [FCM, "question", "Private question"],
+      [FCM, "approval", "Run deploy?"],
+    ]);
+    expect(sent.filter((body) => body.token === APNS).every((body) => body.replyPreview === undefined)).toBe(true);
     await push.register(PHONE, { platform: "fcm", token: FCM, replyPreviews: false });
-    push.offer({ notification: notification({ kind: "done", threadId: "th_other" }), seq: 3 }, everyone);
+    push.offer({ notification: notification({ kind: "done", threadId: "th_other" }), seq: 5 }, everyone);
     await push.flush();
     expect(relay.sends().slice(-2).every((call) => call.body.replyPreview === undefined)).toBe(true);
   });
