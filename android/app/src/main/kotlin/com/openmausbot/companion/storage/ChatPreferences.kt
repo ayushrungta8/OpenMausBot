@@ -49,7 +49,7 @@ class ChatPreferences(
     )
     val theme: StateFlow<ThemePreference> = _theme.asStateFlow()
 
-    private val _pushReplyPreviews = MutableStateFlow(prefs.getBoolean(PUSH_REPLY_PREVIEWS, false))
+    private val _pushReplyPreviews = MutableStateFlow(prefs.getBoolean(PUSH_REPLY_PREVIEWS, true))
     val pushReplyPreviews: StateFlow<Boolean> = _pushReplyPreviews.asStateFlow()
 
     fun setPushReplyPreviews(enabled: Boolean) {

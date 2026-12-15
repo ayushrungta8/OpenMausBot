@@ -75,6 +75,8 @@ const TITLES: Record<PushKind, ServerLineKey> = {
   done: "server.notify.done",
 };
 
+const REPLY_PREVIEW_KINDS: ReadonlySet<string> = new Set<PushKind>(["approval", "question", "done"]);
+
 /** On for every desktop, Cloud home (My Cloud and Team Cloud) and server unless switched off: OMB_PHONE_PUSH=0 or 1 wins
  * over `features.phonePush` in config.json, and `features.phonePush: false` turns it off. Both are an operator's kill
  * switch; there is no setting for it. */
@@ -391,7 +393,7 @@ export class PhonePush {
       const push = phonePushNotification(notification, this.options.room(notification));
       if (!push) return;
       const detail = (frame.notification as { body?: unknown }).body;
-      const replyPreview = push.kind === "done" && this.supportsReplyPreviews() && typeof detail === "string"
+      const replyPreview = REPLY_PREVIEW_KINDS.has(push.kind) && this.supportsReplyPreviews() && typeof detail === "string"
         ? clip(detail.replace(/\s+/gu, " "), PUSH_REPLY_PREVIEW_MAX)
         : "";
       const collapseId = phonePushCollapseId(push.threadId, frame.seq);
