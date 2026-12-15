@@ -527,7 +527,7 @@ export class PhonePush {
   /** Whether relay calls go to the control plane itself. A Cloud home's Admin checks the send body against its own copy
    * of the schema, which does not take `botChannel`. */
   private supportsReplyPreviews(): boolean {
-    return this.viaInstallation() && this.options.replyPreviews?.() === true;
+    return this.status() === "on" && this.viaInstallation() && this.options.replyPreviews?.() === true;
   }
 
   private viaInstallation(): boolean {

@@ -177,7 +177,7 @@ describe("phone push switch", () => {
   });
 
   it("switched off, keeps nothing, sends nothing and says so", async () => {
-    const { push, relay, setEnabled } = harness();
+    const { push, relay, setEnabled } = harness({ replyPreviews: () => true });
     setEnabled(false);
     const answer = await push.register(PHONE, { platform: "apns", token: APNS, environment: "production" });
     expect(answer).toEqual({ push: "off", device: null, relay: "off" });
