@@ -63,6 +63,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -666,7 +667,8 @@ private fun LoadedChat(
     var followingLatest by remember(threadId) { mutableStateOf(true) }
     var restoringQuoteReturn by remember(threadId) { mutableStateOf(false) }
     var viewportHeight by remember(threadId) { mutableStateOf(0) }
-    val listState = rememberTranscriptListState(threadId, itemCount)
+    val followEnd = followingLatest && focusedMessageId == null && quotePreview == null && !restoringQuoteReturn
+    val listState = rememberTranscriptListState(threadId, itemCount, followEnd)
     val transcriptScroll = remember(listState) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
@@ -685,10 +687,9 @@ private fun LoadedChat(
     // The composer or queued messages can resize the transcript while the
     // reply itself is unchanged. Follow its end through layout changes too.
     LaunchedEffect(
-        threadId, itemCount, transcript.lastOrNull()?.id, tail, liveText?.length, viewportHeight, followingLatest, quotePreview == null,
+        listState, itemCount, transcript.lastOrNull()?.id, tail, liveText?.length, viewportHeight, followEnd,
     ) {
-        if (quotePreview != null || restoringQuoteReturn) return@LaunchedEffect
-        if (itemCount == 0 || !followingLatest || focusedMessageId != null) return@LaunchedEffect
+        if (itemCount == 0 || !followEnd) return@LaunchedEffect
         listState.scrollToItem(itemCount)
         settled = true
     }
@@ -1399,10 +1400,21 @@ private fun share(
 }
 
 @Composable
-internal fun rememberTranscriptListState(threadId: String, latestIndex: Int): LazyListState =
-    key(threadId, latestIndex > 0) {
-        rememberLazyListState(initialFirstVisibleItemIndex = latestIndex)
+internal fun rememberTranscriptListState(
+    threadId: String,
+    latestIndex: Int,
+    followEnd: Boolean,
+): LazyListState {
+    val state = key(threadId, latestIndex > 0) {
+        rememberLazyListState(initialFirstVisibleItemIndex = if (followEnd) latestIndex else 0)
     }
+    SideEffect {
+        if (followEnd && latestIndex > 0 && state.layoutInfo.totalItemsCount != latestIndex + 1) {
+            state.requestScrollToItem(latestIndex)
+        }
+    }
+    return state
+}
 
 private const val LOAD_EARLIER_KEY = "companion.loadEarlier"
 private const val LIVE_BUBBLE_KEY = "companion.live"
