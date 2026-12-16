@@ -963,6 +963,7 @@ private fun LoadedChat(
         Column(modifier = Modifier.fillMaxSize()) {
             ChatHeader(
                 chat = chat,
+                savedChat = savedChat,
                 face = remember(chat, rawTranscript) {
                     MausState.forChat(chat, rawTranscript.lastOrNull())
                 },
@@ -1169,15 +1170,6 @@ private fun LoadedChat(
                     .widthIn(max = CHAT_CONTENT_MAX_WIDTH)
                     .background(palette.canvas),
             ) {
-                if (savedChat) {
-                    Text(
-                        "Saved messages · Waiting for connection",
-                        color = palette.sub,
-                        fontSize = 13.sp,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                    )
-                }
                 if (showingDestinationBanner) {
                     DestinationBanner(
                         title = destinationTitle,
@@ -1245,7 +1237,8 @@ private fun LoadedChat(
                     dictationLocked = dictationLocked,
                     dictationError = dictationError,
                     attachments = attachments,
-                    sending = sendingMessage || savedChat,
+                    sending = sendingMessage,
+                    savedChat = savedChat,
                     preparing = preparingAttachments,
                     busy = chat.busy,
                     engineCanSteer = engineCanSteer,
@@ -1430,6 +1423,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedKeyed(
 @Composable
 private fun ChatHeader(
     chat: Chat,
+    savedChat: Boolean,
     face: MausState,
     unreadElsewhere: Int,
     chatMode: ChatMode,
@@ -1441,6 +1435,7 @@ private fun ChatHeader(
     onOpenTitle: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val savedStatus = if (savedChat) "Saved · Reconnecting…" else null
     var actionsOpen by remember { mutableStateOf(false) }
     val palette = studioPalette()
     Row(
@@ -1454,9 +1449,9 @@ private fun ChatHeader(
         ChatBackButton(unreadElsewhere = unreadElsewhere, onBack = onBack)
         if (chat is Chat.BotChat) {
             if (chatMode == ChatMode.MULTIPLE && chat.supportsTasks) {
-                ThreadPickerTitle(chat, face, onOpenThreads, Modifier.weight(1f))
+                ThreadPickerTitle(chat, face, savedStatus ?: chat.name, onOpenThreads, Modifier.weight(1f))
             } else {
-                BotIdentity(chat, face, onOpenTitle, Modifier.weight(1f))
+                BotIdentity(chat, face, savedStatus ?: chatStatus(chat, face), onOpenTitle, Modifier.weight(1f))
             }
             Box {
                 HeaderIconButton(
@@ -1520,7 +1515,7 @@ private fun ChatHeader(
                 }
             }
         } else {
-            ConversationTitle(chat, face, onOpenTitle, Modifier.weight(1f))
+            ConversationTitle(chat, face, savedStatus ?: chat.subtitle, onOpenTitle, Modifier.weight(1f))
             Box {
                 HeaderIconButton(
                     painter = R.drawable.ic_studio_ellipsis,
@@ -1609,6 +1604,7 @@ private fun ChatBackButton(unreadElsewhere: Int, onBack: () -> Unit) {
 private fun ThreadPickerTitle(
     chat: Chat.BotChat,
     face: MausState,
+    subtitle: String,
     onOpenThreads: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1640,7 +1636,7 @@ private fun ThreadPickerTitle(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = chat.name,
+                text = subtitle,
                 color = accent,
                 fontSize = 14.sp,
                 lineHeight = 18.sp,
@@ -1724,11 +1720,11 @@ private fun transcriptStamp(atMillis: Double, nowMillis: Long, locale: Locale): 
 private fun BotIdentity(
     chat: Chat.BotChat,
     face: MausState,
+    subtitle: String,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = studioPalette()
-    val status = chatStatus(chat, face)
     Row(
         modifier = modifier
             .heightIn(min = MIN_TOUCH_TARGET)
@@ -1750,7 +1746,7 @@ private fun BotIdentity(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = status,
+                text = subtitle,
                 color = palette.sub,
                 fontSize = 14.sp,
                 lineHeight = 18.sp,
@@ -1787,11 +1783,11 @@ private fun ConversationMenuItem(
 private fun ConversationTitle(
     chat: Chat,
     face: MausState,
+    subtitle: String,
     onOpen: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = studioPalette()
-    val subtitle = chat.subtitle
     Row(
         modifier = modifier
             .heightIn(min = MIN_TOUCH_TARGET)
@@ -1990,6 +1986,7 @@ private fun Composer(
     onSelectChip: (PredictiveChip) -> Unit,
     attachments: List<PendingMessageAttachment>,
     sending: Boolean,
+    savedChat: Boolean,
     preparing: Boolean,
     busy: Boolean,
     engineCanSteer: Boolean,
@@ -2004,7 +2001,7 @@ private fun Composer(
     onRemoveAttachment: (PendingMessageAttachment) -> Unit,
     onDismissError: () -> Unit,
 ) {
-    val canSend = AttachmentImportRules.canSend(draft, attachments.size, preparing, sending)
+    val canSend = !savedChat && AttachmentImportRules.canSend(draft, attachments.size, preparing, sending)
     val inFlight = preparing || sending
     val palette = studioPalette()
     val composerFill = studioRaised(palette)
@@ -2095,7 +2092,7 @@ private fun Composer(
                 attachments.forEach { attachment ->
                     PendingAttachmentChip(
                         attachment = attachment,
-                        enabled = !inFlight,
+                        enabled = !inFlight && !savedChat,
                         onRemove = { onRemoveAttachment(attachment) },
                     )
                 }
