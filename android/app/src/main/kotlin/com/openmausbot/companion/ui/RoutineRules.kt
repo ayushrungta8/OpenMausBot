@@ -112,6 +112,26 @@ object RoutineRules {
     fun receipts(runs: List<RoutineRun>): List<RoutineRun> =
         runs.sortedByDescending { it.scheduledFor }.take(RECEIPT_LIMIT)
 
+    /** How many times a schedule fires on a day, or zero when it cannot be counted. */
+    fun runsPerDay(schedule: RoutineSchedule): Int = when (schedule.type) {
+        RoutineSchedule.Kind.ONCE -> 0
+        RoutineSchedule.Kind.DAILY -> if (schedule.time != null) 1 else 0
+        RoutineSchedule.Kind.INTERVAL -> {
+            val minutes = schedule.everyMinutes ?: 0
+            if (minutes <= 0) 0 else 1_440 / minutes
+        }
+        RoutineSchedule.Kind.CRON -> cronRunsPerDay(schedule)
+        RoutineSchedule.Kind.UNKNOWN -> 0
+    }
+
+    private fun cronRunsPerDay(schedule: RoutineSchedule): Int {
+        val fields = schedule.expression?.trim().orEmpty().split(Regex("\\s+"))
+        if (fields.size != 5 || fields[2] != "*" || fields[3] != "*" || fields[4] != "*") return 0
+        val minutes = parseCronField(fields[0], 0, 59) ?: return 0
+        val hours = parseCronField(fields[1], 0, 23) ?: return 0
+        return minutes.size * hours.size
+    }
+
     fun locationLabel(location: RoutineRunLocation): String = when (location) {
         RoutineRunLocation.MAUS -> "This computer"
         RoutineRunLocation.CLOUD -> "Cloud VM"

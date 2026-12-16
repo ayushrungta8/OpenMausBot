@@ -39,10 +39,35 @@ internal data class HomeUpcomingEvent(
     val start: Instant,
 )
 
+internal class HomeAgenda {
+    private var botId: String? = null
+    private var response: AgendaResponse? = null
+    private var expires = Instant.MIN
+    private var event: HomeUpcomingEvent? = null
+
+    fun upcoming(botId: String?, now: Instant = Instant.now()): HomeUpcomingEvent? =
+        if (this.botId == botId && now < expires) HomeUpcoming.visible(event, now) else null
+
+
+    fun store(botId: String, response: AgendaResponse?, now: Instant = Instant.now()) {
+        this.botId = botId
+        this.response = response
+        event = response?.let { HomeUpcoming.next(it, now) }
+        expires = now.plusSeconds(60)
+    }
+
+    fun take(botId: String, now: Instant = Instant.now()): AgendaResponse? {
+        val result = response
+        response = null
+        return result?.takeIf { botId == this.botId && now < expires }
+    }
+}
+
 internal object HomeUpcoming {
     private val TIME_FORMAT = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
 
-    fun defaultBot(bots: List<Bot>): Bot? = bots.firstOrNull { it.hidden != true }
+    fun defaultBot(bots: List<Bot>, preferredId: String? = null): Bot? =
+        bots.firstOrNull { it.id == preferredId && it.hidden != true } ?: bots.firstOrNull { it.hidden != true }
 
     fun active(status: Session.Status, connectionId: String?): Boolean =
         connectionId != null && status == Session.Status.Live
@@ -98,7 +123,7 @@ internal fun HomeUpcomingCard(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 19.dp, end = 19.dp, top = 6.dp, bottom = 12.dp)
+            .padding(start = StudioGutter, end = StudioGutter, top = 0.dp, bottom = 10.dp)
             .heightIn(min = 68.dp)
             .clip(RoundedCornerShape(21.dp))
             .background(palette.lilac)
@@ -115,7 +140,7 @@ internal fun HomeUpcomingCard(
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                painter = painterResource(R.drawable.ic_home_tasks),
+                painter = painterResource(R.drawable.ic_home_calendar_clock),
                 contentDescription = null,
                 tint = palette.violet,
                 modifier = Modifier.size(23.dp),
@@ -142,7 +167,7 @@ internal fun HomeUpcomingCard(
                 lineHeight = 20.25.sp,
                 fontWeight = FontWeight.W600,
                 letterSpacing = (-0.5).sp,
-                maxLines = 2,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }

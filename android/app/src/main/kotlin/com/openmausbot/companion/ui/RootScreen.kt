@@ -380,12 +380,14 @@ private fun PairedScreen(
     BackHandler(enabled = navigator.canGoBack) { navigator.pop() }
 
     val destination = navigator.current
+    val connection by LocalCompanion.current.session.connection.collectAsState()
+    val agenda = remember(bondGeneration, connection?.id) { HomeAgenda() }
     val tasksTab = destination == Destination.Tasks &&
         navigator.stack.size == 2 && navigator.stack.first() == Destination.Roster
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.weight(1f)) {
             when (destination) {
-                Destination.Roster -> RosterScreen(navigator, botCreation)
+                Destination.Roster -> RosterScreen(navigator, botCreation, agenda)
                 Destination.Settings -> SettingsScreen(
                     onBack = navigator::pop,
                     onOpenRoutines = { navigator.push(Destination.Routines()) },
@@ -401,6 +403,8 @@ private fun PairedScreen(
                 )
                 Destination.Tasks -> TasksAgendaScreen(
                     onBack = if (tasksTab) null else navigator::pop,
+                    onHome = if (tasksTab) navigator::pop else null,
+                    homeAgenda = agenda,
                     onOpenConnectedApps = { navigator.push(Destination.ConnectedApps) },
                 )
                 Destination.ConnectedApps -> ConnectedAppsScreen(onBack = navigator::pop)
@@ -443,14 +447,6 @@ private fun PairedScreen(
                     onBack = navigator::pop,
                 )
             }
-        }
-        if (tasksTab) {
-            WorkspaceTabs(
-                tasksSelected = true,
-                onHome = navigator::pop,
-                onTasks = {},
-                modifier = Modifier.align(Alignment.CenterHorizontally),
-            )
         }
     }
 }

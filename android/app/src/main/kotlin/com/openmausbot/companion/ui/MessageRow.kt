@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
@@ -205,6 +204,7 @@ fun MessageRow(
                 Text(
                     text = "Messaged ${it.withName}",
                     fontSize = 12.sp,
+                    lineHeight = 16.sp,
                     color = secondaryTint,
                 )
             }
@@ -220,6 +220,7 @@ fun MessageRow(
                         Text(
                             text = "${group.emoji} ${group.count}",
                             fontSize = 13.sp,
+                            lineHeight = 18.sp,
                             color = tint,
                             modifier = Modifier
                                 .border(1.dp, tint.copy(alpha = 0.5f), CircleShape)
@@ -261,6 +262,7 @@ fun MessageRow(
                     Text(
                         text = "${versionIndex + 1} of ${versions.size}",
                         fontSize = 12.sp,
+                        lineHeight = 16.sp,
                         fontWeight = FontWeight.Medium,
                         color = secondaryTint,
                     )
@@ -395,7 +397,7 @@ internal fun MessageClusterHeader(chat: Chat, message: Message? = null) {
         BubbleColor.senderLabel(accent, palette.canvas, palette.ink)
     }
     Row(
-        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -411,7 +413,7 @@ internal fun MessageClusterHeader(chat: Chat, message: Message? = null) {
             text = label,
             color = tint,
             fontSize = 14.sp,
-            lineHeight = 18.sp,
+            lineHeight = 19.sp,
             fontWeight = FontWeight.SemiBold,
             letterSpacing = (-0.35).sp,
             maxLines = 1,
@@ -448,6 +450,7 @@ private fun SelectableTextDialog(text: String, onDismiss: () -> Unit) {
                 Text(
                     "Touch and hold the text to select part of it.",
                     fontSize = 12.sp,
+                    lineHeight = 16.sp,
                     color = secondaryTint,
                 )
             }
@@ -555,97 +558,109 @@ private fun TextBubble(
     // A card brings its own surface, so it drops the bubble.
     val bubble = card == null
     val quoted = bubble && !mine && message.quote != null
-    // The face and name sit in their own cluster line above the bubble; the
-    // bubble itself stays at the edge.
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
-        verticalAlignment = Alignment.Bottom,
-    ) {
-        // iOS spaces the far side with `Spacer(minLength:)`; a non-filling weight
-        // lets the bubble shrink to its text while never crossing that gutter.
-        if (mine) Spacer(Modifier.width(26.dp))
-        Column(
-            modifier = Modifier
-                .weight(1f, fill = false)
-                .widthIn(max = 640.dp)
-                .then(
-                    if (bubble) {
-                        Modifier
-                            .background(outgoing?.fill ?: palette.wash, bubbleShape)
-                            .padding(
-                                if (quoted) PaddingValues(horizontal = 10.dp, vertical = 10.dp)
-                                else PaddingValues(horizontal = 15.dp, vertical = 12.dp),
-                            )
+    // The bubble shrinks to its text, capped at the approved widths: your
+    // bubble at 88% from the trailing edge, a reply as wide as the guttered
+    // transcript. Cards take the full width either way.
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val maxBubbleWidth = if (mine) maxWidth * 0.88f else maxWidth
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .widthIn(max = minOf(maxBubbleWidth, 640.dp))
+                    .then(
+                        if (bubble) {
+                            Modifier
+                                .background(outgoing?.fill ?: palette.wash, bubbleShape)
+                                .padding(
+                                    if (quoted) {
+                                        PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 13.dp)
+                                    } else {
+                                        PaddingValues(horizontal = 15.dp, vertical = 12.dp)
+                                    },
+                                )
+                        } else {
+                            Modifier
+                        },
+                    ),
+                verticalArrangement = Arrangement.spacedBy(if (quoted) 0.dp else 4.dp),
+            ) {
+                if (!mine) {
+                    message.quote?.let { quote ->
+                        QuoteChip(
+                            threadId = chat.threadId,
+                            messageId = message.id,
+                            quote = quote,
+                            onOpen = onOpenQuote?.let { open -> { open(message) } },
+                        )
+                    }
+                }
+                Column(
+                    modifier = if (quoted) {
+                        Modifier.padding(start = 7.dp, end = 7.dp, top = 9.dp)
                     } else {
                         Modifier
                     },
-                ),
-            verticalArrangement = Arrangement.spacedBy(if (quoted) 9.dp else 4.dp),
-        ) {
-            if (!mine) {
-                message.quote?.let { quote ->
-                    QuoteChip(
-                        threadId = chat.threadId,
-                        messageId = message.id,
-                        quote = quote,
-                        onOpen = onOpenQuote?.let { open -> { open(message) } },
-                    )
-                }
-            }
-            // Voice notes sit above the attachment gallery, as they do on the
-            // desktop transcript: the note is the message, not an appendix to it.
-            message.voiceNotes.forEach { note ->
-                VoiceNoteAttachmentView(threadId, message, note, foreground)
-            }
-            message.generatedImages.forEach { attachment ->
-                SharedAttachmentView(threadId, message, attachment, foreground, openAttachment)
-            }
-            // Bots get markdown, you do not — the same split the desktop makes.
-            // Markdown you did not intend is worse than markdown you did: a
-            // message about `**` should show the asterisks.
-            // Settled text is selectable, so a command, a URL or a paragraph can
-            // be copied — as it can on iOS. The live bubble below is deliberately
-            // left out: selecting text that is still growing fights the reader.
-            when (card) {
-                is TranscriptCard.Diff -> DiffCard(card)
-                is TranscriptCard.Table -> DataTableCard(card)
-                null -> if (webhook != null) {
-                    WebhookMessageBody(webhook, foreground)
-                } else if (mine) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        attached.attachments.forEach { attachment ->
-                            SharedAttachmentView(
-                                threadId = threadId,
-                                message = message,
-                                attachment = attachment,
-                                foreground = foreground,
-                                onOpen = openAttachment,
-                            )
-                        }
-                        if (attached.text.isNotEmpty()) {
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    // Voice notes sit above the attachment gallery, as they do on the
+                    // desktop transcript: the note is the message, not an appendix to it.
+                    message.voiceNotes.forEach { note ->
+                        VoiceNoteAttachmentView(threadId, message, note, foreground)
+                    }
+                    message.generatedImages.forEach { attachment ->
+                        SharedAttachmentView(threadId, message, attachment, foreground, openAttachment)
+                    }
+                    // Bots get markdown, you do not — the same split the desktop makes.
+                    // Markdown you did not intend is worse than markdown you did: a
+                    // message about `**` should show the asterisks.
+                    // Settled text is selectable, so a command, a URL or a paragraph can
+                    // be copied — as it can on iOS. The live bubble below is deliberately
+                    // left out: selecting text that is still growing fights the reader.
+                    when (card) {
+                        is TranscriptCard.Diff -> DiffCard(card)
+                        is TranscriptCard.Table -> DataTableCard(card)
+                        null -> if (webhook != null) {
+                            WebhookMessageBody(webhook, foreground)
+                        } else if (mine) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                attached.attachments.forEach { attachment ->
+                                    SharedAttachmentView(
+                                        threadId = threadId,
+                                        message = message,
+                                        attachment = attachment,
+                                        foreground = foreground,
+                                        onOpen = openAttachment,
+                                    )
+                                }
+                                if (attached.text.isNotEmpty()) {
+                                    SelectionContainer {
+                                        Text(
+                                            text = attached.text,
+                                            fontSize = 15.5.sp,
+                                            lineHeight = 22.5.sp,
+                                            letterSpacing = (-0.4).sp,
+                                            color = foreground,
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
                             SelectionContainer {
-                                Text(
-                                    text = attached.text,
-                                    fontSize = 15.5.sp,
-                                    lineHeight = 22.5.sp,
-                                    letterSpacing = (-0.4).sp,
-                                    color = foreground,
+                                MarkdownText(
+                                    source = message.text.orEmpty(),
+                                    openLink = openLink?.let { open -> { url -> open(url, message) } },
                                 )
                             }
                         }
                     }
-                } else {
-                    SelectionContainer {
-                        MarkdownText(
-                            source = message.text.orEmpty(),
-                            openLink = openLink?.let { open -> { url -> open(url, message) } },
-                        )
-                    }
                 }
             }
         }
-        if (!mine) Spacer(Modifier.width(8.dp))
     }
 }
 
@@ -1094,6 +1109,7 @@ private fun ActivityChip(
         Text(
             text = tool.name,
             fontSize = 13.sp,
+            lineHeight = 18.sp,
             maxLines = 1,
             color = if (status == ActivityStatus.ERROR) tint else palette.sub,
         )
@@ -1101,6 +1117,7 @@ private fun ActivityChip(
             Text(
                 text = ActivityReceipt.label(status),
                 fontSize = 12.sp,
+                lineHeight = 16.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 color = tint,
@@ -1140,10 +1157,10 @@ private fun ReceiptChip(label: String, detail: String) {
                     .size(ACTIVITY_DOT)
                     .background(palette.sub, CircleShape),
             )
-            Text(text = label, fontSize = 13.sp, maxLines = 1, color = palette.sub)
+            Text(text = label, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 1, color = palette.sub)
         }
         if (expanded && detail.isNotEmpty() && detail != label) {
-            Text(text = detail, fontSize = 12.sp, color = palette.sub)
+            Text(text = detail, fontSize = 12.sp, lineHeight = 16.sp, color = palette.sub)
         }
     }
 }
@@ -1196,7 +1213,7 @@ fun ActivityRunChip(items: List<Message>, openThread: ((ThreadRef) -> Unit)? = n
                         modifier = Modifier.size(15.dp),
                     )
                 }
-                Text(summary, fontSize = 13.sp, color = palette.sub)
+                Text(summary, fontSize = 13.sp, lineHeight = 18.sp, color = palette.sub)
                 Icon(
                     imageVector = if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
                     contentDescription = null,
@@ -1518,7 +1535,6 @@ fun StreamingBubble(text: String?, reasoning: String?) {
                 MarkdownText(source = text, caret = true)
             }
         }
-        Spacer(Modifier.width(8.dp))
     }
 }
 
@@ -1591,7 +1607,6 @@ fun WorkingBubble(name: String, color: String) {
                 }
             }
         }
-        Spacer(Modifier.width(8.dp))
     }
 }
 

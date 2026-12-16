@@ -15,6 +15,10 @@ import com.openmausbot.companion.core.Session
 import com.openmausbot.companion.core.chat
 import com.openmausbot.companion.core.TranscriptRow
 import com.openmausbot.companion.core.webhookContent
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 /**
  * The decisions the chat and roster screens make that are worth testing without
@@ -312,6 +316,29 @@ object RosterLayout {
     /** The first two of these are the faces a group tile stacks. */
     fun memberBots(state: CompanionState, room: Room): List<Bot> =
         room.memberIds.mapNotNull { state.bot(it) }
+
+    /** Home's row stamp: the clock today, a short date otherwise. */
+    fun rowStamp(
+        atMillis: Double,
+        nowMillis: Long,
+        zone: ZoneId = ZoneId.systemDefault(),
+        locale: Locale = Locale.getDefault(),
+    ): String {
+        if (atMillis <= 0.0 || !atMillis.isFinite()) return ""
+        val at = Instant.ofEpochMilli(atMillis.toLong()).atZone(zone)
+        val now = Instant.ofEpochMilli(nowMillis).atZone(zone)
+        if (at.toLocalDate() == now.toLocalDate()) return RelativeStamp.time(atMillis, zone, locale)
+        return DateTimeFormatter.ofPattern("MMM d", locale).format(at)
+    }
+
+    /** The line under a roster row's name: preview first, role when the thread has none. */
+    fun rowPreview(preview: String, role: String, draft: String?): String {
+        val base = plainRosterPreview(preview).ifBlank { role }
+        return if (draft != null) "Draft: $draft" else base
+    }
+
+    /** The heading above a room strip: one room is a Group, more are Groups. */
+    fun groupLabel(count: Int): String = if (count == 1) "Group" else "Groups"
 
     /** The header's second line: who this phone is paired with, and how it is doing. */
     fun headerSubtitle(connectionName: String?, status: Session.Status): String {

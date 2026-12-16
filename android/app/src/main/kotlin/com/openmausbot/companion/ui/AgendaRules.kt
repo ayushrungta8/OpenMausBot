@@ -16,13 +16,19 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Locale
 
+enum class AgendaTaskScope(val label: String) {
+    BY_DATE("By date"),
+    ALL_OPEN("All open"),
+}
+
 /** Pure date, timezone and validation rules for the Tasks agenda. */
 object AgendaRules {
     const val ALL_DAY: String = "All day"
     const val NO_EVENTS_TITLE: String = "No events"
     const val NO_EVENTS_DESCRIPTION: String = "Nothing is scheduled for this day."
     const val NO_TASKS_TITLE: String = "No tasks"
-    const val NO_TASKS_DESCRIPTION: String = "Tasks due this day or without a date appear here."
+    const val NO_TASKS_DESCRIPTION: String = "Nothing due in all lists."
+    const val ALL_LISTS_LABEL: String = "All lists"
     const val TIME_ZONE_NOTE_PREFIX: String = "Times use "
     const val READ_ONLY_FOOTER: String =
         "Change this bot's connected-app access on the computer to make changes from here."
@@ -31,6 +37,11 @@ object AgendaRules {
     const val TRUNCATED_NOTICE: String = "Some items were not shown because there were too many to load."
 
     fun zoneId(name: String?): ZoneId = runCatching { ZoneId.of(name ?: "UTC") }.getOrDefault(ZoneOffset.UTC)
+
+    fun shortTimeZone(name: String?): String {
+        val parsed = runCatching { ZoneId.of(name?.trim().orEmpty()) }.getOrNull() ?: return "UTC"
+        return parsed.id.substringAfterLast('/').replace('_', ' ')
+    }
 
     fun today(zoneName: String?, now: Instant = Instant.now()): String =
         now.atZone(zoneId(zoneName)).toLocalDate().toString()
@@ -243,7 +254,48 @@ object AgendaRules {
         if (due == null) !task.isCompleted else due == date
     }.sortedWith(compareBy<AgendaTask>({ it.isCompleted }, { taskDate(it) ?: "9999-12-31" }, { it.title }))
 
+    fun tasksForScope(
+        tasks: List<AgendaTask>,
+        date: String,
+        listId: String? = null,
+        scope: AgendaTaskScope = AgendaTaskScope.BY_DATE,
+    ): List<AgendaTask> = tasks.filter { task ->
+        if (listId != null && task.listId != listId) return@filter false
+        when (scope) {
+            AgendaTaskScope.BY_DATE -> taskDate(task) == date
+            AgendaTaskScope.ALL_OPEN -> !task.isCompleted
+        }
+    }.sortedWith(
+        compareBy<AgendaTask>(
+            { if (scope == AgendaTaskScope.BY_DATE) it.isCompleted else false },
+            { taskDate(it) ?: "9999-12-31" },
+            { it.title },
+        ),
+    )
+
     fun pendingCount(tasks: List<AgendaTask>): Int = tasks.count { !it.isCompleted }
+
+    fun tasksCountLabel(pending: Int): String = if (pending > 0) "$pending left" else "All done"
+
+    fun taskRowMeta(
+        task: AgendaTask,
+        scope: AgendaTaskScope,
+        listName: String?,
+        locale: Locale = Locale.getDefault(),
+    ): String {
+        val list = listName?.trim().orEmpty().ifEmpty { "Tasks" }
+        if (scope == AgendaTaskScope.BY_DATE) return list
+        val due = taskDate(task)?.let(::parseDate)?.let { monthDay(it, locale) } ?: "No date"
+        return "$list · $due"
+    }
+
+    fun emptyTasksDescription(scope: AgendaTaskScope, listLabel: String): String {
+        val list = listLabel.trim().ifEmpty { ALL_LISTS_LABEL }.lowercase(Locale.getDefault())
+        return when (scope) {
+            AgendaTaskScope.BY_DATE -> "Nothing due in $list."
+            AgendaTaskScope.ALL_OPEN -> "No open tasks in $list."
+        }
+    }
 
     fun taskListFilterLabel(listId: String?, lists: List<Pair<String, String>>): String =
         if (listId == null) "All task lists"

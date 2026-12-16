@@ -112,6 +112,8 @@ private val StudioLightPalette = StudioPalette(
     error = Color(0xFFFFE6E9),
 )
 
+internal val StudioGutter = 16.dp
+
 internal enum class StudioTone { VIOLET, PINK, BLUE, MINT, ORANGE }
 
 @Composable
@@ -154,13 +156,15 @@ internal fun StudioBackdrop(
 ) {
     StudioDialogBars()
     val palette = studioPalette()
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(palette.canvas)
-            .safeDrawingPadding(),
-        content = content,
-    )
+    StudioTextScale {
+        Column(
+            modifier = modifier
+                .fillMaxSize()
+                .background(palette.canvas)
+                .safeDrawingPadding(),
+            content = content,
+        )
+    }
 }
 
 @Composable
@@ -175,7 +179,7 @@ internal fun StudioHeader(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 64.dp)
-            .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp),
+            .padding(start = 9.dp, end = 9.dp, top = 12.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (onBack != null) {
@@ -227,9 +231,9 @@ internal fun StudioProfileHero(
                     Modifier
                 },
             )
-            .padding(start = 10.dp, end = 10.dp, top = 26.dp, bottom = 30.dp),
+            .padding(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(9.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         avatar()
         Text(
@@ -294,13 +298,13 @@ internal fun StudioOptionRow(
         modifier = modifier
             .fillMaxWidth()
             .alpha(if (enabled) 1f else 0.45f)
-            .heightIn(min = 68.dp)
+            .heightIn(min = 61.dp)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(13.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        StudioIconTile(icon = icon, tone = tone)
+        StudioIconTile(icon = icon, tone = tone, size = 41.dp)
         Column(modifier = Modifier.weight(1f)) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
