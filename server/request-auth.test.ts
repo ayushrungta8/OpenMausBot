@@ -118,6 +118,37 @@ describe("scopes", () => {
     ] as const) expect(requiredScope(method, path), `${method} ${path}`).toBe("admin");
   });
 
+  it("lets clients reach only the five agenda reads and mutations, and leaves every other method or segment admin-only", () => {
+    for (const [method, path] of [
+      ["GET", "/api/bots/bot-1/agenda"],
+      ["POST", "/api/bots/bot-1/agenda/events"],
+      ["PATCH", "/api/bots/bot-1/agenda/events/evt-1"],
+      ["POST", "/api/bots/bot-1/agenda/tasks"],
+      ["PATCH", "/api/bots/bot-1/agenda/tasks/task-1"],
+    ] as const) expect(requiredScope(method, path), `${method} ${path}`).toBe("client");
+    for (const [method, path] of [
+      ["POST", "/api/bots/bot-1/agenda"],
+      ["PUT", "/api/bots/bot-1/agenda"],
+      ["DELETE", "/api/bots/bot-1/agenda"],
+      ["GET", "/api/bots/bot-1/agenda/"],
+      ["GET", "/api/bots/bot-1/agenda/events"],
+      ["PUT", "/api/bots/bot-1/agenda/events"],
+      ["DELETE", "/api/bots/bot-1/agenda/events/evt-1"],
+      ["PATCH", "/api/bots/bot-1/agenda/events"],
+      ["PATCH", "/api/bots/bot-1/agenda/events/"],
+      ["PATCH", "/api/bots/bot-1/agenda/events/evt-1/extra"],
+      ["GET", "/api/bots/bot-1/agenda/events/evt-1"],
+      ["GET", "/api/bots/bot-1/agenda/tasks"],
+      ["PUT", "/api/bots/bot-1/agenda/tasks"],
+      ["POST", "/api/bots/bot-1/agenda/tasks/task-1"],
+      ["PATCH", "/api/bots/bot-1/agenda/tasks"],
+      ["PATCH", "/api/bots/bot-1/agenda/tasks/task-1/extra"],
+      ["GET", "/api/bots/bot-1/agenda/tasks/task-1"],
+      ["DELETE", "/api/bots/bot-1/agenda/tasks/task-1"],
+      ["GET", "/api/bots/bot-1/agenda/other"],
+    ] as const) expect(requiredScope(method, path), `${method} ${path}`).toBe("admin");
+  });
+
   it("lets a member reach a connection card's authorize, whose handler decides who may sign in, and nothing past it", () => {
     for (const [method, path] of [
       ["POST", "/api/bots/bot-1/connector-cards/card-1/authorize"],
@@ -693,6 +724,28 @@ describe("resolveRequestAuth", () => {
     expect(mcpDenied.status).toBe(403);
     expect(mcpDenied.error).toContain("lacks the admin scope");
     expect(resolve({ host: "bots.example.com", authorization: `Bearer ${token}` }, "/api/bots").auth?.kind).toBe("session");
+  });
+
+  it("admits a client-only session on the five exact agenda routes and refuses it everywhere else there", () => {
+    const token = pairedToken(["client"]);
+    const headers = { host: "bots.example.com", authorization: `Bearer ${token}` };
+    for (const [method, path] of [
+      ["GET", "/api/bots/bot-1/agenda"],
+      ["POST", "/api/bots/bot-1/agenda/events"],
+      ["PATCH", "/api/bots/bot-1/agenda/events/evt-1"],
+      ["POST", "/api/bots/bot-1/agenda/tasks"],
+      ["PATCH", "/api/bots/bot-1/agenda/tasks/task-1"],
+    ] as const) {
+      const admitted = resolve(headers, path, method);
+      expect(admitted.auth, `${method} ${path}`).toMatchObject({ kind: "session", scopes: ["client"] });
+    }
+    for (const [method, path] of [
+      ["DELETE", "/api/bots/bot-1/agenda/events/evt-1"],
+      ["PATCH", "/api/bots/bot-1/agenda/events/evt-1/extra"],
+      ["PUT", "/api/bots/bot-1/agenda/tasks"],
+    ] as const) {
+      expect(resolve(headers, path, method), `${method} ${path}`).toMatchObject({ auth: null, status: 403 });
+    }
   });
 
   it.each([

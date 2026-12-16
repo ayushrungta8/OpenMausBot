@@ -1,5 +1,6 @@
 package com.openmausbot.companion.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -7,34 +8,19 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.Phone
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.openmausbot.companion.R
 
 /**
  * The three first-run surfaces — the behavioural port of
@@ -43,9 +29,7 @@ import androidx.compose.ui.unit.sp
  * What is ported is the **timing and the routing**: the app says what it is
  * before it asks for anything, offers a way to defer that leads somewhere
  * useful, and explains notifications only once a pairing has made approvals and
- * finished work real. The gradient, the hero avatar, the glass inset and the
- * `DisclosureGroup` are not ported — Material is the right idiom here, and the
- * standing policy is that behaviour mirrors iOS while painting goes native.
+ * finished work real.
  */
 
 /** The sentences these screens are made of, named so a test can look them up. */
@@ -81,45 +65,58 @@ object OnboardingCopy {
  */
 @Composable
 fun WelcomeScreen(onConnect: () -> Unit, onSkip: () -> Unit) {
+    val palette = studioPalette()
     OnboardingLayout(
         actions = {
-            Button(onClick = onConnect, modifier = Modifier.fillMaxWidth()) {
-                Text(OnboardingCopy.WELCOME_CONNECT, textAlign = TextAlign.Center)
-            }
-            TextButton(onClick = onSkip, modifier = Modifier.fillMaxWidth()) {
-                Text(OnboardingCopy.NOT_NOW)
-            }
+            SettingsStudioPrimaryButton(
+                text = OnboardingCopy.WELCOME_CONNECT,
+                onClick = onConnect,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            SettingsStudioQuietButton(
+                text = OnboardingCopy.NOT_NOW,
+                onClick = onSkip,
+                modifier = Modifier.fillMaxWidth(),
+            )
         },
     ) {
-        OnboardingHero(Icons.AutoMirrored.Filled.Send)
+        OnboardingHero(icon = R.drawable.visual_settings_send, tone = StudioTone.VIOLET)
         Text(
             text = OnboardingCopy.WELCOME_TITLE,
-            style = MaterialTheme.typography.headlineMedium,
+            color = palette.ink,
+            fontSize = 24.sp,
+            lineHeight = 30.sp,
             fontWeight = FontWeight.SemiBold,
             textAlign = TextAlign.Center,
         )
         Text(
             text = OnboardingCopy.WELCOME_SUBTITLE,
-            style = MaterialTheme.typography.bodyLarge,
-            color = secondaryTint,
+            color = palette.sub,
+            fontSize = 15.sp,
+            lineHeight = 21.sp,
             textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(6.dp))
-        Benefit(
-            icon = Icons.AutoMirrored.Filled.Send,
-            title = "Your chats, in your pocket",
-            detail = "Pick up the same conversations from your computer.",
-        )
-        Benefit(
-            icon = Icons.Filled.CheckCircle,
-            title = "Respond when a bot needs you",
-            detail = "Review approvals without going back to your desk.",
-        )
-        Benefit(
-            icon = Icons.Filled.Lock,
-            title = "Private by design",
-            detail = "You choose which trusted computer this phone connects to.",
-        )
+        Spacer(Modifier.height(4.dp))
+        Column(modifier = Modifier.fillMaxWidth()) {
+            OnboardingBenefit(
+                icon = R.drawable.ic_studio_threads,
+                tone = StudioTone.MINT,
+                title = "Your chats, in your pocket",
+                detail = "Pick up the same conversations from your computer.",
+            )
+            OnboardingBenefit(
+                icon = R.drawable.visual_settings_circle_check,
+                tone = StudioTone.BLUE,
+                title = "Respond when a bot needs you",
+                detail = "Review approvals without going back to your desk.",
+            )
+            OnboardingBenefit(
+                icon = R.drawable.visual_settings_shield_check,
+                tone = StudioTone.VIOLET,
+                title = "Private by design",
+                detail = "You choose which trusted computer this phone connects to.",
+            )
+        }
     }
 }
 
@@ -131,51 +128,58 @@ fun WelcomeScreen(onConnect: () -> Unit, onSkip: () -> Unit) {
  */
 @Composable
 fun UnpairedHomeScreen(onConnect: () -> Unit, onOpenSettings: () -> Unit) {
-    Column(modifier = Modifier.fillMaxSize()) {
+    val palette = studioPalette()
+    SettingsStudioPage {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .heightIn(min = 64.dp)
+                .padding(start = SettingsStudioGutter, end = 10.dp, top = 12.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = "OpenMausBot",
-                fontSize = 17.sp,
+                color = palette.ink,
+                fontSize = 18.sp,
+                lineHeight = 24.sp,
                 fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f).padding(start = 10.dp),
+                modifier = Modifier.weight(1f),
             )
-            ChromeButton(
-                icon = Icons.Filled.Settings,
+            SettingsStudioIconButton(
+                icon = R.drawable.ic_home_settings,
                 contentDescription = "Settings",
                 onClick = onOpenSettings,
             )
         }
-        HorizontalDivider()
         OnboardingLayout(
+            modifier = Modifier.weight(1f),
             actions = {
-                Button(onClick = onConnect, modifier = Modifier.fillMaxWidth()) {
-                    Text(OnboardingCopy.UNPAIRED_HOME_CONNECT, textAlign = TextAlign.Center)
-                }
+                SettingsStudioPrimaryButton(
+                    text = OnboardingCopy.UNPAIRED_HOME_CONNECT,
+                    onClick = onConnect,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             },
         ) {
-            OnboardingHero(Icons.Filled.Phone)
+            OnboardingHero(icon = R.drawable.visual_settings_phone, tone = StudioTone.BLUE)
             Text(
                 text = OnboardingCopy.UNPAIRED_HOME_TITLE,
-                style = MaterialTheme.typography.headlineSmall,
+                color = palette.ink,
+                fontSize = 24.sp,
+                lineHeight = 30.sp,
                 fontWeight = FontWeight.SemiBold,
                 textAlign = TextAlign.Center,
             )
             Text(
                 text = OnboardingCopy.UNPAIRED_HOME_BODY,
-                style = MaterialTheme.typography.bodyLarge,
-                color = secondaryTint,
+                color = palette.sub,
+                fontSize = 15.sp,
+                lineHeight = 21.sp,
                 textAlign = TextAlign.Center,
             )
-            Text(
+            SettingsStudioNotice(
                 text = OnboardingCopy.UNPAIRED_HOME_HINT,
-                fontSize = 13.sp,
-                color = secondaryTint,
-                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(top = 4.dp),
             )
         }
     }
@@ -196,58 +200,55 @@ fun NotificationOnboardingScreen(
     onEnable: () -> Unit,
     onSkip: () -> Unit,
 ) {
+    val palette = studioPalette()
     OnboardingLayout(
         actions = {
-            Button(
+            SettingsStudioPrimaryButton(
+                text = if (enabling) "Waiting for Android…" else OnboardingCopy.NOTIFICATIONS_ENABLE,
                 onClick = onEnable,
                 enabled = !enabling,
+                loading = enabling,
                 modifier = Modifier.fillMaxWidth(),
-            ) {
-                if (enabling) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Text("Waiting for Android…", textAlign = TextAlign.Center)
-                    }
-                } else {
-                    Text(OnboardingCopy.NOTIFICATIONS_ENABLE, textAlign = TextAlign.Center)
-                }
-            }
-            TextButton(
+            )
+            SettingsStudioQuietButton(
+                text = OnboardingCopy.NOT_NOW,
                 onClick = onSkip,
                 enabled = !enabling,
                 modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(OnboardingCopy.NOT_NOW)
-            }
+            )
         },
     ) {
-        OnboardingHero(Icons.Filled.Notifications)
+        OnboardingHero(icon = R.drawable.ic_home_bell, tone = StudioTone.ORANGE)
         Text(
             text = OnboardingCopy.NOTIFICATIONS_TITLE,
-            style = MaterialTheme.typography.headlineMedium,
+            color = palette.ink,
+            fontSize = 24.sp,
+            lineHeight = 30.sp,
             fontWeight = FontWeight.SemiBold,
             textAlign = TextAlign.Center,
         )
         Text(
             text = OnboardingCopy.NOTIFICATIONS_BODY,
-            style = MaterialTheme.typography.bodyMedium,
-            color = secondaryTint,
+            color = palette.sub,
+            fontSize = 15.sp,
+            lineHeight = 21.sp,
             textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(6.dp))
-        Benefit(
-            icon = Icons.Filled.CheckCircle,
-            title = OnboardingCopy.NOTIFICATIONS_APPROVALS,
-            detail = null,
-        )
-        Benefit(
-            icon = Icons.AutoMirrored.Filled.Send,
-            title = OnboardingCopy.NOTIFICATIONS_FINISHED,
-            detail = null,
-        )
+        Spacer(Modifier.height(4.dp))
+        Column(modifier = Modifier.fillMaxWidth()) {
+            OnboardingBenefit(
+                icon = R.drawable.visual_settings_circle_check,
+                tone = StudioTone.MINT,
+                title = OnboardingCopy.NOTIFICATIONS_APPROVALS,
+                detail = null,
+            )
+            OnboardingBenefit(
+                icon = R.drawable.visual_settings_send,
+                tone = StudioTone.BLUE,
+                title = OnboardingCopy.NOTIFICATIONS_FINISHED,
+                detail = null,
+            )
+        }
     }
 }
 
@@ -255,15 +256,17 @@ fun NotificationOnboardingScreen(
 @Composable
 private fun OnboardingLayout(
     actions: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    Column(modifier = Modifier.fillMaxSize()) {
+    val palette = studioPalette()
+    Column(modifier = modifier.fillMaxSize().background(palette.canvas)) {
         Column(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 28.dp, vertical = 24.dp),
+                .padding(horizontal = SettingsStudioGutter, vertical = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -272,65 +275,31 @@ private fun OnboardingLayout(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+                .padding(start = SettingsStudioGutter, end = SettingsStudioGutter, top = 4.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             actions()
         }
     }
 }
 
-/**
- * A tinted disc behind one glyph. iOS draws a hero mascot here; Android draws
- * the shape Material draws, which is this.
- */
 @Composable
-private fun OnboardingHero(icon: ImageVector) {
-    Surface(
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        shape = CircleShape,
-        modifier = Modifier.size(104.dp),
-    ) {
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                modifier = Modifier.size(44.dp),
-            )
-        }
-    }
+private fun OnboardingHero(icon: Int, tone: StudioTone) {
+    StudioIconTile(icon = icon, tone = tone, size = 46.dp, iconSize = 23.dp)
 }
 
 @Composable
-private fun Benefit(icon: ImageVector, title: String, detail: String?) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(24.dp),
-        )
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-            )
-            detail?.let {
-                Text(text = it, fontSize = 13.sp, color = secondaryTint)
-            }
-        }
-    }
+private fun OnboardingBenefit(
+    icon: Int,
+    tone: StudioTone,
+    title: String,
+    detail: String?,
+) {
+    SettingsStudioRow(
+        icon = icon,
+        tone = tone,
+        title = title,
+        subtitle = detail,
+        showChevron = false,
+    )
 }

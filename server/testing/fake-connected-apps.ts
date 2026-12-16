@@ -15,15 +15,25 @@ export interface FakeConnectedApps {
   address: string;
   /** Google Calendar event resources of the primary calendar. */
   events: unknown[];
+  /** Google Tasks task lists and tasks, as Google Tasks API resources (`listId` is kept on each task). */
+  taskLists: Array<Record<string, unknown>>;
+  tasks: Array<Record<string, unknown>>;
   /** Composio GMAIL_FETCH_EMAILS messages. */
   emails: unknown[];
   calendars: unknown[];
+  /** Synthetic page sizes for Google Calendar/Tasks list tools; unset returns every item at once. */
+  pageSize?: Partial<Record<"calendars" | "events" | "taskLists" | "tasks", number>>;
+  /** Where synthetic list pages put `nextPageToken`: at the top level (default) or inside `response_data`. */
+  pageEnvelope?: "top" | "response_data";
   /** Microsoft Graph message resources, as Composio's Outlook tools pass them on. */
   outlook: unknown[];
   /** A thread's messages by thread id; unset, the inbox entries with that thread id. */
   threads: Record<string, unknown[]>;
   /** While set, every Gmail tool answers with this error, as Composio passes Google's on. */
   gmailError?: string;
+  /** While set, every Google Calendar or Google Tasks tool answers with this error. */
+  calendarError?: string;
+  tasksError?: string;
   /** Every tool call that reached the service, with its arguments and the whole multi-execute item. */
   calls: Array<{ tool: string; arguments: unknown; item: Record<string, unknown> }>;
   /** Each file a tool call was to read: the upload request, then the bytes put to its link. */
@@ -38,16 +48,154 @@ class ToolFailure extends Error {}
 const NOT_FOUND = "Requested entity was not found.";
 const field = (value: unknown, name: string): unknown => (value && typeof value === "object" ? (value as Record<string, unknown>)[name] : undefined);
 
+function timeZoneOffsetMs(ms: number, timeZone: string): number {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit",
+  }).formatToParts(new Date(ms));
+  const read = (type: string) => Number(parts.find((part) => part.type === type)?.value);
+  const asUtc = Date.UTC(read("year"), read("month") - 1, read("day"), read("hour"), read("minute"), read("second"));
+  return asUtc - Math.floor(ms / 1000) * 1000;
+}
+
+function zonedDateTime(local: string, timeZone: string | undefined): string {
+  if (!local || /(?:[zZ]|[+-]\d{2}:\d{2})$/.test(local)) return local;
+  const normalized = local.length === 16 ? `${local}:00` : local;
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(normalized);
+  if (!match) return normalized;
+  const [year, month, day, hour, minute, second] = [
+    Number(match[1]), Number(match[2]), Number(match[3]), Number(match[4]), Number(match[5]), Number(match[6] ?? 0),
+  ] as [number, number, number, number, number, number];
+  const zone = timeZone || "UTC";
+  const naive = Date.UTC(year, month - 1, day, hour, minute, second);
+  try {
+    let ms = naive;
+    for (let round = 0; round < 3; round++) ms = naive - timeZoneOffsetMs(ms, zone);
+    const offsetMs = timeZoneOffsetMs(ms, zone);
+    if (offsetMs === 0) return `${normalized}Z`;
+    const totalMinutes = Math.round(offsetMs / 60_000);
+    const sign = totalMinutes >= 0 ? "+" : "-";
+    const abs = Math.abs(totalMinutes);
+    const hh = String(Math.floor(abs / 60)).padStart(2, "0");
+    const mm = String(abs % 60).padStart(2, "0");
+    return `${normalized}${sign}${hh}:${mm}`;
+  } catch {
+    return `${normalized}Z`;
+  }
+}
+
 export async function startFakeConnectedApps(): Promise<FakeConnectedApps> {
   const fake: Omit<FakeConnectedApps, "url" | "token" | "close"> = {
-    connected: { gmail: true, googlecalendar: true }, accounts: {}, address: "me@example.test", events: [], emails: [], calls: [], threads: {}, outlook: [], uploads: [],
+    connected: { gmail: true, googlecalendar: true, googletasks: true }, accounts: {}, address: "me@example.test", events: [], emails: [], calls: [], threads: {}, outlook: [], uploads: [],
     calendars: [{ id: "me@example.test", primary: true, accessRole: "owner", selected: true }],
+    taskLists: [{ id: "@default", title: "My Tasks" }], tasks: [],
   };
+  let eventNumber = 0;
+  let taskNumber = 0;
+
+  function eventResource(args: Record<string, unknown>, existing?: Record<string, unknown>): Record<string, unknown> {
+    const allDay = typeof args.start_date === "string" || typeof args.start_time === "string" && !String(args.start_time).includes("T");
+    const rawStart = String(args.start_date ?? args.start_time ?? "");
+    const rawEnd = String(args.end_date ?? args.end_time ?? "");
+    const startTime = String(args.start_datetime ?? args.start_time ?? "");
+    const endTime = String(args.end_datetime ?? args.end_time ?? "");
+    const existingTimeZone = field(field(existing, "start"), "timeZone");
+    const timezone = typeof args.timezone === "string" && args.timezone
+      ? args.timezone
+      : typeof existingTimeZone === "string" && existingTimeZone ? existingTimeZone : undefined;
+    const location = args.location === undefined ? field(existing, "location") : String(args.location ?? "");
+    return {
+      id: typeof args.event_id === "string" ? args.event_id : existing?.id ?? `fake-event-${++eventNumber}`,
+      summary: args.summary === undefined ? field(existing, "summary") ?? "" : String(args.summary),
+      status: "confirmed",
+      ...(location ? { location } : {}),
+      start: allDay
+        ? { date: rawStart }
+        : { dateTime: zonedDateTime(startTime, timezone), ...(timezone ? { timeZone: timezone } : {}) },
+      end: allDay
+        ? { date: rawEnd }
+        : { dateTime: zonedDateTime(endTime, timezone), ...(timezone ? { timeZone: timezone } : {}) },
+    };
+  }
+
+  function pageOf<T>(
+    kind: "calendars" | "events" | "taskLists" | "tasks",
+    items: T[],
+    input: Record<string, unknown>,
+  ): unknown {
+    const size = fake.pageSize?.[kind];
+    if (!size || size < 1) return { items };
+    const rawToken = input.pageToken ?? input.page_token;
+    const token = typeof rawToken === "string" && rawToken ? rawToken : "";
+    const parsed = token ? Number(token) : 0;
+    const from = Number.isInteger(parsed) && parsed >= 0 ? parsed : 0;
+    const next = from + size < items.length ? String(from + size) : undefined;
+    const body = { items: items.slice(from, from + size), ...(next ? { nextPageToken: next } : {}) };
+    return fake.pageEnvelope === "response_data" ? { response_data: body } : body;
+  }
 
   function answer(slug: string, args: unknown): unknown {
+    const input = (args && typeof args === "object" ? args : {}) as Record<string, unknown>;
     if (slug.startsWith("GMAIL_") && fake.gmailError) throw new ToolFailure(fake.gmailError);
-    if (slug === CALENDAR_LIST_TOOL) return { items: fake.events };
-    if (slug === CALENDARS_TOOL) return { items: fake.calendars };
+    if (slug.startsWith("GOOGLECALENDAR_") && fake.calendarError) throw new ToolFailure(fake.calendarError);
+    if (slug.startsWith("GOOGLETASKS_") && fake.tasksError) throw new ToolFailure(fake.tasksError);
+    if (slug === CALENDAR_LIST_TOOL) return pageOf("events", fake.events, input);
+    if (slug === CALENDARS_TOOL) return pageOf("calendars", fake.calendars, input);
+    if (slug === "GOOGLECALENDAR_CREATE_EVENT") {
+      const event = eventResource(input);
+      fake.events.push(event);
+      return event;
+    }
+    if (slug === "GOOGLECALENDAR_PATCH_EVENT") {
+      const index = fake.events.findIndex((event) => field(event, "id") === input.event_id);
+      if (index < 0) throw new ToolFailure(NOT_FOUND);
+      const existing = fake.events[index] as Record<string, unknown>;
+      const updated = eventResource(input, existing);
+      fake.events[index] = updated;
+      return updated;
+    }
+    if (slug === "GOOGLETASKS_LIST_TASK_LISTS") return pageOf("taskLists", fake.taskLists, input);
+    if (slug === "GOOGLETASKS_LIST_TASKS") {
+      const listId = String(input.tasklist_id ?? "@default");
+      return pageOf("tasks", fake.tasks.filter((task) => String(task.listId ?? "@default") === listId), input);
+    }
+    if (slug === "GOOGLETASKS_INSERT_TASK") {
+      const listId = String(input.tasklist_id ?? "@default");
+      const task = {
+        id: `fake-task-${++taskNumber}`,
+        listId,
+        title: String(input.title ?? ""),
+        ...(typeof input.due === "string" && input.due ? { due: input.due } : {}),
+        ...(typeof input.notes === "string" && input.notes ? { notes: input.notes } : {}),
+        status: "needsAction",
+      };
+      fake.tasks.push(task);
+      return task;
+    }
+    if (slug === "GOOGLETASKS_PATCH_TASK") {
+      const listId = String(input.tasklist_id ?? "@default");
+      const index = fake.tasks.findIndex((task) => task.id === input.task_id && String(task.listId ?? "@default") === listId);
+      if (index < 0) throw new ToolFailure(NOT_FOUND);
+      const updated = { ...fake.tasks[index] };
+      if (typeof input.title === "string") updated.title = input.title;
+      if (typeof input.notes === "string") {
+        if (input.notes) updated.notes = input.notes;
+        else delete updated.notes;
+      }
+      if (input.due === null || typeof input.due === "string") {
+        if (typeof input.due === "string" && input.due) updated.due = input.due;
+        else delete updated.due;
+      }
+      if (input.status === "completed") {
+        updated.status = "completed";
+        updated.completed = typeof input.completed === "string" ? input.completed : new Date().toISOString();
+      } else if (input.status === "needsAction") {
+        updated.status = "needsAction";
+        delete updated.completed;
+      }
+      fake.tasks[index] = updated;
+      return updated;
+    }
     if (slug === GMAIL_FETCH_TOOL) {
       const after = Number(/after:(\d+)/.exec(String(field(args, "query")))?.[1] ?? 0) * 1000;
       return { messages: fake.emails.filter((message) => Date.parse(String(field(message, "messageTimestamp"))) >= after) };

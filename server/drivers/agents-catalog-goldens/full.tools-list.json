@@ -333,7 +333,7 @@
     },
     {
       "name": "close_thread",
-      "description": "Close a thread. Marks one you opened (or your own) as finished once you read its result: it leaves the person's default sidebar (still under all threads, with a note you closed it) and list_threads reports it closed. Nothing is deleted (the person's call); a running thread can't be closed: wait or leave it. In a room thread, leave thread_id out to close the one you are in once your reply ends. If refused, do not retry it.",
+      "description": "Close a thread you opened or your own after reading its result: it leaves the default sidebar (still under all threads, noted closed) and list_threads reports it closed. Nothing is deleted (the person's call); a running thread can't close (wait or leave it). In a room, leave thread_id out to close this thread once your reply ends. If refused, do not retry.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -1255,7 +1255,7 @@
     },
     {
       "name": "fill_login",
-      "description": "Sign in with a login the person saved in OpenMausBot or in their connected 1Password. Call it on the login page open in your browser: OpenMausBot types the username, password and any one-time code itself (also one emailed to a connected mailbox), submits each step, and says where the page went; you never see them. A login fills on its own site, such as any page of example.com. With no saved login for the site, sign in another way the person allowed, or call request_sign_in.",
+      "description": "Sign in with a login saved in OpenMausBot or connected 1Password. Call it on the login page in your browser: OpenMausBot fills the username, password and any one-time code (also emailed to a connected mailbox), submits each step and says where the page went; you never see them. A login fills only on its own site. With no saved login, sign in another way the person allowed or call request_sign_in.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -1901,7 +1901,7 @@
     },
     {
       "name": "memory_log",
-      "description": "Write one line to today's log file, memory/log/YYYY-MM-DD.md, stamped with the time and this conversation: what happened, not what is true. Use it for events worth a trace — a deploy went out, a person decided something, a check failed — that should not shape future sessions. Logs are never loaded into your prompt; the person can read them, and session_search finds them later. A fact that should hold in every session goes to memory_update instead.",
+      "description": "Write one line to today's memory/log/YYYY-MM-DD.md log, stamped with time and conversation: what happened, not what is true. Use for events worth a trace (a deploy, decision, failed check) that should not shape future sessions. Logs never load into your prompt; the person can read them and session_search finds them. A fact that should hold in every session goes to memory_update.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -1965,6 +1965,35 @@
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": false
+      }
+    },
+    {
+      "name": "quote_message",
+      "description": "Attach a stored quote to this reply via session_search; never quote from memory or guess ids. kind: choice=one committed option, shortlist=unchosen options, recommendation=your suggestion; word the reply as the kind; call before final reply.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "thread_id": {
+            "type": "string"
+          },
+          "message_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "choice",
+              "shortlist",
+              "recommendation"
+            ]
+          }
+        },
+        "required": [
+          "thread_id",
+          "message_id",
+          "kind"
+        ]
       }
     },
     {

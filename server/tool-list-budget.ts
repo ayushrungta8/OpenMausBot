@@ -106,6 +106,22 @@ function acceptsArray(type: unknown): boolean {
   return type === "array" || (Array.isArray(type) && type.includes("array"));
 }
 
+/** A schema without `default` values, which are hints the handler still applies, at any depth. Property names are never
+ * touched. */
+function withoutDefaults(node: unknown): unknown {
+  if (!isObject(node)) return node;
+  const result: Json = {};
+  for (const [key, value] of Object.entries(node)) {
+    if (key === "default") continue;
+    if (SCHEMA_MAPS.has(key) && isObject(value)) {
+      result[key] = Object.fromEntries(Object.entries(value).map(([name, child]) => [name, withoutDefaults(child)]));
+    } else if (SCHEMA_LISTS.has(key) && Array.isArray(value)) result[key] = value.map(withoutDefaults);
+    else if (SCHEMA_SLOTS.has(key) && isObject(value)) result[key] = withoutDefaults(value);
+    else result[key] = value;
+  }
+  return result;
+}
+
 function withArrayItems(node: unknown, root: Json): unknown {
   if (!isObject(node)) return node;
   const result = Object.fromEntries(Object.entries(node).map(([key, value]) => {
@@ -147,8 +163,9 @@ function withTopLevelFields(schema: unknown): unknown {
 }
 
 /** How much of each tool a list keeps: description lengths in characters (Infinity keeps all), whether schema
- * annotations are left out, and whether tools other than PROTECTED_TOOLS keep only their top-level fields. */
-export interface DescriptionLevel { parameters: number; tools: number; annotations?: boolean; topLevelOnly?: boolean }
+ * annotations are left out, whether tools other than PROTECTED_TOOLS keep only their top-level fields, and whether
+ * `default` values are left out when a list cannot fit otherwise. */
+export interface DescriptionLevel { parameters: number; tools: number; annotations?: boolean; topLevelOnly?: boolean; omitDefaults?: boolean }
 
 export const FULL_DESCRIPTIONS: DescriptionLevel = { parameters: Infinity, tools: Infinity };
 
@@ -158,6 +175,7 @@ export function withDescriptionLevel<T extends ListedTool>(tools: readonly T[], 
     const description = typeof tool.description === "string" ? cutText(tool.description, level.tools) ?? "" : tool.description;
     let inputSchema = level.parameters === Infinity && !annotations ? tool.inputSchema : withSchemaLevel(tool.inputSchema, level.parameters, annotations);
     if (level.topLevelOnly && !PROTECTED_TOOLS.includes(tool.name)) inputSchema = withTopLevelFields(inputSchema);
+    if (level.omitDefaults) inputSchema = withoutDefaults(inputSchema);
     return description === tool.description && inputSchema === tool.inputSchema ? tool : { ...tool, description, inputSchema };
   });
 }
@@ -212,7 +230,12 @@ export function descriptionLevelFor(tools: readonly ListedTool[], budget: number
   if (bytesAt({ ...plain, parameters: 0, tools: TOOL_DESCRIPTION_FLOOR }) <= budget) return { level: { ...plain, parameters: 0, tools: shortest(TOOL_DESCRIPTION_FLOOR) }, fits: true };
   if (bytesAt({ ...plain, parameters: 0, tools: TOOL_DESCRIPTION_MIN }) <= budget) return { level: { ...plain, parameters: 0, tools: shortest(TOOL_DESCRIPTION_MIN) }, fits: true };
   const floor = { ...plain, parameters: 0, tools: TOOL_DESCRIPTION_MIN, topLevelOnly: true };
-  if (bytesAt(floor) > budget) return { level: floor, fits: false };
+  if (bytesAt(floor) > budget) {
+    const compact = { ...floor, omitDefaults: true };
+    if (bytesAt(compact) > budget) return { level: compact, fits: false };
+    const chars = largestFitting(TOOL_DESCRIPTION_MIN, Math.max(TOOL_DESCRIPTION_MIN, maxTool), (max) => bytesAt({ ...compact, tools: max }) <= budget);
+    return { level: { ...compact, tools: chars }, fits: true };
+  }
   const chars = largestFitting(TOOL_DESCRIPTION_MIN, Math.max(TOOL_DESCRIPTION_MIN, maxTool), (max) => bytesAt({ ...floor, tools: max }) <= budget);
   return { level: { ...floor, tools: chars }, fits: true };
 }
@@ -227,7 +250,7 @@ function smallest<T extends ListedTool>(tool: T): T {
 
 /** What `tools` come to at the deepest cut there is, protected tools kept whole. */
 export function toolListFloorBytes(tools: readonly ListedTool[]): number {
-  return definitionListBytes(withDescriptionLevel(withCompactSchemas(tools), { parameters: 0, tools: TOOL_DESCRIPTION_MIN, annotations: true, topLevelOnly: true }));
+  return definitionListBytes(withDescriptionLevel(withCompactSchemas(tools), { parameters: 0, tools: TOOL_DESCRIPTION_MIN, annotations: true, topLevelOnly: true, omitDefaults: true }));
 }
 
 /** `left`: the tools left out to fit, largest first; `fits`: whether the list fit without leaving any out. */

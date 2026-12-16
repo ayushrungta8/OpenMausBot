@@ -4,37 +4,41 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.painter.Painter
-import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.openmausbot.companion.R
+
+private val WorkspacePillShape = RoundedCornerShape(999.dp)
+
+internal fun StudioPalette.homePaper(): Color =
+    if (canvas.luminance() < 0.5f) Color(0xFF212126) else Color.White
+
+internal fun StudioPalette.homeFocus(): Color =
+    if (canvas.luminance() < 0.5f) Color(0xFFBCB3FF) else Color(0xFF5345C4)
 
 @Composable
 internal fun WorkspaceTabs(
@@ -42,64 +46,122 @@ internal fun WorkspaceTabs(
     onHome: () -> Unit,
     onTasks: () -> Unit,
     modifier: Modifier = Modifier,
+    createExpanded: Boolean = false,
+    onCreateClick: (() -> Unit)? = null,
+    onCreateMenuChange: (Boolean) -> Unit = {},
+    createMenu: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
-    val colors = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(23.dp)
+    val palette = studioPalette()
     val largeText = LocalDensity.current.fontScale >= 1.5f
     Row(
-        modifier = modifier
-            .padding(horizontal = 16.dp, vertical = 7.dp)
-            .widthIn(max = if (largeText) 340.dp else 244.dp)
-            .fillMaxWidth()
-            .clip(shape)
-            .background(colors.surfaceContainerHigh)
-            .border(1.dp, colors.outlineVariant, shape)
-            .padding(horizontal = 4.dp, vertical = 3.dp)
-            .selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        modifier = modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(13.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        WorkspaceTab("Home", rememberVectorPainter(Icons.Outlined.Home), !tasksSelected, onHome, Modifier.weight(1f))
-        WorkspaceTab("Tasks", painterResource(R.drawable.ic_schedule), tasksSelected, onTasks, Modifier.weight(1f))
+        Row(
+            modifier = Modifier
+                .shadow(
+                    elevation = 8.dp,
+                    shape = WorkspacePillShape,
+                    clip = false,
+                    ambientColor = Color.Black.copy(alpha = 0.10f),
+                    spotColor = Color.Black.copy(alpha = 0.16f),
+                )
+                .clip(WorkspacePillShape)
+                .background(palette.homePaper())
+                .border(1.dp, palette.line, WorkspacePillShape)
+                .padding(4.dp)
+                .selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            WorkspaceTab(
+                label = "Home",
+                icon = R.drawable.ic_home_house,
+                selected = !tasksSelected,
+                onClick = onHome,
+                horizontalPadding = if (largeText) 12.dp else 18.dp,
+                largeText = largeText,
+            )
+            WorkspaceTab(
+                label = "Tasks",
+                icon = R.drawable.ic_home_tasks,
+                selected = tasksSelected,
+                onClick = onTasks,
+                horizontalPadding = if (largeText) 12.dp else 18.dp,
+                largeText = largeText,
+            )
+        }
+        if (onCreateClick != null) {
+            Box {
+                Box(modifier = Modifier.shadow(8.dp, CircleShape, clip = false)) {
+                    TouchTarget(
+                        onClick = onCreateClick,
+                        size = 52.dp,
+                        contentDescription = "Create",
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(52.dp)
+                                .background(palette.ink, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_home_plus),
+                                contentDescription = null,
+                                tint = palette.canvas,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
+                }
+                if (createMenu != null) {
+                    CompanionDropdownMenu(
+                        expanded = createExpanded,
+                        onDismissRequest = { onCreateMenuChange(false) },
+                    ) {
+                        createMenu()
+                    }
+                }
+            }
+        }
     }
 }
 
 @Composable
 private fun WorkspaceTab(
     label: String,
-    icon: Painter,
+    icon: Int,
     selected: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier,
+    horizontalPadding: Dp,
+    largeText: Boolean,
 ) {
-    val colors = MaterialTheme.colorScheme
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
+    val palette = studioPalette()
+    val content = if (selected) palette.canvas else palette.ink
+    Row(
+        modifier = Modifier
+            .clip(WorkspacePillShape)
+            .background(if (selected) palette.ink else Color.Transparent, WorkspacePillShape)
             .selectable(selected = selected, role = Role.Tab, onClick = onClick)
-            .heightIn(min = 52.dp)
-            .padding(horizontal = 6.dp, vertical = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+            .heightIn(min = 48.dp)
+            .padding(horizontal = horizontalPadding),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier.width(36.dp).height(24.dp).background(
-                if (selected) colors.primary.copy(alpha = 0.16f) else Color.Transparent,
-                RoundedCornerShape(9.dp),
-            ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                icon,
-                contentDescription = null,
-                tint = if (selected) colors.primary else colors.onSurfaceVariant,
-                modifier = Modifier.size(19.dp),
-            )
-        }
+        Icon(
+            painter = painterResource(icon),
+            contentDescription = null,
+            tint = content,
+            modifier = Modifier.size(18.dp),
+        )
         Text(
-            label,
-            style = MaterialTheme.typography.labelMedium,
+            text = label,
+            color = content,
+            fontSize = if (largeText) 13.sp else 14.sp,
+            lineHeight = 18.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            color = if (selected) colors.onSurface else colors.onSurfaceVariant,
+            maxLines = 1,
             textAlign = TextAlign.Center,
         )
     }

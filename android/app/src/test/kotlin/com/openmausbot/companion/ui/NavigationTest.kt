@@ -1,5 +1,6 @@
 package com.openmausbot.companion.ui
 
+import androidx.compose.runtime.saveable.SaverScope
 import com.openmausbot.companion.core.Chat
 import com.openmausbot.companion.core.ChatTarget
 import kotlin.test.Test
@@ -120,7 +121,9 @@ class NavigationTest {
         val stack = listOf(
             Destination.Roster,
             Destination.Settings,
-            Destination.Routines,
+            Destination.Routines(),
+            Destination.Routines("bot:with:colons"),
+            Destination.Tasks,
             Destination.ConnectedApps,
             Destination.Voice,
             Destination.Thread("thread:with:colons"),
@@ -154,16 +157,41 @@ class NavigationTest {
     }
 
     @Test
-    fun `a receipt's task opens above Tasks and Routines, and back returns there`() {
+    fun `destination and picker origins survive saver restore`() {
+        val navigator = CompanionNavigator()
+        navigator.openThread("thread-2")
+        navigator.resolveThread("thread-2", ChatTarget.Bot("bot-1", "thread-2"))
+        navigator.selectTask(
+            Destination.Chat(ChatTarget.Bot("bot-1", "thread-2")),
+            ChatTarget.Bot("bot-1", "thread-1"),
+            ChatOrigin.PICKER,
+        )
+        val picked = Destination.Chat(ChatTarget.Bot("bot-1", "thread-1"))
+        navigator.openDestination(Chat.BotChat(bot(id = "bot-1").copy(threadId = "thread-3")))
+
+        val saver = CompanionNavigator.saver(bondGeneration = 0)
+        val saved = with(saver) { SaverScope { true }.save(navigator) }
+        val restored = requireNotNull(saver.restore(requireNotNull(saved)))
+
+        assertEquals(navigator.stack, restored.stack)
+        assertEquals(ChatOrigin.ENTRY, restored.originOf(Destination.Roster))
+        assertEquals(ChatOrigin.PICKER, restored.originOf(picked))
+        assertEquals(ChatOrigin.DESTINATION, restored.currentOrigin)
+        restored.pop()
+        assertEquals(ChatOrigin.PICKER, restored.currentOrigin)
+    }
+
+    @Test
+    fun `a receipt's task opens above Routines, and back returns there`() {
         // iOS appends the chat to the same navigation path Settings →
-        // TasksRoutinesView is on, so leaving it lands back on the receipts.
+        // Routines, so leaving it lands back on the routines list.
         val navigator = CompanionNavigator()
         navigator.push(Destination.Settings)
-        navigator.push(Destination.Routines)
+        navigator.push(Destination.Routines())
         navigator.push(botChat)
         assertEquals(botChat, navigator.current)
         navigator.pop()
-        assertEquals(Destination.Routines, navigator.current)
+        assertEquals(Destination.Routines(), navigator.current)
         navigator.pop()
         assertEquals(Destination.Settings, navigator.current)
     }
@@ -244,6 +272,83 @@ class NavigationTest {
     @Test
     fun `an empty restore still lands on the roster`() {
         assertEquals(listOf(Destination.Roster), CompanionNavigator(emptyList()).stack)
+    }
+
+    @Test
+    fun `bot routines round-trips and blank bot ids become unscoped routines`() {
+        val destination = Destination.Routines("bot-1")
+        assertEquals(
+            listOf(destination),
+            CompanionNavigator.decode(CompanionNavigator.encode(listOf(destination))),
+        )
+        assertEquals(
+            listOf(Destination.Routines()),
+            CompanionNavigator.decode(listOf("routines:")),
+        )
+    }
+
+    @Test
+    fun `destination origins follow duplicate stack entries and promote the top`() {
+        val navigator = CompanionNavigator()
+        navigator.openDestination(Chat.BotChat(bot(id = "bot-1").copy(threadId = "thread-1")))
+        assertEquals(ChatOrigin.DESTINATION, navigator.currentOrigin)
+
+        navigator.push(Destination.Computer("bot-1"))
+        assertEquals(ChatOrigin.ENTRY, navigator.currentOrigin)
+        navigator.openDestination(Chat.BotChat(bot(id = "bot-1").copy(threadId = "thread-1")))
+        assertEquals(4, navigator.stack.size)
+        assertEquals(ChatOrigin.DESTINATION, navigator.currentOrigin)
+
+        navigator.pop()
+        assertEquals(Destination.Computer("bot-1"), navigator.current)
+        assertEquals(ChatOrigin.ENTRY, navigator.currentOrigin)
+
+        navigator.openDestination(Chat.BotChat(bot(id = "bot-1").copy(threadId = "thread-1")))
+        navigator.openDestination(Chat.BotChat(bot(id = "bot-1").copy(threadId = "thread-1")))
+        assertEquals(4, navigator.stack.size)
+        assertEquals(ChatOrigin.DESTINATION, navigator.currentOrigin)
+
+        navigator.pop()
+        navigator.pop()
+        navigator.pop()
+        assertEquals(Destination.Roster, navigator.current)
+        assertEquals(ChatOrigin.ENTRY, navigator.currentOrigin)
+    }
+
+    @Test
+    fun `return to main replaces the destination origin so its banner disappears`() {
+        val navigator = CompanionNavigator()
+        navigator.openThread("thread-2")
+        navigator.resolveThread("thread-2", ChatTarget.Bot("bot-1", "thread-2"))
+        assertEquals(ChatOrigin.DESTINATION, navigator.currentOrigin)
+
+        navigator.selectTask(
+            Destination.Chat(ChatTarget.Bot("bot-1", "thread-2")),
+            ChatTarget.Bot("bot-1", "thread-1"),
+            ChatOrigin.ENTRY,
+        )
+        val main = Destination.Chat(ChatTarget.Bot("bot-1", "thread-1"))
+        assertEquals(main, navigator.current)
+        assertEquals(ChatOrigin.ENTRY, navigator.currentOrigin)
+        assertEquals(2, navigator.stack.size)
+    }
+
+    @Test
+    fun `picker selections replace the origin without a destination banner`() {
+        val navigator = CompanionNavigator()
+        navigator.openThread("thread-2")
+        navigator.resolveThread("thread-2", ChatTarget.Bot("bot-1", "thread-2"))
+        assertEquals(ChatOrigin.DESTINATION, navigator.currentOrigin)
+
+        navigator.selectTask(
+            Destination.Chat(ChatTarget.Bot("bot-1", "thread-2")),
+            ChatTarget.Bot("bot-1", "thread-1"),
+            ChatOrigin.PICKER,
+        )
+        val main = Destination.Chat(ChatTarget.Bot("bot-1", "thread-1"))
+        assertEquals(main, navigator.current)
+        assertEquals(ChatOrigin.PICKER, navigator.currentOrigin)
+        assertEquals(2, navigator.stack.size)
     }
 }
 

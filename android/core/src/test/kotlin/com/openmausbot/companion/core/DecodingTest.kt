@@ -629,4 +629,23 @@ class DecodingTest {
         )
         assertNull(plain.tool?.claudeUpdate)
     }
+
+    @Test
+    fun decodesBotMainThreadIdWhenPresentAndWhenAbsentForOlderServers() {
+        val fleet = CompanionJson.decodeFromString<Fleet>(
+            """{"bots":[
+              {"id":"modern","threadId":"selected-2","mainThreadId":"main-1","name":"Scout","title":"","description":"","notifications":true,"color":"green","unread":false,"modelSelection":{"instanceId":"i1","model":"m1"},"createdAt":1},
+              {"id":"legacy","threadId":"only-thread","name":"Rio","title":"","description":"","notifications":true,"color":"blue","unread":false,"modelSelection":{"instanceId":"i1","model":"m1"},"createdAt":2}
+            ],"groups":[]}""",
+        )
+        assertEquals("main-1", fleet.bots[0].mainThreadId)
+        assertEquals("selected-2", fleet.bots[0].threadId)
+        assertNull(fleet.bots[1].mainThreadId)
+        assertEquals("only-thread", fleet.bots[1].threadId)
+
+        val frame = CompanionJson.decodeFromString<StreamFrame>(
+            """{"kind":"bot","seq":7,"bot":{"id":"modern","threadId":"selected-2","mainThreadId":"main-1","name":"Scout","title":"","description":"","notifications":true,"color":"green","unread":false,"modelSelection":{"instanceId":"i1","model":"m1"},"createdAt":1}}""",
+        ).frame as Frame.Bot
+        assertEquals("main-1", frame.bot.mainThreadId)
+    }
 }

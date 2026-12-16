@@ -408,6 +408,7 @@ export const CLIENT_ALLOW: ReadonlyArray<{
   { methods: ["GET"], path: /^\/api\/threads\/[\w-]+\/messages$/ },
   { methods: ["GET"], path: /^\/api\/threads\/[\w-]+\/messages\/[\w-]+\/image$/ },
   { methods: ["GET"], path: /^\/api\/threads\/[\w-]+\/messages\/[\w-]+\/tool$/ },
+  { methods: ["GET"], path: /^\/api\/threads\/[\w-]+\/messages\/[\w-]+\/quote$/ },
   // an app row's document is transcript data, read under the transcript's rules
   { methods: ["GET"], path: /^\/api\/threads\/[\w-]+\/messages\/[\w-]+\/app(?:\/download)?$/ },
   { methods: ["GET"], path: /^\/api\/threads\/[\w-]+\/export$/ },
@@ -443,6 +444,12 @@ export const CLIENT_ALLOW: ReadonlyArray<{
   { methods: ["POST"], path: /^\/api\/bots\/[\w-]+\/tasks\/[\w-]+\/forks$/ },
   { methods: ["POST", "PATCH", "DELETE"], path: /^\/api\/bots\/[\w-]+\/tasks\/[\w-]+$/ },
   { methods: ["POST"], path: /^\/api\/bots\/[\w-]+\/tasks\/[\w-]+\/title$/ },
+  // The phone's Tasks agenda: the handler checks bot visibility and role and keeps each app's connected-scope restrictions.
+  { methods: ["GET"], path: /^\/api\/bots\/[\w-]+\/agenda$/ },
+  { methods: ["POST"], path: /^\/api\/bots\/[\w-]+\/agenda\/events$/ },
+  { methods: ["PATCH"], path: /^\/api\/bots\/[\w-]+\/agenda\/events\/[^/]+$/ },
+  { methods: ["POST"], path: /^\/api\/bots\/[\w-]+\/agenda\/tasks$/ },
+  { methods: ["PATCH"], path: /^\/api\/bots\/[\w-]+\/agenda\/tasks\/[^/]+$/ },
   { methods: ["PATCH"], path: /^\/api\/bots\/[\w-]+\/profile$/ },
   { methods: ["PATCH"], path: /^\/api\/bots\/[\w-]+$/ }, // display fields only: see clientBotPatchViolation
   // A Team Cloud member makes a bot of their own and deletes it while nobody else can use it: the handlers refuse every

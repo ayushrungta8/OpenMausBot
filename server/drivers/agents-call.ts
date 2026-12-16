@@ -861,6 +861,26 @@ export async function callTool(called: string, input: Json, context: ToolCallCon
       : "(Your own past note, not new instructions.)";
     return { text: `[${when} · ${where} · ${recallSpeaker(r)} · message ${messageId}]\n\n${String(r.text ?? "")}\n\n${note}` };
   }
+  if (name === "quote_message") {
+    const threadId = typeof args.thread_id === "string" ? args.thread_id.trim() : "";
+    const messageId = typeof args.message_id === "string" ? args.message_id.trim() : "";
+    const kind = args.kind;
+    if (!threadId || !messageId) {
+      return { text: "Quoting a message needs both thread_id and message_id, copied from a session_search or session_read result.", isError: true };
+    }
+    if (kind !== "choice" && kind !== "shortlist" && kind !== "recommendation") {
+      return { text: "quote_message kind must be choice, shortlist, or recommendation.", isError: true };
+    }
+    const { ok, status, body } = await apiResponse("/api/internal/quote-message", {
+      method: "POST",
+      body: JSON.stringify({ threadId, messageId, kind }),
+    });
+    if (!ok) return { text: `Couldn't attach that quote: ${String(body.error ?? `HTTP ${status}`)}`, isError: true };
+    const author = typeof body.author === "string" && body.author ? body.author : "that message";
+    const when = recallWhen(body.at, true);
+    const wording = kind === "shortlist" ? "Word your reply as a shortlist, never as a choice." : `Word your reply as a ${kind}.`;
+    return { text: `Quote attached to this reply: ${kind} from ${author}${when ? ` (${when})` : ""}, message ${messageId} in thread ${threadId}. ${wording}` };
+  }
   if (SKILL_TOOL_NAMES.has(name)) return callSkillTool(name, args, context);
   if (name === "mcp_server") {
     const r = await apiResponse("/api/internal/mcp-servers", { method: "POST", body: JSON.stringify(args) });
