@@ -16,25 +16,7 @@ import kotlin.test.assertTrue
 
 class HomeUpcomingTest {
     @Test
-    fun `home passes a fresh snapshot once within the active connection`() {
-        val agenda = HomeAgenda()
-        val now = Instant.parse("2026-12-16T10:00:00Z")
-        val data = AgendaResponse(
-            timeZone = "UTC",
-            sources = readable(),
-            events = listOf(event("later", "Later", start = "2026-12-16T12:00:00Z")),
-        )
-        agenda.store(data, now)
-        assertNull(agenda.take(now.plusSeconds(60)))
-        agenda.store(data, now)
-        assertEquals(data, agenda.take(now.plusSeconds(30)))
-        assertNull(agenda.take(now.plusSeconds(31)))
-        assertEquals("Later", agenda.upcoming(now.plusSeconds(31))?.title)
-        assertNull(agenda.upcoming(now.plusSeconds(60)))
-    }
-
-    @Test
-    fun `hidden calendars stay out of Up next without dropping the full agenda`() {
+    fun `hidden calendars stay out of Up next`() {
         val now = Instant.parse("2026-12-16T10:00:00Z")
         val data = AgendaResponse(
             sources = readable(),
@@ -43,10 +25,8 @@ class HomeUpcomingTest {
                 event("2", "Lunch", start = "2026-12-16T12:00:00Z").copy(calendarId = "home"),
             ),
         )
-        val agenda = HomeAgenda()
-        agenda.store(data, now, AgendaSelection(hiddenCalendarIds = setOf("work")))
-        assertEquals("Lunch", agenda.upcoming(now)?.title)
-        assertEquals(data, agenda.take(now))
+        val selection = AgendaSelection(hiddenCalendarIds = setOf("work"))
+        assertEquals("Lunch", HomeUpcoming.next(data, now, selection)?.title)
     }
 
     @Test
@@ -160,6 +140,15 @@ class HomeUpcomingTest {
         assertFalse(HomeUpcoming.canLoad(Session.Status.Offline("offline"), "computer-1", searching = false))
         assertFalse(HomeUpcoming.canLoad(Session.Status.Unpaired, "computer-1", searching = false))
         assertFalse(HomeUpcoming.canLoad(Session.Status.Unauthorized, "computer-1", searching = false))
+    }
+
+    @Test
+    fun `saved events can display while reconnecting for the paired computer`() {
+        assertTrue(HomeUpcoming.canShow(Session.Status.Connecting, "computer-1"))
+        assertTrue(HomeUpcoming.canShow(Session.Status.Offline("offline"), "computer-1"))
+        assertFalse(HomeUpcoming.canShow(Session.Status.Connecting, null))
+        assertFalse(HomeUpcoming.canShow(Session.Status.Unpaired, "computer-1"))
+        assertFalse(HomeUpcoming.canShow(Session.Status.Unauthorized, "computer-1"))
     }
 
     @Test

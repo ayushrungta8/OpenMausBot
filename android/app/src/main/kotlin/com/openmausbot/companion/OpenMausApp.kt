@@ -25,6 +25,7 @@ import com.openmausbot.companion.storage.AlwaysOnPreferences
 import com.openmausbot.companion.storage.DataStoreConnectionStore
 import com.openmausbot.companion.storage.OnboardingPreferences
 import com.openmausbot.companion.storage.KeystoreTokenStore
+import com.openmausbot.companion.storage.EncryptedSnapshotStore
 import com.openmausbot.companion.ui.FilePreviews
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -107,6 +108,7 @@ open class OpenMausApp : Application() {
             scope = appScope,
             connectionStore = DataStoreConnectionStore(this),
             tokenStore = KeystoreTokenStore(this),
+            snapshotStore = EncryptedSnapshotStore(this),
             onboardingStore = onboarding,
             deviceNameProvider = {
                 // User-visible device name; Settings.Global.DEVICE_NAME on API 25+.

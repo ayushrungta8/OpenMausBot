@@ -256,6 +256,7 @@ private fun LoadedChat(
     val draftKey = chat.threadId
     val environment = LocalCompanion.current
     val session = environment.session
+    val savedChat by session.showingSavedChats.collectAsState()
     val connection by session.connection.collectAsState()
     val chatModeFlow = remember(environment.chatPreferences, connection?.id, chatId) {
         environment.chatPreferences.chatModeFlow(connection?.id, chatId)
@@ -638,20 +639,20 @@ private fun LoadedChat(
     // Opening a chat is what marks it read, exactly as on the desktop — and a
     // message can arrive while it is already on screen, so this keys on the bit
     // rather than running once.
-    LaunchedEffect(threadId, chat.unread) {
-        if (chat.unread) session.markRead(chat)
+    LaunchedEffect(threadId, chat.unread, savedChat) {
+        if (!savedChat && chat.unread) session.markRead(chat)
     }
     // A non-resumable reconnect replaces the fleet snapshot and invalidates
     // history for nonactive threads. The open chat's ID has not changed, but
     // it must fetch its page again instead of waiting for the user to reopen it.
-    LaunchedEffect(threadId, attentionMessageId) {
-        if (!openedAttention && attentionMessageId != null) {
+    LaunchedEffect(threadId, attentionMessageId, savedChat) {
+        if (!savedChat && !openedAttention && attentionMessageId != null) {
             revealAttention(attentionMessageId)
             openedAttention = true
         }
     }
-    LaunchedEffect(threadId, state.hasLoadedPage(threadId), openedAttention) {
-        if (attentionMessageId == null || openedAttention) session.loadThreadIfNeeded(threadId)
+    LaunchedEffect(threadId, state.hasLoadedPage(threadId), openedAttention, savedChat) {
+        if (!savedChat && (attentionMessageId == null || openedAttention)) session.loadThreadIfNeeded(threadId)
     }
 
     val headerCount = if (hasMore) 1 else 0
@@ -859,6 +860,7 @@ private fun LoadedChat(
      * behind would send it again on the next tap of the send button.
      */
     fun submit(explicitText: String? = null) {
+        if (savedChat) return
         // Cancels an in-flight permission prompt before it can open the
         // microphone after the message has already been sent.
         dictation.stop()
@@ -1177,6 +1179,15 @@ private fun LoadedChat(
                     .background(palette.canvas)
                     .onSizeChanged { composerHeight = it.height },
             ) {
+                if (savedChat) {
+                    Text(
+                        "Saved messages · Waiting for connection",
+                        color = palette.sub,
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    )
+                }
                 if (showingDestinationBanner) {
                     DestinationBanner(
                         title = destinationTitle,
@@ -1245,7 +1256,7 @@ private fun LoadedChat(
                     dictationLocked = dictationLocked,
                     dictationError = dictationError,
                     attachments = attachments,
-                    sending = sendingMessage,
+                    sending = sendingMessage || savedChat,
                     preparing = preparingAttachments,
                     busy = chat.busy,
                     engineCanSteer = engineCanSteer,
@@ -1299,7 +1310,7 @@ private fun LoadedChat(
                         focusManager.clearFocus()
                         dictation.toggle(capturing = draft)
                     },
-                    onOpenCall = bot?.let {
+                    onOpenCall = bot?.takeUnless { savedChat }?.let {
                         {
                             focusManager.clearFocus()
                             dictation.stop()
