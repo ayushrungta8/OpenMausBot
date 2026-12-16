@@ -381,6 +381,9 @@ data class Message(
     val automation: AutomationLine? = null,
     val routineRun: RoutineRunCardData? = null,
     val goalRun: GoalRunCardData? = null,
+    val peerAsk: JsonElement? = null,
+    val relayed: Boolean? = null,
+    val via: String? = null,
 ) {
     @Serializable(with = MessageKindSerializer::class)
     enum class Kind { TEXT, OPTIONS, ACTIVITY, SCREEN, DIGEST, COMPACTION, WIDGET, UNKNOWN }
@@ -485,6 +488,7 @@ data class BotTask(
     val archivedAt: Double? = null,
     /** Bot-only internal execution. Keep it addressable, but out of thread pickers. */
     val routineRunId: String? = null,
+    val inboxChangedAt: Double? = null,
     /** The person pinned this thread above the update-ordered list. */
     val pinned: Boolean? = null,
     /** Newest message time. Absent on older computers; the list uses createdAt. */
@@ -703,6 +707,36 @@ object FleetSerializer : KSerializer<Fleet> {
         })
     }
 }
+
+@Serializable
+data class InboxView(val rows: List<InboxRow>, val botId: String? = null)
+
+@Serializable
+data class InboxRow(
+    val id: String,
+    val kind: String,
+    val tab: String,
+    val from: InboxSender,
+    val origin: InboxOrigin? = null,
+    val text: String,
+    val at: Double,
+    val card: OptionCard? = null,
+    val secret: JsonElement? = null,
+    val signIn: JsonElement? = null,
+    val connector: JsonElement? = null,
+)
+
+@Serializable
+data class InboxSender(val name: String)
+
+@Serializable
+data class InboxOrigin(
+    val botId: String,
+    val threadId: String,
+    val title: String,
+    val groupId: String? = null,
+    val messageId: String? = null,
+)
 
 @Serializable
 data class ThreadPage(val messages: List<Message>, val hasMore: Boolean? = null, val activeLeafId: String? = null)

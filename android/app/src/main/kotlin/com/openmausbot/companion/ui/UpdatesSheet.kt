@@ -46,11 +46,12 @@ import com.openmausbot.companion.core.listStamp
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun UpdatesSheet(onOpen: (Chat) -> Unit, onDismiss: () -> Unit) {
+internal fun UpdatesSheet(onOpen: (ChatUpdate) -> Unit, onDismiss: () -> Unit) {
     val session = LocalCompanion.current.session
     val state by session.state.collectAsState()
 
-    val updates = remember(state) { state.updates }
+    val inbox = LocalWaitingInbox.current?.view
+    val updates = remember(state, inbox) { state.updates(state.pendingApprovals, inbox) }
     val sections = remember(updates) {
         UpdateKind.entries.mapNotNull { kind ->
             val items = updates.filter { it.kind == kind }
@@ -134,7 +135,7 @@ internal fun UpdatesSheet(onOpen: (Chat) -> Unit, onDismiss: () -> Unit) {
                         UpdateRow(
                             update = update,
                             meta = meta[update.id] ?: UpdateRowMeta(MausState.IDLE, ""),
-                            onOpen = { onOpen(update.chat) },
+                            onOpen = { onOpen(update) },
                         )
                     }
                 }
@@ -157,12 +158,7 @@ private fun updateSectionTitle(kind: UpdateKind): String = when (kind) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun UpdateRow(update: ChatUpdate, meta: UpdateRowMeta, onOpen: () -> Unit) {
-    val session = LocalCompanion.current.session
-    val scope = rememberCoroutineScope()
-    val haptics = rememberHaptics()
-    var answering by remember(update.id) { mutableStateOf(false) }
     val palette = studioPalette()
-    val card = update.card
     val line = remember(update.line, update.kind) {
         if (update.kind == UpdateKind.NEEDS_YOU) update.line else plainRosterPreview(update.line)
     }
@@ -171,7 +167,7 @@ private fun UpdateRow(update: ChatUpdate, meta: UpdateRowMeta, onOpen: () -> Uni
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 74.dp)
-            .clickable(role = Role.Button, onClickLabel = "Open thread", onClick = onOpen)
+            .clickable(role = Role.Button, onClickLabel = if (update.routineQuestion) "Open question" else "Open thread", onClick = onOpen)
             .padding(horizontal = 19.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(13.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -188,7 +184,7 @@ private fun UpdateRow(update: ChatUpdate, meta: UpdateRowMeta, onOpen: () -> Uni
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = update.chat.threadTitle,
+                    text = update.displayTitle,
                     color = palette.ink,
                     fontSize = 16.sp,
                     lineHeight = 21.sp,
@@ -200,7 +196,7 @@ private fun UpdateRow(update: ChatUpdate, meta: UpdateRowMeta, onOpen: () -> Uni
                 )
                 when (update.kind) {
                     UpdateKind.NEEDS_YOU -> Text(
-                        text = "Needs you",
+                        text = update.waitLabel ?: "Needs you",
                         color = palette.amber,
                         fontSize = 12.sp,
                         lineHeight = 16.sp,
@@ -252,43 +248,48 @@ private fun UpdateRow(update: ChatUpdate, meta: UpdateRowMeta, onOpen: () -> Uni
                 }
             }
 
-            if (update.kind == UpdateKind.NEEDS_YOU && card != null && card.isPending) {
-                if (card.skillRequest != null || card.questionRequest != null) {
-                    Text(
-                        text = if (card.skillRequest != null) "Open chat to review the skill" else "Open chat to answer",
-                        color = palette.sub,
-                        fontSize = 12.sp,
-                        lineHeight = 16.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(top = 6.dp),
-                    )
-                } else {
-                    // The answers are the card's own options, exactly as the chat
-                    // screen draws them — never a choice invented here.
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.padding(top = 8.dp),
-                    ) {
-                        card.options.forEach { option ->
-                            val refusal = ApprovalChoices.emphasis(option) == OptionEmphasis.SECONDARY
-                            UpdateActionButton(
-                                label = option,
-                                enabled = !answering,
-                                tonal = refusal,
-                                onClick = {
-                                    haptics.play(TactileAction.CHOOSE_APPROVAL)
-                                    answering = true
-                                    scope.launch {
-                                        ApprovalAnswers.choose(session, update.chat, card, option)
-                                        answering = false
-                                    }
-                                },
-                            )
+            if (update.kind == UpdateKind.NEEDS_YOU) {
+                val source = update.sheetSource
+                if (source.isNotBlank()) {
+                    Text(text = source, color = palette.sub, fontSize = 12.sp, lineHeight = 16.sp)
+                }
+                UpdateActions(update)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun UpdateActions(update: ChatUpdate) {
+    val card = update.card ?: return
+    if (!card.isPending || card.skillRequest != null || card.questionRequest != null) return
+    val session = LocalCompanion.current.session
+    val scope = rememberCoroutineScope()
+    val haptics = rememberHaptics()
+    var answering by remember(update.id, card.requestId) { mutableStateOf(false) }
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.padding(top = 4.dp),
+    ) {
+        card.options.forEach { option ->
+            UpdateActionButton(
+                label = option,
+                enabled = !answering,
+                tonal = ApprovalChoices.emphasis(option) == OptionEmphasis.SECONDARY,
+                onClick = {
+                    haptics.play(TactileAction.CHOOSE_APPROVAL)
+                    answering = true
+                    scope.launch {
+                        try {
+                            ApprovalAnswers.choose(session, update.chat, card, option)
+                        } finally {
+                            answering = false
                         }
                     }
-                }
-            }
+                },
+            )
         }
     }
 }
