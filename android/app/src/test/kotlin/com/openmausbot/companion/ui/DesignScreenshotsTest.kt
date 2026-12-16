@@ -24,6 +24,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -44,7 +45,12 @@ import com.openmausbot.companion.core.AgendaSources
 import com.openmausbot.companion.core.AgendaTask
 import com.openmausbot.companion.core.AgendaTaskList
 import com.openmausbot.companion.core.Bot
+import com.openmausbot.companion.core.AutomationLine
 import com.openmausbot.companion.core.BotTask
+import com.openmausbot.companion.core.InboxOrigin
+import com.openmausbot.companion.core.InboxRow
+import com.openmausbot.companion.core.InboxSender
+import com.openmausbot.companion.core.InboxView
 import com.openmausbot.companion.core.Chat
 import com.openmausbot.companion.core.ChatTarget
 import com.openmausbot.companion.core.CompanionJson
@@ -125,6 +131,7 @@ class DesignScreenshotsTest {
                         }
                         json("""{"messages":[$encoded],"hasMore":false}""")
                     }
+                    request.method == "POST" && route == "/api/inbox/ask/done" -> json("""{"rows":[]}""")
                     request.method == "GET" && route == "/api/search" -> json("""{"hits":[]}""")
                     else -> MockResponse().setResponseCode(404)
                 }
@@ -224,6 +231,62 @@ class DesignScreenshotsTest {
         assertWithinScreen(compose.onNode(hasText("Home") and hasClickAction()).fetchSemanticsNode(), "Home tab")
 
         capturePair("home", dark, expectOverlay = false)
+    }
+
+    @Test
+    fun attention() {
+        val question = "Should I move the planning call to Friday?"
+        val now = System.currentTimeMillis().toDouble()
+        val request = Message(
+            "ask", Message.Role.BOT, Message.Kind.TEXT, now,
+            text = "Thursday overlaps with the offsite.\n\n$question",
+            automation = AutomationLine(
+                routineId = "calendar", runId = "run", name = "Calendar review",
+                needsYou = true, question = question,
+            ),
+        )
+        threadMessages = listOf(
+            Message("first", Message.Role.USER, Message.Kind.TEXT, now - 60_000, text = "Check my calendar for conflicts."),
+            request,
+        )
+        val ryan = ryanBot().copy(
+            messages = threadMessages, activity = "waiting-on-you",
+            tasks = listOf(BotTask(RYAN_THREAD, "Main chat", 0.0, activity = "waiting-on-you")),
+        )
+        val inbox = WaitingInbox().apply {
+            view = InboxView(listOf(InboxRow(
+                request.id, "ask", "needs-you", InboxSender(ryan.name),
+                InboxOrigin(ryan.id, RYAN_THREAD, "Main chat", messageId = request.id), question, request.at,
+            )))
+        }
+        val dark = mutableStateOf(false)
+        val nav = CompanionNavigator()
+        mount(Fleet(listOf(ryan), emptyList()), dark) {
+            CompositionLocalProvider(LocalWaitingInbox provides inbox) {
+                when (val screen = nav.current) {
+                    is Destination.Chat -> ChatScreen(
+                        destination = screen, onResolved = {}, onBack = {}, onOpenComputer = {}, onOpenOverview = {},
+                    )
+                    else -> RosterScreen(nav)
+                }
+            }
+        }
+        waitForText(question)
+        compose.onNodeWithText(question).assertIsDisplayed()
+        capturePair("attention-home", dark, expectOverlay = false)
+        compose.onNodeWithContentDescription("Updates, 1 waiting").performClick()
+        compose.waitForIdle()
+        capturePair("attention-updates", dark, expectOverlay = true)
+        compose.onNode(hasText(question) and androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.isDialog())).performClick()
+        waitForContentDescription("Start call")
+        assertEquals(request.id, (nav.current as Destination.Chat).messageId)
+        capturePair("attention-chat", dark, expectOverlay = false)
+        compose.onNodeWithText("Reply").performClick()
+        compose.onNode(hasSetTextAction()).assertIsFocused().performTextReplacement("Friday is fine")
+        compose.onNodeWithText("Dismiss").performClick()
+        compose.waitUntil(5_000) { inbox.view?.rows?.isEmpty() == true }
+        compose.onNodeWithText("Reply").assertDoesNotExist()
+        compose.onNodeWithText("Friday is fine").assertIsDisplayed()
     }
 
     @Test

@@ -64,7 +64,8 @@ object ThreadResolution {
         when (destination) {
             is Destination.Chat -> when (val target = destination.target) {
                 is ChatTarget.Bot -> state.chat(target)
-                is ChatTarget.Room -> state.rooms.firstOrNull { it.id == target.roomId }?.let(Chat::RoomChat)
+                is ChatTarget.Room -> if (destination.messageId != null) state.chat(target)
+                    else state.rooms.firstOrNull { it.id == target.roomId }?.let(Chat::RoomChat)
             }?.let(Result::Open) ?: unknown(state)
             is Destination.Thread -> resolve(state, destination.threadId)
         }
