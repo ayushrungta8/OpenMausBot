@@ -12,6 +12,7 @@ import { WHAT_CHANGED_TOOL_DEFINITION } from "./agents-what-changed-tool.ts";
 import { USAGE_LIMITS_TOOL_DEFINITION } from "./agents-usage-tool.ts";
 import { APP_SETTINGS_TOOL_DEFINITION } from "./agents-app-settings-tool.ts";
 import { THREAD_POST_TOOL_DEFINITION } from "./agents-thread-post-tool.ts";
+import { QUOTE_TOOL_DEFINITION } from "./agents-quote-tool.ts";
 import { REACTION_TOOL_DEFINITION } from "./agents-reaction-tool.ts";
 import { ROOM_PLAN_TOOL_DEFINITION, ROOM_PLAN_TOOL_NAMES } from "./agents-room-plan-tool.ts";
 import { RENAME_THREAD_TOOL_DEFINITION } from "./agents-thread-title-tool.ts";
@@ -629,21 +630,7 @@ const TOOL_DEFINITIONS = [
       },
     },
   },
-  {
-    name: "quote_message",
-    description:
-      "Attach a stored quote to this reply via session_search; never quote from memory or guess ids. kind: choice=one committed option, shortlist=unchosen options, recommendation=your suggestion; word the reply as the kind; call before final reply.",
-    inputSchema: {
-      type: "object",
-      additionalProperties: false,
-      properties: {
-        thread_id: { type: "string" },
-        message_id: { type: "string" },
-        kind: { type: "string", enum: ["choice", "shortlist", "recommendation"] },
-      },
-      required: ["thread_id", "message_id", "kind"],
-    },
-  },
+  QUOTE_TOOL_DEFINITION,
   {
     name: "trigger_info",
     description:

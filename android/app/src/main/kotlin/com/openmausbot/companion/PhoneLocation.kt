@@ -171,7 +171,7 @@ class PhoneLocation(
         val remaining = job.remainingMs?.minus(SystemClock.elapsedRealtime() - receivedAt)
             ?: (job.expiresAt - System.currentTimeMillis())
         val budget = (remaining - 1_000).coerceIn(0, 20_000)
-        val location = withTimeoutOrNull(budget) { findPhoneLocation(manager, precise) }
+        val location = withTimeoutOrNull(budget) { findPhoneLocation(manager, precise, context) }
             ?: return unavailable("Android did not provide a recent location. Keep MausBot open and try again where the phone can get a location fix.", "location_unavailable")
         return buildJsonObject {
             put("ok", true)
@@ -193,7 +193,15 @@ class PhoneLocation(
 
 private const val MAX_FIX_AGE_NANOS = 30_000_000_000L
 
-internal suspend fun findPhoneLocation(manager: LocationManager, precise: Boolean): Location? {
+internal suspend fun findPhoneLocation(
+    manager: LocationManager,
+    precise: Boolean,
+    context: Context? = null,
+): Location? {
+    if (context != null &&
+        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED &&
+        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED
+    ) return null
     val enabled = manager.getProviders(true).toSet()
     val activeProviders = buildList {
         add(LocationManager.FUSED_PROVIDER)
@@ -206,7 +214,15 @@ internal suspend fun findPhoneLocation(manager: LocationManager, precise: Boolea
     val recent = (activeProviders + LocationManager.PASSIVE_PROVIDER)
         .asSequence()
         .filter { it in enabled }
-        .mapNotNull { provider -> locationProviderCall { manager.getLastKnownLocation(provider) } }
+        .mapNotNull { provider ->
+            try {
+                manager.getLastKnownLocation(provider)
+            } catch (_: SecurityException) {
+                null
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+        }
         .filter { it.isRecent() }
         .maxByOrNull(Location::getElapsedRealtimeNanos)
     if (recent != null) return recent
@@ -229,9 +245,14 @@ internal suspend fun findPhoneLocation(manager: LocationManager, precise: Boolea
         // Register each provider independently so an unavailable provider cannot
         // cancel a working one. Run them in parallel and use the first suitable fix.
         val registered = activeProviders.count { provider ->
-            locationProviderCall {
+            try {
                 manager.requestLocationUpdates(provider, 0L, 0f, listener, Looper.getMainLooper())
-            } != null
+                true
+            } catch (_: SecurityException) {
+                false
+            } catch (_: IllegalArgumentException) {
+                false
+            }
         }
         continuation.invokeOnCancellation { manager.removeUpdates(listener) }
         if (registered == 0) continuation.resume(null)
@@ -240,11 +261,3 @@ internal suspend fun findPhoneLocation(manager: LocationManager, precise: Boolea
 
 private fun Location.isRecent(): Boolean =
     SystemClock.elapsedRealtimeNanos() - elapsedRealtimeNanos in 0..MAX_FIX_AGE_NANOS
-
-private inline fun <T> locationProviderCall(call: () -> T): T? = try {
-    call()
-} catch (_: SecurityException) {
-    null
-} catch (_: IllegalArgumentException) {
-    null
-}

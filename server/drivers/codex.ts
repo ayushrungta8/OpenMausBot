@@ -1,4 +1,4 @@
-import { decodeRoutedCodexConfig, managedCodexArgs, endpointCodexArgs, type CodexEndpointConfig } from "./codex-endpoint-config.ts";
+import { managedCodexArgs, endpointCodexArgs, type CodexEndpointConfig } from "./codex-endpoint-config.ts";
 export { managedCodexArgs, endpointCodexArgs } from "./codex-endpoint-config.ts";
 import { codexActionFailure } from "./codex-action-notice.ts";
 import { codexContextReading } from "./codex-usage.ts";
@@ -59,7 +59,7 @@ import { archivedNativeCodexThread, CODEX_MISSING_CREDENTIALS, CODEX_SIGN_IN_EXP
 import { codexTierOf } from "./codex-tier.ts"; import { codexChatgptLoginMark, codexLoginCheck, codexLoginStamp, keptCodexLogin, readCodexLogin, refreshCodexAccount } from "./codex-login.ts";
 import { keyRejected, noteKeyAccepted, noteKeyRejected } from "../key-rejections.ts";
 import { classifyResumeFailure, mayReplay, recoveryPromptFor, sessionRebuildNotice } from "../resume-recovery.ts";
-import { extractMcpImages, isOwnScreenTool, ownScreenMounts } from "../mcp-tool-images.ts"; import { codexImageInputs, withoutInlineImages } from "./codex-images.ts";
+import { extractMcpImages, isOwnScreenTool, ownScreenMounts } from "../mcp-tool-images.ts"; import { codexImageInputs } from "./codex-images.ts"; import { additionalPermissionSummary, codexNativeIncomingLogMessage, codexNativeLogMessage, decodeConfig, grantedPermissions } from "./codex-format.ts"; export { codexNativeIncomingLogMessage } from "./codex-format.ts";
 import { parseProtocolAskQuestions, questionChoices } from "../../shared/ask-question.ts";
 import { codexQuestionReply, openAsyncQuestion, type CodexAsk } from "./codex-questions.ts"; import { planChanges } from "./plan-checklist.ts";
 import { codexReleaseUpdate, codexUpdateCommand } from "./codex-update.ts";
@@ -83,20 +83,6 @@ export interface CodexConfig {
   endpoint?: CodexEndpointConfig;
 }
 
-function decodeConfig(raw: unknown): CodexConfig {
-  const o = (raw ?? {}) as Record<string, unknown>;
-  if (o.authMode !== undefined && o.authMode !== "chatgpt-plan") throw new Error("Unknown Codex sign-in mode.");
-  if (o.authMode && o.managed) throw new Error("ChatGPT plan and Company billing cannot be combined.");
-  if (o.endpoint && (o.authMode || o.managed)) throw new Error("Direct API, ChatGPT plan and Company billing cannot be combined.");
-  return {
-    cli: typeof o.cli === "string" ? o.cli : "codex",
-    fullAuto: o.fullAuto === true,
-    ...(o.authMode === "chatgpt-plan" ? { authMode: "chatgpt-plan" as const } : {}),
-    ...(o.endpoint ? { endpoint: decodeRoutedCodexConfig(o.endpoint as object, "Direct API") } : {}),
-    ...(o.managed && typeof o.managed === "object" ? { managed: decodeRoutedCodexConfig(o.managed) } : {}),
-  };
-}
-
 const PRIVATE_ENV_FAMILIES = ["OMB_GATE_CONFIG_", "OMB_REMOTE_MCP_CONFIG_"];
 const PROXY_LITERAL_ENV = ["NODE_USE_ENV_PROXY", "NO_PROXY", "no_proxy"];
 const SHELL_ESSENTIALS = new Set(["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TERM", "LANG", "TZ"]);
@@ -109,22 +95,6 @@ function noteRenamedMcpServer(name: string, mountName: string): void {
   if (renamedMcpServers.has(name)) return;
   renamedMcpServers.add(name);
   console.error(`codex: MCP server ${JSON.stringify(name)} is mounted as ${JSON.stringify(mountName)} for this bot to keep its CLI configuration distinct`);
-}
-
-/** RequestPermissionProfile uses null for permission families that were not
- * requested; GrantedPermissionProfile requires those keys to be absent. */
-function grantedPermissions(raw: unknown): Record<string, unknown> {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
-  return Object.fromEntries(
-    Object.entries(raw as Record<string, unknown>).filter(([, value]) => value !== null && value !== undefined),
-  );
-}
-
-function additionalPermissionSummary(permissions: unknown, reason: unknown): string {
-  const requested = grantedPermissions(permissions);
-  const exact = JSON.stringify(requested);
-  const prefix = typeof reason === "string" && reason.trim() ? `${reason.trim()} — ` : "";
-  return `${prefix}Requested permissions: ${exact}`;
 }
 
 /** Thread-config overrides adding `patterns` to the person's shell exclusions. Codex keeps two
@@ -148,55 +118,6 @@ function extendShellExclusions(policy: Record<string, unknown>, patterns: readon
     ...Object.entries(table).filter(([pattern]) => !ours.has(pattern.toLowerCase())),
     ...patterns.map(pattern => [pattern, "exclude"]),
   ]) };
-}
-
-/** Native instructions and image bytes stay out of diagnostics; the provider still gets the unmodified request. */
-function codexNativeLogMessage(message: unknown): unknown {
-  if (!message || typeof message !== "object" || Array.isArray(message)) return message;
-  const record = message as Record<string, unknown>;
-  const params = record.params;
-  if (!params || typeof params !== "object" || Array.isArray(params)) return message;
-  if (record.method === "thread/start" || record.method === "thread/resume") {
-    return { ...record, params: { ...params, developerInstructions: "[developer instructions omitted]" } };
-  }
-  if (record.method === "thread/inject_items") {
-    return { ...record, params: { ...params, items: "[developer instruction update omitted]" } };
-  }
-  if (record.method === "thread/approveGuardianDeniedAction") {
-    return { ...record, params: { ...params, event: "[reviewed action omitted]" } };
-  }
-  if (record.method !== "turn/start") return message;
-  return withoutInlineImages("additionalContext" in params ? { ...record, params: { ...params, additionalContext: "[application context omitted]" } } : message);
-}
-
-/** A response arriving after its request timed out is still sanitized, never a secret-bearing orphan. */
-export function codexNativeIncomingLogMessage(
-  message: any,
-  sensitiveResponseIds: ReadonlySet<number>,
-): unknown {
-  if (message?.id !== undefined && sensitiveResponseIds.has(message.id)) {
-    return {
-      jsonrpc: message.jsonrpc,
-      id: message.id,
-      ...(message.error !== undefined
-        ? { error: "[config/read error omitted]" }
-        : { result: "[effective config omitted]" }),
-    };
-  }
-  if (message?.method === "item/completed" && message.params?.item?.type === "imageGeneration") {
-    return {
-      ...message,
-      params: {
-        ...message.params,
-        item: {
-          ...message.params.item,
-          result: `[generated image omitted · ${String(message.params.item.result ?? "").length} base64 chars]`,
-          savedPath: undefined,
-        },
-      },
-    };
-  }
-  return withoutInlineImages(message);
 }
 
 export const CodexDriver: ProviderDriver<CodexConfig> = {
