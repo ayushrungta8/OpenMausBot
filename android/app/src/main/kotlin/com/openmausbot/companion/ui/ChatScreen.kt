@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -64,6 +65,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -94,7 +96,6 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalUriHandler
@@ -580,7 +581,6 @@ private fun LoadedChat(
     var hudOpen by remember(draftKey, chatDrafts) {
         mutableStateOf(SlashCommands.openOnEntry(composer.text))
     }
-    val listState = rememberLazyListState()
 
     fun publishFrom(composerDraft: ChatComposerDraft) {
         hudOpen = SlashCommands.opensOnDraft(composerDraft.text)
@@ -666,13 +666,8 @@ private fun LoadedChat(
     var followingLatest by remember(threadId) { mutableStateOf(true) }
     var restoringQuoteReturn by remember(threadId) { mutableStateOf(false) }
     var viewportHeight by remember(threadId) { mutableStateOf(0) }
-    var headerHeight by remember { mutableStateOf(0) }
-    var composerHeight by remember { mutableStateOf(0) }
-    var inputHeight by remember { mutableStateOf(0) }
-    val headerInset = with(LocalDensity.current) { headerHeight.toDp() }
-    val composerInset = with(LocalDensity.current) { composerHeight.toDp() }
-    val inputInset = with(LocalDensity.current) { inputHeight.toDp() }
-    val transcriptScroll = remember(threadId) {
+    val listState = rememberTranscriptListState(threadId, itemCount)
+    val transcriptScroll = remember(listState) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput && available.y > 0 && listState.canScrollBackward) {
@@ -682,7 +677,7 @@ private fun LoadedChat(
             }
         }
     }
-    LaunchedEffect(threadId) {
+    LaunchedEffect(listState) {
         snapshotFlow { settled && !listState.canScrollForward }.collect { atLatest ->
             if (atLatest) followingLatest = true
         }
@@ -690,7 +685,7 @@ private fun LoadedChat(
     // The composer or queued messages can resize the transcript while the
     // reply itself is unchanged. Follow its end through layout changes too.
     LaunchedEffect(
-        threadId, itemCount, transcript.lastOrNull()?.id, tail, liveText?.length, viewportHeight, headerHeight, composerHeight, followingLatest, quotePreview == null,
+        threadId, itemCount, transcript.lastOrNull()?.id, tail, liveText?.length, viewportHeight, followingLatest, quotePreview == null,
     ) {
         if (quotePreview != null || restoringQuoteReturn) return@LaunchedEffect
         if (itemCount == 0 || !followingLatest || focusedMessageId != null) return@LaunchedEffect
@@ -965,183 +960,6 @@ private fun LoadedChat(
     } != true
 
     Box(modifier = Modifier.fillMaxSize().background(palette.canvas)) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                // Tapping the transcript puts the keyboard away, the way
-                // it does on iOS. `detectTapGestures` and not `clickable`:
-                // the transcript is not a button, so it should not answer
-                // to TalkBack as one, and a tap a row has already taken —
-                // a link, a card button — never reaches this far.
-                .pointerInput(Unit) {
-                    detectTapGestures { focusManager.clearFocus() }
-                },
-        ) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .widthIn(max = CHAT_CONTENT_MAX_WIDTH)
-                    .fillMaxSize()
-                    .onSizeChanged { viewportHeight = it.height }
-                    .nestedScroll(transcriptScroll),
-                contentPadding = PaddingValues(
-                    start = StudioGutter,
-                    end = StudioGutter,
-                    top = headerInset + 8.dp,
-                    bottom = composerInset + 16.dp,
-                ),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (hasMore) {
-                    item(key = LOAD_EARLIER_KEY) {
-                        TextButton(
-                            onClick = {
-                                // Keep the reader where they were: after older
-                                // messages are prepended, sit back on the one
-                                // that used to be at the top.
-                                val anchor = transcript.firstOrNull()?.id
-                                scope.launch {
-                                    session.loadOlder(threadId)
-                                    if (anchor == null) return@launch
-                                    val fresh = session.state.value
-                                    val freshRows = transcriptRows(
-                                        fresh.visibleTranscript(threadId),
-                                        activityDetail,
-                                    )
-                                    val index = freshRows.indexOfFirst { row ->
-                                        row.id == anchor || row.containsMessage(anchor)
-                                    }
-                                    if (index < 0) return@launch
-                                    // The "load earlier" row is item 0 for as
-                                    // long as there is still more to fetch.
-                                    val offset = if (fresh.hasMore[threadId] == true) 1 else 0
-                                    listState.scrollToItem(index + offset)
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("Load earlier messages", fontSize = 13.sp, lineHeight = 18.sp, color = palette.violet)
-                        }
-                    }
-                }
-
-                itemsIndexedKeyed(transcript) { index, message ->
-                    Column(
-                        modifier = if (message.id == highlighting && message !is TranscriptRow.AssistantTurn) {
-                            attentionHighlight()
-                        } else Modifier,
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        // A gap in time is worth marking; a timestamp on every
-                        // message is just noise.
-                        if (TranscriptLayout.startsNewRowStretch(transcript, index)) {
-                            Text(
-                                text = transcriptStamp(
-                                    message.at,
-                                    System.currentTimeMillis(),
-                                    Locale.getDefault(),
-                                ),
-                                fontSize = 12.sp,
-                                lineHeight = 16.sp,
-                                color = palette.sub,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 2.dp, bottom = 6.dp),
-                                textAlign = TextAlign.Center,
-                            )
-                        }
-                        when (message) {
-                            is TranscriptRow.Single -> MessageRow(
-                                chat = chat,
-                                message = message.message,
-                                // One bubble per run keeps the corner, but a new
-                                // cluster brings back the bot's face and name.
-                                endsRun = TranscriptLayout.endsRowRun(transcript, index),
-                                startsRun = index == 0 ||
-                                    transcript[index - 1].let { previous ->
-                                        previous !is TranscriptRow.Single ||
-                                            previous.message.kind != Message.Kind.TEXT ||
-                                            TranscriptLayout.endsRowRun(transcript, index - 1)
-                                    },
-                                openLink = ::openLink,
-                                openAttachment = ::openAttachment,
-                                openThread = ::openThread,
-                                onOpenQuote = ::openQuotePreview,
-                            )
-                            is TranscriptRow.ActivityRun -> ActivityRunChip(message.items, ::openThread)
-                            is TranscriptRow.Plan -> TurnPlanCard(message, active = chat.busy && message.latestTurn)
-                            is TranscriptRow.AssistantTurn -> AssistantTurnChip(
-                                turn = message,
-                                chat = chat,
-                                expanded = message.turnId in expandedTurns,
-                                revealMessageId = revealedTurnMessageId,
-                                highlightedMessageId = highlighting,
-                                onRevealed = { target ->
-                                    session.consumeFocus(target)
-                                    if (revealedTurnMessageId == target) revealedTurnMessageId = null
-                                },
-                                onToggle = {
-                                    expandedTurns = if (message.turnId in expandedTurns) expandedTurns - message.turnId
-                                        else expandedTurns + message.turnId
-                                },
-                                openLink = ::openLink,
-                                openAttachment = ::openAttachment,
-                                openThread = ::openThread,
-                                onOpenQuote = ::openQuotePreview,
-                            )
-                        }
-                    }
-                }
-
-                if (liveCount == 1) {
-                    item(key = LIVE_BUBBLE_KEY) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            if (liveStartsRun) MessageClusterHeader(chat)
-                            if (tail == TranscriptTail.WORKING) {
-                                WorkingBubble(name = chat.name, color = chat.color)
-                            } else {
-                                StreamingBubble(text = liveText, reasoning = liveReasoning)
-                            }
-                        }
-                    }
-                }
-                item(key = "latest-anchor") { Spacer(Modifier.height(1.dp)) }
-            }
-            if (settled && !followingLatest && listState.canScrollForward) {
-                TouchTarget(
-                    onClick = { followingLatest = true },
-                    contentDescription = "Jump to latest message",
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = composerInset + 8.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .background(studioRaised(palette), CircleShape)
-                            .border(1.dp, palette.line, CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.KeyboardArrowDown,
-                            contentDescription = null,
-                            tint = palette.ink,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
-            }
-            quotePreview?.let { preview ->
-                QuotePreview(
-                    preview = preview,
-                    contextLabel = QuoteFormatting.sourceContext(state, preview.quote.threadId, chat),
-                    onLoadEarlier = { scope.launch { session.loadEarlierPreview() } },
-                    onClose = ::closeQuotePreview,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(top = headerInset, bottom = composerInset),
-                )
-            }
-        }
         Column(modifier = Modifier.fillMaxSize()) {
             ChatHeader(
                 chat = chat,
@@ -1167,17 +985,189 @@ private fun LoadedChat(
                 },
                 modifier = Modifier
                     .align(Alignment.CenterHorizontally)
-                    .widthIn(max = CHAT_CONTENT_MAX_WIDTH)
-                    .onSizeChanged { headerHeight = it.height },
+                    .widthIn(max = CHAT_CONTENT_MAX_WIDTH),
             )
-            Spacer(Modifier.weight(1f))
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    // Tapping the transcript puts the keyboard away, the way
+                    // it does on iOS. `detectTapGestures` and not `clickable`:
+                    // the transcript is not a button, so it should not answer
+                    // to TalkBack as one, and a tap a row has already taken —
+                    // a link, a card button — never reaches this far.
+                    .pointerInput(Unit) {
+                        detectTapGestures { focusManager.clearFocus() }
+                    },
+            ) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .widthIn(max = CHAT_CONTENT_MAX_WIDTH)
+                        .fillMaxSize()
+                        .onSizeChanged { viewportHeight = it.height }
+                        .nestedScroll(transcriptScroll),
+                    contentPadding = PaddingValues(
+                        start = StudioGutter,
+                        end = StudioGutter,
+                        top = 8.dp,
+                        bottom = 16.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (hasMore) {
+                        item(key = LOAD_EARLIER_KEY) {
+                            TextButton(
+                                onClick = {
+                                    // Keep the reader where they were: after older
+                                    // messages are prepended, sit back on the one
+                                    // that used to be at the top.
+                                    val anchor = transcript.firstOrNull()?.id
+                                    scope.launch {
+                                        session.loadOlder(threadId)
+                                        if (anchor == null) return@launch
+                                        val fresh = session.state.value
+                                        val freshRows = transcriptRows(
+                                            fresh.visibleTranscript(threadId),
+                                            activityDetail,
+                                        )
+                                        val index = freshRows.indexOfFirst { row ->
+                                            row.id == anchor || row.containsMessage(anchor)
+                                        }
+                                        if (index < 0) return@launch
+                                        // The "load earlier" row is item 0 for as
+                                        // long as there is still more to fetch.
+                                        val offset = if (fresh.hasMore[threadId] == true) 1 else 0
+                                        listState.scrollToItem(index + offset)
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Load earlier messages", fontSize = 13.sp, lineHeight = 18.sp, color = palette.violet)
+                            }
+                        }
+                    }
 
+                    itemsIndexedKeyed(transcript) { index, message ->
+                        Column(
+                            modifier = if (message.id == highlighting && message !is TranscriptRow.AssistantTurn) {
+                                attentionHighlight()
+                            } else Modifier,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            // A gap in time is worth marking; a timestamp on every
+                            // message is just noise.
+                            if (TranscriptLayout.startsNewRowStretch(transcript, index)) {
+                                Text(
+                                    text = transcriptStamp(
+                                        message.at,
+                                        System.currentTimeMillis(),
+                                        Locale.getDefault(),
+                                    ),
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                    color = palette.sub,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 2.dp, bottom = 6.dp),
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                            when (message) {
+                                is TranscriptRow.Single -> MessageRow(
+                                    chat = chat,
+                                    message = message.message,
+                                    // One bubble per run keeps the corner, but a new
+                                    // cluster brings back the bot's face and name.
+                                    endsRun = TranscriptLayout.endsRowRun(transcript, index),
+                                    startsRun = index == 0 ||
+                                        transcript[index - 1].let { previous ->
+                                            previous !is TranscriptRow.Single ||
+                                                previous.message.kind != Message.Kind.TEXT ||
+                                                TranscriptLayout.endsRowRun(transcript, index - 1)
+                                        },
+                                    openLink = ::openLink,
+                                    openAttachment = ::openAttachment,
+                                    openThread = ::openThread,
+                                    onOpenQuote = ::openQuotePreview,
+                                )
+                                is TranscriptRow.ActivityRun -> ActivityRunChip(message.items, ::openThread)
+                                is TranscriptRow.Plan -> TurnPlanCard(message, active = chat.busy && message.latestTurn)
+                                is TranscriptRow.AssistantTurn -> AssistantTurnChip(
+                                    turn = message,
+                                    chat = chat,
+                                    expanded = message.turnId in expandedTurns,
+                                    revealMessageId = revealedTurnMessageId,
+                                    highlightedMessageId = highlighting,
+                                    onRevealed = { target ->
+                                        session.consumeFocus(target)
+                                        if (revealedTurnMessageId == target) revealedTurnMessageId = null
+                                    },
+                                    onToggle = {
+                                        expandedTurns = if (message.turnId in expandedTurns) expandedTurns - message.turnId
+                                            else expandedTurns + message.turnId
+                                    },
+                                    openLink = ::openLink,
+                                    openAttachment = ::openAttachment,
+                                    openThread = ::openThread,
+                                    onOpenQuote = ::openQuotePreview,
+                                )
+                            }
+                        }
+                    }
+
+                    if (liveCount == 1) {
+                        item(key = LIVE_BUBBLE_KEY) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (liveStartsRun) MessageClusterHeader(chat)
+                                if (tail == TranscriptTail.WORKING) {
+                                    WorkingBubble(name = chat.name, color = chat.color)
+                                } else {
+                                    StreamingBubble(text = liveText, reasoning = liveReasoning)
+                                }
+                            }
+                        }
+                    }
+                    item(key = "latest-anchor") { Spacer(Modifier.height(1.dp)) }
+                }
+                if (settled && !followingLatest && listState.canScrollForward) {
+                    TouchTarget(
+                        onClick = { followingLatest = true },
+                        contentDescription = "Jump to latest message",
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .background(studioRaised(palette), CircleShape)
+                                .border(1.dp, palette.line, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = palette.ink,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+                quotePreview?.let { preview ->
+                    QuotePreview(
+                        preview = preview,
+                        contextLabel = QuoteFormatting.sourceContext(state, preview.quote.threadId, chat),
+                        onLoadEarlier = { scope.launch { session.loadEarlierPreview() } },
+                        onClose = ::closeQuotePreview,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
             Column(
                 modifier = Modifier
                     .align(Alignment.CenterHorizontally)
                     .widthIn(max = CHAT_CONTENT_MAX_WIDTH)
-                    .background(palette.canvas)
-                    .onSizeChanged { composerHeight = it.height },
+                    .background(palette.canvas),
             ) {
                 if (savedChat) {
                     Text(
@@ -1238,7 +1228,6 @@ private fun LoadedChat(
                 Composer(
                     modifier = Modifier.fillMaxWidth(),
                     focusRequester = composerFocus,
-                    onInputHeight = { inputHeight = it },
                     name = chat.name,
                     draft = draft,
                     accessory = ComposerAccessories.accessory(
@@ -1415,6 +1404,12 @@ private fun share(
         environment.shareTranscript(exported, format)?.let { session.actionError = it }
     }
 }
+
+@Composable
+internal fun rememberTranscriptListState(threadId: String, latestIndex: Int): LazyListState =
+    key(threadId, latestIndex > 0) {
+        rememberLazyListState(initialFirstVisibleItemIndex = latestIndex)
+    }
 
 private const val LOAD_EARLIER_KEY = "companion.loadEarlier"
 private const val LIVE_BUBBLE_KEY = "companion.live"
@@ -1974,7 +1969,6 @@ private fun ChatActionIcon(id: ChatActionId, tint: Color) {
 @Composable
 private fun Composer(
     modifier: Modifier = Modifier,
-    onInputHeight: (Int) -> Unit,
     focusRequester: FocusRequester,
     name: String,
     draft: String,
@@ -2131,7 +2125,6 @@ private fun Composer(
         )
         Row(
             modifier = Modifier.fillMaxWidth()
-                .onSizeChanged { onInputHeight(it.height) }
                 .background(composerFill, composerShape)
                 .border(1.dp, if (focused) palette.violet else palette.line, composerShape)
                 .heightIn(min = 56.dp)
