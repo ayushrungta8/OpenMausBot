@@ -17,9 +17,9 @@ import java.util.Locale
  * Tasks & Routines, as rules — the decision half of
  * `ios/App/TasksRoutinesView.swift`.
  *
- * A task is one conversation and result. No cron syntax reaches the phone, and the two
- * operations not on the paired allowlist — webhook management, and cancel/seen on a run —
- * have no representation here at all.
+ * A task is one conversation and result. Cron schedules are summarized for display but
+ * cannot be edited or saved from the phone, and the two operations not on the paired
+ * allowlist — webhook management, and cancel/seen on a run — have no representation here at all.
  */
 object RoutineRules {
     /** `String(name.trimming….prefix(80))` in `RoutineEditorView.save`. */
@@ -87,6 +87,9 @@ object RoutineRules {
     const val UNKNOWN_SCHEDULE_NOTE: String =
         "This routine uses a schedule added by a newer OpenMausBot. Choose One time, " +
             "Selected days, or Every X minutes before saving."
+    const val CRON_SCHEDULE_NOTE: String =
+        "This routine uses a cron schedule that can’t be edited on this phone. Choose One time, " +
+            "Selected days, or Every X minutes before saving."
 
     const val CHECKING_CLOUD: String = "Checking Cloud VM availability…"
     const val CLOUD_STATUS_UNAVAILABLE: String = "Cloud VM status is unavailable"
@@ -137,6 +140,7 @@ object RoutineRules {
                 val anchor = schedule.anchorAt ?: return cadence
                 return "$cadence · starting ${RelativeStamp.dateAndTime(anchor.toDouble(), zone, locale)}"
             }
+            RoutineSchedule.Kind.CRON -> return cronSummary(schedule, zone)
             RoutineSchedule.Kind.UNKNOWN -> return "Newer schedule"
             RoutineSchedule.Kind.DAILY -> Unit
         }
@@ -147,6 +151,92 @@ object RoutineRules {
             else -> values.mapNotNull { DAY_NAMES.getOrNull(it)?.take(3) }.joinToString(", ")
         }
         return "$dayText at ${schedule.time ?: "—"}"
+    }
+
+    private fun cronSummary(schedule: RoutineSchedule, zone: ZoneId): String {
+        val expression = schedule.expression?.trim().orEmpty()
+        val label = when {
+            expression.isEmpty() -> "Custom schedule"
+            else -> cronPatternSummary(expression) ?: "Cron $expression"
+        }
+        val timeZone = schedule.timeZone?.trim().orEmpty()
+        return if (timeZone.isEmpty() || sameZone(timeZone, zone)) label else "$label · $timeZone"
+    }
+
+    private fun cronPatternSummary(expression: String): String? {
+        val fields = expression.trim().split(Regex("\\s+"))
+        if (fields.size != 5) return null
+        if (fields[2] != "*" || fields[3] != "*" || fields[4] != "*") return null
+        val minutes = parseCronField(fields[0], 0, 59) ?: return null
+        val hours = parseCronField(fields[1], 0, 23) ?: return null
+        val contiguousHours = hours.size == 1 || hours.zipWithNext().all { (a, b) -> b == a + 1 }
+        if (minutes.size == 1) {
+            val minute = minutes.first()
+            if (hours.size == 1) return "Daily · ${timeText(hours.first(), minute)}"
+            if (contiguousHours) {
+                return "Every 60 min · ${timeText(hours.first(), minute)}–${timeText(hours.last(), minute)}"
+            }
+            val hourStep = uniformStep(hours)
+            if (hourStep != null && hourStep >= 2 && hours.size >= 4) {
+                return "Every $hourStep hr · ${timeText(hours.first(), minute)}–${timeText(hours.last(), minute)}"
+            }
+            return "Daily · " + hours.joinToString(", ") { timeText(it, minute) }
+        }
+        val minuteStep = uniformStep(minutes)
+        if (minuteStep != null && contiguousHours &&
+            (hours.size == 1 || minutes.last() + minuteStep == 60 + minutes.first())
+        ) {
+            return "Every $minuteStep min · ${timeText(hours.first(), minutes.first())}–" +
+                timeText(hours.last(), minutes.last())
+        }
+        return null
+    }
+
+    private fun parseCronField(raw: String, min: Int, max: Int): List<Int>? {
+        if (raw.isEmpty()) return null
+        val values = sortedSetOf<Int>()
+        for (part in raw.split(',')) {
+            if (part.isEmpty()) return null
+            val stepParts = part.split('/')
+            if (stepParts.size > 2) return null
+            val base = stepParts[0]
+            val step = if (stepParts.size == 2) {
+                stepParts[1].toIntOrNull()?.takeIf { it in 1..(max + 1) } ?: return null
+            } else 1
+            val range = when {
+                base == "*" -> min..max
+                base.contains('-') -> {
+                    val bounds = base.split('-')
+                    if (bounds.size != 2) return null
+                    val first = bounds[0].toIntOrNull() ?: return null
+                    val last = bounds[1].toIntOrNull() ?: return null
+                    if (first !in min..max || last !in min..max || first > last) return null
+                    first..last
+                }
+                else -> {
+                    if (step != 1) return null
+                    val value = base.toIntOrNull() ?: return null
+                    if (value !in min..max) return null
+                    value..value
+                }
+            }
+            values.addAll(range step step)
+        }
+        return values.toList()
+    }
+
+    private fun uniformStep(values: List<Int>): Int? {
+        if (values.size < 2) return null
+        val steps = values.zipWithNext { a, b -> b - a }
+        val first = steps.first()
+        if (first <= 0 || steps.any { it != first }) return null
+        return first
+    }
+
+    private fun sameZone(timeZone: String, zone: ZoneId): Boolean {
+        if (timeZone.equals(zone.id, ignoreCase = true)) return true
+        val parsed = runCatching { ZoneId.of(timeZone) }.getOrNull() ?: return false
+        return parsed.normalized() == zone.normalized()
     }
 
     /** `"\(bot?.name ?? "Deleted agent") · \(schedule.summary) · \(runLocation.label)"`. */
@@ -223,6 +313,7 @@ object RoutineRules {
         everyMinutes: Int? = null,
     ): Boolean = !saving &&
         kind != RoutineSchedule.Kind.UNKNOWN &&
+        kind != RoutineSchedule.Kind.CRON &&
         name.trim().isNotEmpty() &&
         prompt.trim().isNotEmpty() &&
         botId.isNotEmpty() &&
@@ -321,6 +412,7 @@ object RoutineRules {
             RoutineSchedule.daily(timeText(hour, minute), weekdays.sorted())
         RoutineSchedule.Kind.INTERVAL ->
             RoutineSchedule.interval(everyMinutes, onceAtMillis.toLong())
+        RoutineSchedule.Kind.CRON -> RoutineSchedule(kind)
         RoutineSchedule.Kind.UNKNOWN -> RoutineSchedule(kind)
     }
 

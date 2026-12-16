@@ -376,9 +376,13 @@ internal fun RoutineEditorSheet(
                     RoutineRules.SCHEDULE_FOOTER
                 },
             ) {
-                if (kind == RoutineSchedule.Kind.UNKNOWN) {
+                if (kind == RoutineSchedule.Kind.UNKNOWN || kind == RoutineSchedule.Kind.CRON) {
                     RadioRow(
-                        label = "Newer schedule",
+                        label = if (kind == RoutineSchedule.Kind.CRON && seed != null) {
+                            RoutineRules.scheduleSummary(seed.schedule, zone)
+                        } else {
+                            "Newer schedule"
+                        },
                         selected = true,
                         enabled = false,
                         onSelect = {},
@@ -533,6 +537,10 @@ internal fun RoutineEditorSheet(
                             onClick = { pickingDate = true },
                         )
                     }
+                    RoutineSchedule.Kind.CRON -> IconNote(
+                        text = RoutineRules.CRON_SCHEDULE_NOTE,
+                        icon = Icons.Filled.Warning,
+                    )
                     RoutineSchedule.Kind.UNKNOWN -> IconNote(
                         text = RoutineRules.UNKNOWN_SCHEDULE_NOTE,
                         icon = Icons.Filled.Warning,

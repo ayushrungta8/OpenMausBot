@@ -1242,7 +1242,7 @@ class CompanionClient(
             }
 
         private fun requireSupported(schedule: RoutineSchedule) {
-            if (schedule.type == RoutineSchedule.Kind.UNKNOWN) {
+            if (schedule.type == RoutineSchedule.Kind.UNKNOWN || schedule.type == RoutineSchedule.Kind.CRON) {
                 throw APIError.Transport("Choose a supported schedule before saving this routine.")
             }
             if (
