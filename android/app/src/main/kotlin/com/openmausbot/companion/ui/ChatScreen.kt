@@ -1159,13 +1159,6 @@ private fun LoadedChat(
                 actions = conversationActions,
                 onAction = onAction,
                 onOpenShare = ::openTranscriptShare,
-                onOpenCall = bot?.let {
-                    {
-                        focusManager.clearFocus()
-                        dictation.stop()
-                        showingLiveCall = true
-                    }
-                },
                 onOpenTitle = {
                     focusManager.clearFocus()
                     if (bot != null) showingProfile = true else showingPlus = true
@@ -1306,6 +1299,13 @@ private fun LoadedChat(
                         focusManager.clearFocus()
                         dictation.toggle(capturing = draft)
                     },
+                    onOpenCall = bot?.let {
+                        {
+                            focusManager.clearFocus()
+                            dictation.stop()
+                            showingLiveCall = true
+                        }
+                    },
                     onSend = { submit() },
                     onStopResponse = if (bot != null && (chat.busy || !streaming.isNullOrEmpty() || !reasoning.isNullOrEmpty())) {
                         { onAction(ChatActionId.INTERRUPT) }
@@ -1432,7 +1432,6 @@ private fun ChatHeader(
     onBack: () -> Unit,
     onAction: (ChatActionId) -> Unit,
     onOpenShare: () -> Unit,
-    onOpenCall: (() -> Unit)?,
     onOpenTitle: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1452,13 +1451,6 @@ private fun ChatHeader(
                 ThreadPickerTitle(chat, face, onOpenThreads, Modifier.weight(1f))
             } else {
                 BotIdentity(chat, face, onOpenTitle, Modifier.weight(1f))
-            }
-            if (onOpenCall != null) {
-                HeaderIconButton(
-                    painter = R.drawable.ic_studio_phone,
-                    contentDescription = "Start call",
-                    onClick = onOpenCall,
-                )
             }
             Box {
                 HeaderIconButton(
@@ -1968,7 +1960,6 @@ private fun ChatActionIcon(id: ChatActionId, tint: Color) {
     }
 }
 
-/** A round + and a pill with the send button inside it. */
 @Composable
 private fun Composer(
     modifier: Modifier = Modifier,
@@ -1985,6 +1976,7 @@ private fun Composer(
     onTogglePlus: () -> Unit,
     onDraftChange: (String) -> Unit,
     onToggleDictation: () -> Unit,
+    onOpenCall: (() -> Unit)?,
     onSend: () -> Unit,
     onStopResponse: (() -> Unit)?,
     onCloseHud: () -> Unit,
@@ -2011,7 +2003,7 @@ private fun Composer(
     val inFlight = preparing || sending
     val palette = studioPalette()
     val composerFill = studioRaised(palette)
-    val composerShape = CircleShape
+    val composerShape = RoundedCornerShape(28.dp)
     // Held as the state rather than unwrapped with `by`: read inside the layer
     // block, the turn is a new frame, not a new composition of the composer.
     val turn = animateFloatAsState(
@@ -2135,23 +2127,17 @@ private fun Composer(
                 .padding(4.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
-            TouchTarget(
+            ComposerButton(
                 onClick = onTogglePlus,
-                contentDescription = if (plusOpen) "Close attachments" else "Add attachment",
+                label = if (plusOpen) "Close attachments" else "Add attachment",
+                fill = if (plusOpen) palette.ink else palette.line,
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .background(if (plusOpen) palette.ink else palette.wash, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_studio_plus),
-                        contentDescription = null,
-                        tint = if (plusOpen) palette.canvas else palette.ink,
-                        modifier = Modifier.size(21.dp).graphicsLayer { rotationZ = turn.value },
-                    )
-                }
+                Icon(
+                    painter = painterResource(R.drawable.ic_studio_plus),
+                    contentDescription = null,
+                    tint = if (plusOpen) palette.canvas else palette.sub,
+                    modifier = Modifier.size(21.dp).graphicsLayer { rotationZ = turn.value },
+                )
             }
 
             Box(
@@ -2208,65 +2194,69 @@ private fun Composer(
                 )
             }
 
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (!canSend || dictationListening) TouchTarget(
+            if (onOpenCall != null || !canSend || dictationListening) {
+                ComposerButton(
                     onClick = onToggleDictation,
-                    contentDescription = if (dictationListening) {
-                        "Stop dictation"
-                    } else {
-                        "Start dictation"
-                    },
+                    label = if (dictationListening) "Stop dictation" else "Start dictation",
+                    fill = if (dictationListening) palette.error else palette.line,
                 ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_mic),
+                        contentDescription = null,
+                        tint = if (dictationListening) palette.danger else palette.sub,
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
+            }
+
+            if (onStopResponse != null) {
+                ComposerButton(onClick = onStopResponse, label = "Stop response", fill = palette.ink) {
                     Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .background(if (dictationListening) palette.error else palette.ink, CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            painter = painterResource(
-                                if (dictationListening) R.drawable.ic_mic else R.drawable.ic_studio_audio_lines,
-                            ),
-                            contentDescription = null,
-                            tint = if (dictationListening) palette.danger else palette.canvas,
-                            modifier = Modifier.size(if (dictationListening) 19.dp else 21.dp),
-                        )
-                    }
+                        Modifier.size(12.dp)
+                            .background(palette.canvas, RoundedCornerShape(2.dp)),
+                    )
                 }
+            }
 
-                if (onStopResponse != null) {
-                    TouchTarget(onClick = onStopResponse, contentDescription = "Stop response") {
-                        Box(
-                            modifier = Modifier.size(48.dp).background(palette.ink, CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Box(
-                                Modifier.size(12.dp)
-                                    .background(palette.canvas, RoundedCornerShape(2.dp)),
-                            )
-                        }
-                    }
+            if (canSend) {
+                ComposerButton(onClick = onSend, label = "Send message", fill = palette.ink) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_studio_arrow_up),
+                        contentDescription = null,
+                        tint = palette.canvas,
+                        modifier = Modifier.size(21.dp),
+                    )
                 }
-
-                if (canSend) {
-                    TouchTarget(onClick = onSend, contentDescription = "Send message") {
-                        Box(
-                            modifier = Modifier.size(48.dp).background(palette.ink, CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_studio_arrow_up),
-                                contentDescription = null,
-                                tint = palette.canvas,
-                                modifier = Modifier.size(21.dp),
-                            )
-                        }
-                    }
+            } else if (onOpenCall != null) {
+                ComposerButton(
+                    onClick = onOpenCall,
+                    label = "Start call",
+                    fill = Color(MausPalette.argb("green")),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_studio_audio_lines),
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(24.dp),
+                    )
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ComposerButton(
+    onClick: () -> Unit,
+    label: String,
+    fill: Color,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    TouchTarget(onClick = onClick, contentDescription = label) {
+        Box(
+            modifier = Modifier.size(40.dp).background(fill, CircleShape),
+            contentAlignment = Alignment.Center,
+            content = content,
+        )
     }
 }

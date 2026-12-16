@@ -2,21 +2,18 @@ package com.openmausbot.companion.ui
 
 import com.openmausbot.companion.core.APIError
 import com.openmausbot.companion.core.Bot
+import com.openmausbot.companion.core.BrowserPreview
+import com.openmausbot.companion.core.ChatTarget
 import com.openmausbot.companion.core.Session
 
-internal enum class ComputerPreview { IDLE, CONNECTING, WAITING, LIVE, LAST_FRAME, UNAVAILABLE, INVALID_FRAME, OFF, BROWSER_ONLY }
+internal enum class ComputerPreview {
+    IDLE, CONNECTING, WAITING, LIVE, LAST_FRAME, UNAVAILABLE, INVALID_FRAME, OFF,
+    BROWSER_LOADING, BROWSER_LIVE, BROWSER_CLOSED, BROWSER_UNAVAILABLE, PERMISSION_DENIED,
+}
 
-internal data class ComputerPlaceholder(val title: String, val message: String, val nextStep: String?)
+internal data class ComputerPlaceholder(val title: String, val message: String?, val nextStep: String?)
 internal data class ComputerFailure(val title: String, val message: String, val nextStep: String?, val canRetry: Boolean)
 
-/**
- * A bot's computer, watch-only — the rules behind `ios/App/ComputerView.swift`.
- *
- * The harness screenshots a working bot every few seconds and pushes the frame to
- * any client that asked for it. This is that and nothing more: no clicking, no
- * typing, no control. Watching is the useful half on a phone — you want to know
- * what it is doing, not to do it yourself on a screen the size of a playing card.
- */
 internal object ComputerPolicy {
     const val CONFIRM_TITLE = "Open live cloud desktop?"
     const val CONFIRM_MESSAGE =
@@ -38,7 +35,13 @@ internal object ComputerPolicy {
 
     fun isOff(bot: Bot): Boolean = bot.computer == "off"
 
-    fun isBrowserOnly(bot: Bot): Boolean = bot.computer == "browser"
+    fun watchesDesktop(bot: Bot): Boolean = !isOff(bot) && bot.computer != "browser"
+
+    fun conversationThread(botId: String, previous: Destination?): String? = when (previous) {
+        is Destination.Chat -> (previous.target as? ChatTarget.Bot)?.takeIf { it.botId == botId }?.threadId
+        is Destination.Thread -> previous.threadId
+        else -> null
+    }
 
     fun capabilityForBot(bot: Bot?): ComputerCapability {
         if (bot == null) {
@@ -49,11 +52,11 @@ internal object ComputerPolicy {
             )
         }
         return when (bot.computer) {
-            "off" -> ComputerCapability(ComputerPreference.OFF, "No computer", "This bot can’t use a computer.")
+            "off" -> ComputerCapability(ComputerPreference.OFF, "Off", "This bot can’t use desktop apps.")
             "browser" -> ComputerCapability(
                 ComputerPreference.BROWSER_ONLY,
-                "Browser only",
-                "The bot uses the built-in browser instead of a computer.",
+                "Off",
+                "This bot can work on web pages only.",
             )
             "cloud" -> if (bot.cloudBackend == "vps") {
                 ComputerCapability(
@@ -83,14 +86,25 @@ internal object ComputerPolicy {
         status: Session.Status,
         hasImage: Boolean,
         invalidFrame: Boolean = false,
+        browser: BrowserPreview? = null,
+        hasBrowserImage: Boolean = false,
     ): ComputerPreview = when {
         isOff(bot) -> ComputerPreview.OFF
-        isBrowserOnly(bot) -> ComputerPreview.BROWSER_ONLY
-        hasImage && (status != Session.Status.Live || isIdle(bot)) -> ComputerPreview.LAST_FRAME
-        hasImage -> ComputerPreview.LIVE
+        watchesDesktop(bot) && hasImage && status == Session.Status.Live && !isIdle(bot) ->
+            ComputerPreview.LIVE
+        status == Session.Status.Live && browser is BrowserPreview.Frame && hasBrowserImage ->
+            ComputerPreview.BROWSER_LIVE
+        watchesDesktop(bot) && hasImage -> ComputerPreview.LAST_FRAME
         status == Session.Status.Connecting -> ComputerPreview.CONNECTING
-        status != Session.Status.Live -> ComputerPreview.UNAVAILABLE
-        invalidFrame -> ComputerPreview.INVALID_FRAME
+        status != Session.Status.Live || browser == BrowserPreview.Offline -> ComputerPreview.UNAVAILABLE
+        browser == BrowserPreview.Loading -> ComputerPreview.BROWSER_LOADING
+        browser == BrowserPreview.PermissionDenied -> ComputerPreview.PERMISSION_DENIED
+        invalidFrame || browser is BrowserPreview.Frame -> ComputerPreview.INVALID_FRAME
+        !watchesDesktop(bot) -> when (browser) {
+            null -> ComputerPreview.BROWSER_LOADING
+            BrowserPreview.Closed -> ComputerPreview.BROWSER_CLOSED
+            else -> ComputerPreview.BROWSER_UNAVAILABLE
+        }
         isIdle(bot) -> ComputerPreview.IDLE
         else -> ComputerPreview.WAITING
     }
@@ -100,17 +114,32 @@ internal object ComputerPolicy {
     fun placeholder(preview: ComputerPreview, status: Session.Status): ComputerPlaceholder? = when (preview) {
         ComputerPreview.OFF -> ComputerPlaceholder(
             title = "Computer is off",
-            message = "This bot is set not to use a computer, so there is no desktop to preview.",
+            message = "This bot is set not to use a computer.",
             nextStep = "Turn on a computer for this bot in its settings on your computer if you want previews.",
         )
-        ComputerPreview.BROWSER_ONLY -> ComputerPlaceholder(
-            title = "Using the built-in browser",
-            message = "This bot is set to browser only, so it has no computer desktop to preview.",
+        ComputerPreview.BROWSER_LOADING -> ComputerPlaceholder(
+            title = "Checking for a live preview…",
+            message = null,
             nextStep = null,
         )
+        ComputerPreview.BROWSER_CLOSED -> ComputerPlaceholder(
+            title = "Nothing open to watch",
+            message = null,
+            nextStep = null,
+        )
+        ComputerPreview.BROWSER_UNAVAILABLE -> ComputerPlaceholder(
+            title = "Preview unavailable",
+            message = null,
+            nextStep = null,
+        )
+        ComputerPreview.PERMISSION_DENIED -> ComputerPlaceholder(
+            title = "This phone can’t watch the computer",
+            message = null,
+            nextStep = "Check this phone’s access in Settings → Remote access on your computer.",
+        )
         ComputerPreview.IDLE -> ComputerPlaceholder(
-            title = "Computer is idle",
-            message = "A preview appears while this bot is working.",
+            title = "No live preview",
+            message = null,
             nextStep = null,
         )
         ComputerPreview.CONNECTING -> ComputerPlaceholder(
@@ -148,7 +177,7 @@ internal object ComputerPolicy {
         ComputerPreview.INVALID_FRAME -> ComputerPlaceholder(
             title = "Preview unavailable",
             message = "This frame couldn’t be displayed. The next preview may load.",
-            nextStep = "Wait for the next preview, or try again while the bot is working.",
+            nextStep = "Wait for the next preview.",
         )
         else -> null
     }
@@ -300,17 +329,6 @@ internal object ComputerPolicy {
     }
 }
 
-/**
- * One screen watcher, acquired and released exactly once.
- *
- * Frames are hundreds of kilobytes of base64 each, so `Session` only asks for
- * them while something is watching, and it counts watchers to decide. A count
- * that drifts is the failure mode: one leaked increment leaves the stream pulling
- * screenshots forever, and one extra decrement turns them off under a screen that
- * is still open. Backgrounding does not touch the count — `Session.disconnect`
- * stops the stream and the reconnect resumes with screens still on, which is what
- * iOS does too, since `onDisappear` does not fire on a phone going to sleep.
- */
 internal class ScreenWatch(
     private val start: (String) -> Unit,
     private val stop: (String) -> Unit,

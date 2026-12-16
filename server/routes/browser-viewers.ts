@@ -22,7 +22,7 @@ import { isSameOrigin, type RequestAuth } from "../request-auth.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 import type { Upgrades } from "./upgrades.ts";
 
-const LIVE = /^\/api\/bots\/([\w-]+)\/browser\/(live|action)$/;
+const LIVE = /^\/api\/bots\/([\w-]+)\/browser\/(live|action|preview)$/;
 const STREAM = /^\/api\/bots\/([\w-]+)\/browser\/(stream|desktop)$/;
 const UPLOAD = /^\/api\/bots\/([\w-]+)\/browser\/upload$/;
 const DOWNLOAD = /^\/api\/bots\/([\w-]+)\/browser\/download\/([\w-]{1,64})$/;
@@ -45,6 +45,7 @@ export interface BrowserViewerRouteDeps {
   audience(auth: RequestAuth, threadId: string | null): Audience | null;
   /** A bot with its browser on, and the session and spec that audience's browser runs as. */
   browser(botId: string, audience: Audience): Promise<{ botId: string; session: string; spec: Spec } | Failure>;
+  preview(botId: string, audience: Audience, current: (session: string) => boolean): Promise<{ session: string; data: string; format: "jpeg" } | Failure | null>;
   /** Hosted workspaces check the member's sign-in again before a view opens. */
   authorize(req: IncomingMessage, auth: RequestAuth): Promise<Failure | null>;
   /** Whether a view opened for `session` still shows the bot's current browser to a live sign-in. */
@@ -131,6 +132,21 @@ export function createBrowserViewerRoutes(deps: BrowserViewerRouteDeps): RouteHa
     const threadId = url.searchParams.get("threadId");
     const audience = deps.audience(auth, threadId);
     if (!audience) return json(res, 404, { error: "no such conversation" });
+    if (live?.[2] === "preview") {
+      if (method !== "GET") return json(res, 405, { error: "method not allowed" });
+      const refusal = await deps.authorize(req, auth);
+      if (refusal) return json(res, refusal.status, { error: refusal.error });
+      const current = (session: string) => deps.audience(auth, threadId) === audience && deps.current(botId, session, auth, audience);
+      const picture = await deps.preview(botId, audience, current);
+      if (!picture) {
+        res.writeHead(204).end();
+        return;
+      }
+      if ("error" in picture) return json(res, picture.status, { error: picture.error });
+      if (!current(picture.session)) return json(res, 403, { error: "Browser access changed." });
+      if (picture.data.length > 3 * 1024 * 1024) return json(res, 413, { error: "Browser picture too large." });
+      return json(res, 200, { data: picture.data, format: picture.format });
+    }
     const browser = await deps.browser(botId, audience);
     if ("error" in browser) return json(res, browser.status, { error: browser.error });
     // Discovery may have awaited while the portal closed this owner's streams: never open a late replacement on the earlier authorization.

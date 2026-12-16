@@ -484,7 +484,7 @@ export const CLIENT_ALLOW: ReadonlyArray<{
   // Where a login saved from the card would fill: the host of the bot's open page, which its live view shows anyway.
   { methods: ["GET"], path: /^\/api\/bots\/[\w-]+\/sign-in-cards\/[\w-]+\/save-login$/ },
   // A member reaches only the bots shown to them.
-  { methods: ["GET"], path: /^\/api\/bots\/[\w-]+\/browser\/live$/ },
+  { methods: ["GET"], path: /^\/api\/bots\/[\w-]+\/browser\/(?:live|preview)$/ },
   { methods: ["POST"], path: /^\/api\/bots\/[\w-]+\/browser\/action$/ },
   { methods: ["GET"], path: /^\/api\/bots\/[\w-]+\/browser\/(?:stream|download\/[\w-]+)$/ },
   { methods: ["POST"], path: /^\/api\/bots\/[\w-]+\/browser\/upload$/ },
