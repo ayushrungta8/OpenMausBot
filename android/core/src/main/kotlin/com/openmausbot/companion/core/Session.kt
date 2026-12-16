@@ -124,6 +124,14 @@ class Session(
     private val _focusedMessageId = MutableStateFlow<String?>(null)
     val focusedMessageId: StateFlow<String?> = _focusedMessageId.asStateFlow()
 
+    private val quotePreviewLock = Any()
+    private val _quotePreview = MutableStateFlow<QuotePreviewState?>(null)
+    val quotePreview: StateFlow<QuotePreviewState?> = _quotePreview.asStateFlow()
+    private var quotePreviewGeneration = 0
+    private var quoteBindingCounter = 0L
+    private val _quoteBindingGeneration = MutableStateFlow(0L)
+    val quoteBindingGeneration: StateFlow<Long> = _quoteBindingGeneration.asStateFlow()
+
     private val _pairingInvite = MutableStateFlow<PairingInvite?>(null)
     val pairingInvite: StateFlow<PairingInvite?> = _pairingInvite.asStateFlow()
 
@@ -563,6 +571,7 @@ class Session(
         token = null
         rotation = CandidateRotation(emptyList())
         _state.value = CompanionState()
+        invalidateQuoteBinding()
         notificationSink.setBadge(0)
     }
 
@@ -698,6 +707,7 @@ class Session(
     }
 
     private fun configureActiveConnectionLocked(saved: Connection, storedToken: String) {
+        invalidateQuoteBinding()
         _connection.value = saved
         token = storedToken
         // A restored pairing walks the desktop's advertised priority, and it walks
@@ -1643,6 +1653,166 @@ class Session(
         }
     }
 
+    private data class QuoteClientBinding(
+        val client: CompanionClient?,
+        val generation: Long,
+    )
+
+    private fun invalidateQuoteBinding() {
+        synchronized(quotePreviewLock) {
+            quoteBindingCounter += 1
+            quotePreviewGeneration += 1
+            _quotePreview.value = null
+            _quoteBindingGeneration.value = quoteBindingCounter
+        }
+    }
+
+    private suspend fun quoteClientBinding(): QuoteClientBinding = gate.withLock {
+        synchronized(quotePreviewLock) {
+            QuoteClientBinding(client = client, generation = quoteBindingCounter)
+        }
+    }
+
+    private suspend fun quoteBindingIsCurrent(
+        binding: QuoteClientBinding,
+        requestId: Int? = null,
+    ): Boolean = gate.withLock {
+        synchronized(quotePreviewLock) {
+            binding.generation == quoteBindingCounter &&
+                client === binding.client &&
+                (requestId == null || (requestId == quotePreviewGeneration && _quotePreview.value != null))
+        }
+    }
+
+    suspend fun resolveQuote(threadId: String, messageId: String): ResolvedQuote {
+        val binding = quoteClientBinding()
+        val activeClient = binding.client ?: return ResolvedQuote.Unavailable
+        val resolved = try {
+            activeClient.quote(threadId, messageId)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Throwable) {
+            return ResolvedQuote.Unavailable
+        }
+        currentCoroutineContext().ensureActive()
+        if (!quoteBindingIsCurrent(binding)) return ResolvedQuote.Unavailable
+        return resolved
+    }
+
+    suspend fun resolveQuote(threadId: String, message: Message): ResolvedQuote? =
+        message.quote?.let { resolveQuote(threadId, message.id) }
+
+    private fun updateQuotePreview(
+        requestId: Int,
+        transform: (QuotePreviewState) -> QuotePreviewState,
+    ) {
+        synchronized(quotePreviewLock) {
+            if (requestId != quotePreviewGeneration) return
+            val current = _quotePreview.value ?: return
+            _quotePreview.value = transform(current)
+        }
+    }
+
+    private fun currentQuotePreview(requestId: Int): QuotePreviewState? =
+        synchronized(quotePreviewLock) {
+            if (requestId == quotePreviewGeneration) _quotePreview.value else null
+        }
+
+    suspend fun openQuotePreview(
+        threadId: String,
+        messageId: String,
+        quote: MessageQuote,
+        returnState: QuoteReturnState = QuoteReturnState(),
+    ): QuotePreviewState? {
+        val binding = quoteClientBinding()
+        val requestId = synchronized(quotePreviewLock) {
+            if (quoteBindingCounter != binding.generation) return null
+            quotePreviewGeneration += 1
+            _quotePreview.value = QuotePreviewState(quote = quote, returnState = returnState)
+            quotePreviewGeneration
+        }
+        val activeClient = binding.client
+        if (activeClient == null) {
+            updateQuotePreview(requestId) { it.withResolved(ResolvedQuote.Unavailable) }
+            return currentQuotePreview(requestId)
+        }
+        val resolved = try {
+            activeClient.quote(threadId, messageId)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Throwable) {
+            ResolvedQuote.Unavailable
+        }
+        currentCoroutineContext().ensureActive()
+        if (!quoteBindingIsCurrent(binding, requestId)) {
+            updateQuotePreview(requestId) { it.withResolved(ResolvedQuote.Unavailable) }
+            return currentQuotePreview(requestId)
+        }
+        val page = if (resolved is ResolvedQuote.Available) {
+            try {
+                activeClient.messagesAround(resolved.threadId, resolved.messageId)
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Throwable) {
+                null
+            }
+        } else {
+            null
+        }
+        currentCoroutineContext().ensureActive()
+        if (!quoteBindingIsCurrent(binding, requestId)) {
+            updateQuotePreview(requestId) { it.withResolved(ResolvedQuote.Unavailable) }
+            return currentQuotePreview(requestId)
+        }
+        updateQuotePreview(requestId) { pending ->
+            val resolvedState = pending.withResolved(resolved)
+            if (page != null && resolved is ResolvedQuote.Available) {
+                resolvedState.withOpeningPage(page)
+            } else {
+                resolvedState
+            }
+        }
+        return currentQuotePreview(requestId)
+    }
+
+    suspend fun loadEarlierPreview(): QuotePreviewState? {
+        val binding = quoteClientBinding()
+        val (current, requestId) = synchronized(quotePreviewLock) {
+            if (quoteBindingCounter != binding.generation) return null
+            val state = _quotePreview.value ?: return null
+            state to quotePreviewGeneration
+        }
+        val activeClient = binding.client ?: return current
+        val source = current.source ?: return current
+        if (current.loadingOlder) return current
+        val oldest = current.messages.firstOrNull()?.id ?: return current
+        updateQuotePreview(requestId) { it.copy(loadingOlder = true) }
+        val page = try {
+            activeClient.messages(source.threadId, before = oldest, limit = 50)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Throwable) {
+            null
+        }
+        currentCoroutineContext().ensureActive()
+        if (!quoteBindingIsCurrent(binding, requestId)) {
+            updateQuotePreview(requestId) { it.copy(loadingOlder = false) }
+            return currentQuotePreview(requestId)
+        }
+        updateQuotePreview(requestId) { pending ->
+            if (page != null) pending.prependPage(page).copy(loadingOlder = false)
+            else pending.copy(loadingOlder = false)
+        }
+        return currentQuotePreview(requestId)
+    }
+
+    fun closeQuotePreview(): QuoteReturnState? = synchronized(quotePreviewLock) {
+        val state = _quotePreview.value
+        quotePreviewGeneration += 1
+        _quotePreview.value = null
+        state?.returnState
+    }
+
     suspend fun open(hit: SearchHit): Chat? {
         val activeClient = client ?: return null
         return try {
@@ -2132,6 +2302,81 @@ class Session(
             activeClient.routines()
         } catch (error: Throwable) {
             if (error is kotlinx.coroutines.CancellationException) throw error
+            null
+        }
+    }
+
+    suspend fun loadAgenda(botId: String, from: String? = null, to: String? = null): AgendaResponse? {
+        val activeClient = client ?: return null
+        return try {
+            activeClient.agenda(botId, from, to)
+        } catch (error: Throwable) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            null
+        }
+    }
+
+    suspend fun saveAgendaEvent(
+        botId: String,
+        eventId: String?,
+        input: AgendaEventInput,
+        onFailure: (Throwable) -> Unit = { _actionError.value = it.message },
+    ): AgendaEvent? {
+        val activeClient = client ?: return null
+        return try {
+            if (eventId == null) {
+                activeClient.createAgendaEvent(botId, input)
+            } else {
+                activeClient.updateAgendaEvent(botId, eventId, input)
+            }
+        } catch (error: Throwable) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            onFailure(error)
+            null
+        }
+    }
+
+    suspend fun createAgendaTask(
+        botId: String,
+        input: AgendaTaskInput,
+        onFailure: (Throwable) -> Unit = { _actionError.value = it.message },
+    ): AgendaTask? {
+        val activeClient = client ?: return null
+        return try {
+            activeClient.createAgendaTask(botId, input)
+        } catch (error: Throwable) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            onFailure(error)
+            null
+        }
+    }
+
+    suspend fun updateAgendaTask(
+        botId: String,
+        taskId: String,
+        title: String? = null,
+        dueDate: String? = null,
+        clearDue: Boolean = false,
+        notes: String? = null,
+        status: String? = null,
+        listId: String = "@default",
+        onFailure: (Throwable) -> Unit = { _actionError.value = it.message },
+    ): AgendaTask? {
+        val activeClient = client ?: return null
+        return try {
+            activeClient.updateAgendaTask(
+                botId = botId,
+                taskId = taskId,
+                title = title,
+                dueDate = dueDate,
+                clearDue = clearDue,
+                notes = notes,
+                status = status,
+                listId = listId,
+            )
+        } catch (error: Throwable) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            onFailure(error)
             null
         }
     }

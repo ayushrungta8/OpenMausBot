@@ -1,13 +1,17 @@
 package com.openmausbot.companion.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -16,16 +20,25 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.openmausbot.companion.R
 import com.openmausbot.companion.audio.LiveMediaView
 import com.openmausbot.companion.core.APIError
 import com.openmausbot.companion.core.Bot
+import com.openmausbot.companion.core.Chat
 import com.openmausbot.companion.core.LiveCall
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -131,32 +144,88 @@ internal fun LiveCallScreen(bot: Bot, onDismiss: () -> Unit) {
 
     LaunchedEffect(Unit) { start() }
 
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        title = { Text("Live with ${bot.name}") },
-        text = {
-            if (starting) {
-                val dialogView = LocalView.current
-                DisposableEffect(dialogView) {
-                    val previous = dialogView.keepScreenOn
-                    dialogView.keepScreenOn = true
-                    onDispose { dialogView.keepScreenOn = previous }
-                }
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = false,
+        ),
+    ) {
+        StudioDialogBars()
+        if (starting) {
+            val dialogView = LocalView.current
+            DisposableEffect(dialogView) {
+                val previous = dialogView.keepScreenOn
+                dialogView.keepScreenOn = true
+                onDispose { dialogView.keepScreenOn = previous }
             }
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        }
+        val palette = studioPalette()
+        val avatarSize = if (LocalDensity.current.fontScale >= 1.5f) 112.dp else 138.dp
+        val statusText = when {
+            error != null -> error.orEmpty()
+            connected -> if (muted) "Microphone muted" else "Live"
+            else -> "Connecting…"
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(palette.canvas)
+                .systemBarsPadding(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp, vertical = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+            ) {
+                BotAvatar(
+                    bot = bot,
+                    size = avatarSize,
+                    state = if (connected) MausState.HAPPY else MausState.forChat(Chat.BotChat(bot), null),
+                    contentDescription = "${bot.name} avatar",
+                )
                 Text(
-                    when {
-                        error != null -> error.orEmpty()
-                        connected -> if (muted) "Microphone muted" else "Live"
-                        starting -> "Connecting…"
-                        else -> "Connecting…"
-                    },
+                    text = bot.name,
+                    color = palette.ink,
+                    fontSize = 31.sp,
+                    lineHeight = 37.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = (-0.9).sp,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    text = statusText,
+                    color = if (error != null) palette.danger else palette.sub,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    textAlign = TextAlign.Center,
                 )
                 if (connected && heard.isNotEmpty()) {
-                    Text("You: $heard", style = MaterialTheme.typography.bodyMedium, maxLines = 3)
+                    Text(
+                        text = "You: $heard",
+                        color = palette.ink,
+                        fontSize = 15.sp,
+                        lineHeight = 21.sp,
+                        textAlign = TextAlign.Center,
+                        maxLines = 3,
+                    )
                 }
                 if (connected && said.isNotEmpty()) {
-                    Text("${bot.name}: $said", style = MaterialTheme.typography.bodyMedium, maxLines = 4)
+                    Text(
+                        text = "${bot.name}: $said",
+                        color = palette.ink,
+                        fontSize = 15.sp,
+                        lineHeight = 21.sp,
+                        textAlign = TextAlign.Center,
+                        maxLines = 4,
+                    )
                 }
                 provider?.let { selected ->
                     AndroidView(
@@ -195,23 +264,51 @@ internal fun LiveCallScreen(bot: Bot, onDismiss: () -> Unit) {
                     )
                 }
             }
-        },
-        confirmButton = {
-            if (starting) {
-                Button(onClick = onDismiss) { Text("Hang up") }
-            } else {
-                Button(onClick = ::start) { Text("Try again") }
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                when {
+                    connected -> {
+                        CallPillButton(
+                            label = if (muted) "Unmute" else "Mute",
+                            icon = if (muted) R.drawable.ic_volume_off else R.drawable.ic_mic,
+                            onClick = {
+                                muted = !muted
+                                view?.mute(muted)
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        CallPillButton(
+                            label = "Hang up",
+                            onClick = onDismiss,
+                            negative = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    starting -> CallPillButton(
+                        label = "Hang up",
+                        onClick = onDismiss,
+                        negative = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    else -> {
+                        CallPillButton(
+                            label = "Close",
+                            onClick = onDismiss,
+                            modifier = Modifier.weight(1f),
+                        )
+                        CallPillButton(
+                            label = "Try again",
+                            onClick = ::start,
+                            solid = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
             }
-        },
-        dismissButton = {
-            if (connected) {
-                TextButton(onClick = {
-                    muted = !muted
-                    view?.mute(muted)
-                }) { Text(if (muted) "Unmute" else "Mute") }
-            } else if (!starting) {
-                TextButton(onClick = onDismiss) { Text("Close") }
-            }
-        },
-    )
+        }
+    }
 }

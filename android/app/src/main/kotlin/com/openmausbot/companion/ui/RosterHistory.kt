@@ -5,25 +5,29 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
@@ -36,8 +40,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.openmausbot.companion.core.Chat
 import com.openmausbot.companion.core.ChatTarget
 import com.openmausbot.companion.core.CompanionState
+import com.openmausbot.companion.core.chat
+import com.openmausbot.companion.core.chatSummary
 import com.openmausbot.companion.core.displayTitle
 import com.openmausbot.companion.core.isArchived
 import com.openmausbot.companion.core.listStamp
@@ -57,6 +64,7 @@ internal fun CompanionState.recentBotThreads(): List<HistoryThread> =
         .flatMap { bot ->
             bot.threadGroups(queuedThreadIds = queuedThreadIds).asSequence()
                 .flatMap { it.tasks.asSequence() }
+                .filter { it.routineRunId == null }
                 // The thread picker keeps the active thread reachable after archive.
                 .filterNot { it.isArchived }
                 .mapNotNull { task ->
@@ -75,51 +83,50 @@ internal fun CompanionState.recentBotThreads(): List<HistoryThread> =
         .sortedByDescending { it.lastActivity }
         .toList()
 
-private const val COLLAPSED_HISTORY_SIZE = 3
-private val HistoryOverlap = 25.dp
-
-internal fun LazyListScope.rosterHistory(
-    threads: List<HistoryThread>,
-    expanded: Boolean,
-    onExpand: () -> Unit,
-    preview: (ChatTarget.Bot) -> String,
-    onOpen: (ChatTarget.Bot) -> Unit,
-) {
-    if (threads.isEmpty()) return
-    item(key = "history-heading") {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 22.dp, end = 14.dp, top = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                "History",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f),
-            )
-            if (threads.size > COLLAPSED_HISTORY_SIZE || expanded) {
-                TextButton(onClick = onExpand) { Text(if (expanded) "Show less" else "View all") }
-            }
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun HistorySheet(onOpen: (Chat) -> Unit, onDismiss: () -> Unit) {
+    val environment = LocalCompanion.current
+    val session = environment.session
+    val state by session.state.collectAsState()
+    val activityDetail by environment.chatPreferences.activityDetail.collectAsState()
+    val threads = remember(state, activityDetail) { state.recentBotThreads() }
+    val previews = remember(state, activityDetail, threads) {
+        threads.associate { thread ->
+            thread.target to state.chatSummary(thread.target, activityDetail)?.preview.orEmpty()
         }
     }
-    if (expanded) {
-        items(threads, key = { "history-${it.target.botId}-${it.target.threadId}" }) { thread ->
-            HistoryCard(thread, preview(thread.target), onOpen = { onOpen(thread.target) })
-        }
-    } else {
-        item(key = "history-stack") {
-            val visible = threads.take(COLLAPSED_HISTORY_SIZE)
-            Column(
-                modifier = Modifier.padding(bottom = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(-HistoryOverlap),
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        Column {
+            Text(
+                text = "History",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+            )
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                contentPadding = PaddingValues(bottom = 24.dp),
             ) {
-                visible.forEachIndexed { index, thread ->
-                    val depth = visible.lastIndex - index
+                if (threads.isEmpty()) {
+                    item(key = "empty") {
+                        EmptyState(
+                            title = "No history yet",
+                            description = "Threads you open appear here.",
+                            modifier = Modifier.padding(top = 24.dp),
+                        )
+                    }
+                }
+                items(threads, key = { "${it.target.botId}-${it.target.threadId}" }) { thread ->
                     HistoryCard(
                         thread = thread,
-                        preview = if (depth == 0) preview(thread.target) else "",
-                        stackDepth = depth,
-                        onOpen = { onOpen(thread.target) },
+                        preview = previews[thread.target].orEmpty(),
+                        onOpen = {
+                            session.state.value.chat(thread.target)?.let(onOpen)
+                        },
                     )
                 }
             }
@@ -131,7 +138,6 @@ internal fun LazyListScope.rosterHistory(
 private fun HistoryCard(
     thread: HistoryThread,
     preview: String,
-    stackDepth: Int? = null,
     onOpen: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -142,21 +148,10 @@ private fun HistoryCard(
     val stamp = RelativeStamp.list(thread.lastActivity, System.currentTimeMillis())
     val largeText = LocalDensity.current.fontScale >= 1.5f
     val snippet = remember(preview) { plainRosterPreview(preview) }
-    val depth = stackDepth ?: 0
-    val tucked = depth > 0
-    val sideInset = 20.dp + 4.dp * depth
-    val base = when (depth) {
-        0 -> colors.surfaceContainer
-        1 -> colors.surfaceContainerLow
-        else -> colors.surfaceContainerLowest
-    }
+    val base = colors.surfaceContainer
     Column(
         modifier = Modifier.fillMaxWidth()
-            .padding(
-                horizontal = sideInset,
-                vertical = if (stackDepth == null) 4.dp else 0.dp,
-            )
-            .shadow(if (stackDepth == null) 0.dp else 5.dp, shape, clip = false)
+            .padding(horizontal = 20.dp, vertical = 4.dp)
             .clip(shape)
             .background(
                 Brush.linearGradient(
@@ -173,12 +168,7 @@ private fun HistoryCard(
                     .filter(String::isNotBlank)
                     .joinToString(", ")
             }
-            .padding(
-                start = 17.dp,
-                end = 17.dp,
-                top = 13.dp,
-                bottom = if (tucked) HistoryOverlap + 9.dp else 15.dp,
-            ),
+            .padding(start = 17.dp, end = 17.dp, top = 13.dp, bottom = 15.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Row(
@@ -207,11 +197,7 @@ private fun HistoryCard(
             thread.title,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
-            maxLines = when {
-                largeText -> 3
-                tucked -> 1
-                else -> 2
-            },
+            maxLines = if (largeText) 3 else 2,
             overflow = TextOverflow.Ellipsis,
         )
         if (snippet.isNotBlank()) {

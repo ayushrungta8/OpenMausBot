@@ -4,28 +4,17 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -44,6 +33,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.openmausbot.companion.R
 import com.openmausbot.companion.core.Connection
 import com.openmausbot.companion.core.PairingInvite
 import com.openmausbot.companion.core.PairingRouteError
@@ -279,114 +269,121 @@ fun PairingScreen(onCancel: () -> Unit) {
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .imePadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(24.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
+    SettingsStudioPage(modifier = Modifier.imePadding()) {
+        StudioHeader(
+            title = "Pair with a computer",
+            onBack = if (!pairing) onCancel else null,
+            trailing = {
+                // The way back out, which the first run needs and which iOS puts in
+                // the same place. Refused while a redemption is in flight, because a
+                // credential that may already have reached the computer must not be
+                // abandoned halfway (§6) — the port of `.disabled(!allowsNavigation)`.
+                SettingsStudioQuietButton(
+                    text = "Not now",
+                    onClick = onCancel,
+                    enabled = !pairing,
+                )
+            },
+        )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = SettingsStudioGutter)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text(
-                text = "Pair with a computer",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f),
-            )
-            // The way back out, which the first run needs and which iOS puts in
-            // the same place. Refused while a redemption is in flight, because a
-            // credential that may already have reached the computer must not be
-            // abandoned halfway (§6) — the port of `.disabled(!allowsNavigation)`.
-            TextButton(onClick = onCancel, enabled = !pairing) { Text("Not now") }
-        }
-
-        val selected = pending
-        if (selected != null) {
-            CodeSection(
-                confirmation = PairingConfirmation.of(selected, secrets),
-                code = code,
-                onCodeChange = { value ->
-                    val normalized = value.uppercase(java.util.Locale.ROOT)
-                        .filter { it in 'A'..'Z' || it in '0'..'9' }.take(12)
-                    code = normalized
-                    secrets.setCode(selected.handle, normalized)
-                },
-                pairing = pairing,
-                onSubmit = { credential ->
-                    haptics.play(HapticCue.SELECT)
-                    submit(selected.connection, credential, selected.fromScan)
-                },
-                onCancel = {
-                    haptics.play(HapticCue.SELECT)
-                    clearConfirmation()
-                },
-            )
-        } else {
-            SetupSection(onScan = {
-                haptics.play(HapticCue.SELECT)
-                failure = null
-                showingScanner = true
-            })
-            OtherWaysSection(
-                expanded = showingOtherWays,
-                onToggle = {
-                    haptics.play(HapticCue.SELECT)
-                    showingOtherWays = !showingOtherWays
-                },
-            ) {
-                DiscoverySection(
-                    discovery = discovery,
-                    searchedLongEnough = searchedLongEnough,
-                    onChoose = { service ->
+            val selected = pending
+            if (selected != null) {
+                CodeSection(
+                    confirmation = PairingConfirmation.of(selected, secrets),
+                    code = code,
+                    onCodeChange = { value ->
+                        val normalized = value.uppercase(java.util.Locale.ROOT)
+                            .filter { it in 'A'..'Z' || it in '0'..'9' }.take(12)
+                        code = normalized
+                        secrets.setCode(selected.handle, normalized)
+                    },
+                    pairing = pairing,
+                    onSubmit = { credential ->
                         haptics.play(HapticCue.SELECT)
-                        failure = null
-                        val connection = service.toConnection()
-                        if (connection == null) {
-                            failure = "That computer did not answer with an address. " +
-                                "Enter the address shown in Phone settings instead."
-                        } else {
-                            openPending(connection, fromScan = false)
-                        }
+                        submit(selected.connection, credential, selected.fromScan)
+                    },
+                    onCancel = {
+                        haptics.play(HapticCue.SELECT)
+                        clearConfirmation()
                     },
                 )
-                // Next to the list it makes empty, and only once the search it
-                // describes is the thing on screen.
-                if (permissionSnapshot.discoveryNeedsRequest) {
-                    Text(
-                        text = "Searching this network needs " +
-                            "${permissionSnapshot.missingDiscovery.joinToString()}, which is " +
-                            "still off. The QR code and the address below work without it.",
-                        fontSize = 13.sp,
-                        color = secondaryTint,
+            } else {
+                SetupSection(showHero = !showingOtherWays, onScan = {
+                    haptics.play(HapticCue.SELECT)
+                    failure = null
+                    showingScanner = true
+                })
+                OtherWaysSection(
+                    expanded = showingOtherWays,
+                    onToggle = {
+                        haptics.play(HapticCue.SELECT)
+                        showingOtherWays = !showingOtherWays
+                    },
+                ) {
+                    DiscoverySection(
+                        discovery = discovery,
+                        searchedLongEnough = searchedLongEnough,
+                        onChoose = { service ->
+                            haptics.play(HapticCue.SELECT)
+                            failure = null
+                            val connection = service.toConnection()
+                            if (connection == null) {
+                                failure = "That computer did not answer with an address. " +
+                                    "Enter the address shown in Phone settings instead."
+                            } else {
+                                openPending(connection, fromScan = false)
+                            }
+                        },
+                    )
+                    // Next to the list it makes empty, and only once the search it
+                    // describes is the thing on screen.
+                    if (permissionSnapshot.discoveryNeedsRequest) {
+                        SettingsStudioFootnote(
+                            text = "Searching this network needs " +
+                                "${permissionSnapshot.missingDiscovery.joinToString()}, which is " +
+                                "still off. The QR code and the address below work without it.",
+                        )
+                    }
+                    ManualSection(
+                        address = manualAddress,
+                        error = failure?.takeIf { it == AddressEdit.INVALID },
+                        onAddressChange = {
+                            manualAddress = it
+                            if (failure == AddressEdit.INVALID) failure = null
+                        },
+                        onContinue = {
+                            haptics.play(HapticCue.SELECT)
+                            failure = null
+                            val connection = Connection.parse(manualAddress)
+                            if (connection == null) {
+                                failure = AddressEdit.INVALID
+                            } else {
+                                openPending(connection, fromScan = false)
+                            }
+                        },
                     )
                 }
-                ManualSection(
-                    address = manualAddress,
-                    error = failure?.takeIf { it == AddressEdit.INVALID },
-                    onAddressChange = {
-                        manualAddress = it
-                        if (failure == AddressEdit.INVALID) failure = null
-                    },
-                    onContinue = {
-                        haptics.play(HapticCue.SELECT)
-                        failure = null
-                        val connection = Connection.parse(manualAddress)
-                        if (connection == null) {
-                            failure = AddressEdit.INVALID
-                        } else {
-                            openPending(connection, fromScan = false)
-                        }
-                    },
+                SettingsStudioFootnote(
+                    text = "Scan the QR code, check the computer name, and confirm. The address and " +
+                        "one-time credential are filled securely for you.",
                 )
             }
-        }
 
-        failure?.takeUnless { it == AddressEdit.INVALID && selected == null && showingOtherWays }?.let {
-            Text(text = it, color = MaterialTheme.colorScheme.error, fontSize = 14.sp)
+            failure?.takeUnless { it == AddressEdit.INVALID && selected == null && showingOtherWays }?.let {
+                SettingsStudioNotice(
+                    text = it,
+                    error = true,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
         }
     }
 }
@@ -403,31 +400,19 @@ private fun OtherWaysSection(
     onToggle: () -> Unit,
     content: @Composable () -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        TextButton(onClick = onToggle, modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Other ways to connect",
-                    modifier = Modifier.weight(1f),
-                    textAlign = TextAlign.Start,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Icon(
-                    imageVector = if (expanded) {
-                        Icons.Filled.KeyboardArrowUp
-                    } else {
-                        Icons.Filled.KeyboardArrowDown
-                    },
-                    contentDescription = null,
-                )
-            }
-        }
-        if (expanded) {
-            Column(verticalArrangement = Arrangement.spacedBy(24.dp)) { content() }
-        }
+    SettingsStudioRow(
+        icon = R.drawable.visual_settings_link,
+        tone = StudioTone.BLUE,
+        title = "Other ways to connect",
+        expanded = expanded,
+        onClick = onToggle,
+    )
+    if (expanded) {
+        Column(
+            modifier = Modifier.padding(bottom = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            content = { content() },
+        )
     }
 }
 
@@ -448,20 +433,30 @@ internal fun pairingFailureDisposition(
 }
 
 @Composable
-private fun SetupSection(onScan: () -> Unit) {
-    SectionCard(title = "On your computer") {
-        Text("1.  Open OpenMausBot → Settings → Phone", fontSize = 15.sp)
-        Text("2.  Choose Set up a phone", fontSize = 15.sp)
-        Button(onClick = onScan, modifier = Modifier.fillMaxWidth()) {
-            Text("Scan QR Code")
-        }
-        Text(
-            text = "Scan the QR code, check the computer name, and confirm. The address and " +
-                "one-time credential are filled securely for you.",
-            fontSize = 13.sp,
-            color = secondaryTint,
+private fun SetupSection(showHero: Boolean, onScan: () -> Unit) {
+    val palette = studioPalette()
+    if (showHero) {
+        SettingsStudioHero(
+            icon = R.drawable.visual_settings_laptop,
+            tone = StudioTone.VIOLET,
+            title = "Connect to OpenMaus",
+            subtitle = "Open Pair phone on your computer.",
         )
     }
+    SettingsStudioSectionLabel("On your computer")
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text("1.  Open OpenMausBot → Settings → Phone", color = palette.ink, fontSize = 15.sp, lineHeight = 20.sp)
+        Text("2.  Choose Set up a phone", color = palette.ink, fontSize = 15.sp, lineHeight = 20.sp)
+    }
+    SettingsStudioRow(
+        icon = R.drawable.visual_settings_qr_code,
+        tone = StudioTone.VIOLET,
+        title = "Scan QR Code",
+        onClick = onScan,
+    )
 }
 
 @Composable
@@ -470,54 +465,59 @@ private fun DiscoverySection(
     searchedLongEnough: Boolean,
     onChoose: (DiscoveredService) -> Unit,
 ) {
+    val palette = studioPalette()
     val active = discovery as? DiscoveryState.Active
-    SectionCard(title = "On this network") {
-        val problem = active?.failure
-        when {
-            problem != null -> Text(problem, fontSize = 13.sp, color = secondaryTint)
+    SettingsStudioSectionLabel("On this network".uppercase())
+    val problem = active?.failure
+    when {
+        problem != null -> SettingsStudioFootnote(problem)
 
-            active == null || active.found.isEmpty() -> {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                    Text("Looking…", color = secondaryTint, fontSize = 15.sp)
-                }
-                if (searchedLongEnough) {
-                    // NSD is multicast: it does not cross subnets, and guest
-                    // networks usually block it between clients even within one.
-                    // Different Wi-Fi on the two devices is by far the most
-                    // common reason this list stays empty.
-                    Text(
-                        text = "Nothing found yet. Check that this phone and your computer are on " +
-                            "the same Wi-Fi network — a guest network often blocks them from seeing " +
-                            "each other. You can always enter the address below instead.",
-                        fontSize = 13.sp,
-                        color = secondaryTint,
-                    )
-                    // The honest answer when a network refuses to cooperate.
-                    Text(
-                        text = "If it never appears, install Tailscale on both and sign in to the " +
-                            "same account — Phone settings will then show a name ending in " +
-                            ".ts.net to enter below.",
-                        fontSize = 13.sp,
-                        color = secondaryTint,
-                    )
-                }
-            }
-
-            else -> Unit
-        }
-
-        active?.found?.forEach { service ->
-            TextButton(
-                onClick = { onChoose(service) },
-                modifier = Modifier.fillMaxWidth(),
+        active == null || active.found.isEmpty() -> {
+            Row(
+                modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(13.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(service.name, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Start)
+                SettingsStudioTile(icon = R.drawable.visual_settings_laptop, tone = StudioTone.MINT)
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                Text(
+                    text = "Looking…",
+                    color = palette.sub,
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            if (searchedLongEnough) {
+                // NSD is multicast: it does not cross subnets, and guest
+                // networks usually block it between clients even within one.
+                // Different Wi-Fi on the two devices is by far the most
+                // common reason this list stays empty.
+                SettingsStudioFootnote(
+                    text = "Nothing found yet. Check that this phone and your computer are on " +
+                        "the same Wi-Fi network — a guest network often blocks them from seeing " +
+                        "each other. You can always enter the address below instead.",
+                )
+                // The honest answer when a network refuses to cooperate.
+                SettingsStudioFootnote(
+                    text = "If it never appears, install Tailscale on both and sign in to the " +
+                        "same account — Phone settings will then show a name ending in " +
+                        ".ts.net to enter below.",
+                )
             }
         }
+
+        else -> Unit
+    }
+
+    active?.found?.forEach { service ->
+        SettingsStudioRow(
+            icon = R.drawable.visual_settings_laptop,
+            tone = StudioTone.MINT,
+            title = service.name,
+            subtitle = "On this network",
+            onClick = { onChoose(service) },
+        )
     }
 }
 
@@ -528,33 +528,27 @@ private fun ManualSection(
     onAddressChange: (String) -> Unit,
     onContinue: () -> Unit,
 ) {
-    SectionCard(title = "Or enter the address") {
-        OutlinedTextField(
-            value = address,
-            onValueChange = onAddressChange,
-            label = { Text("Computer address") },
-            shape = SettingsFieldShape,
-            isError = error != null,
-            supportingText = error?.let { message -> { Text(message) } },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Button(
-            onClick = onContinue,
-            enabled = address.isNotBlank(),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text("Continue")
-        }
-        Text(
-            text = "Whatever Phone settings on your computer shows — a secure https:// " +
-                "address, an address on this network, or a Tailscale name like " +
-                "macbook.tail1234.ts.net:8810.",
-            fontSize = 13.sp,
-            color = secondaryTint,
-        )
-    }
+    SettingsStudioSectionLabel("Or enter the address")
+    SettingsStudioField(
+        value = address,
+        onValueChange = onAddressChange,
+        label = "Computer address",
+        isError = error != null,
+        supportingText = error,
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+    )
+    SettingsStudioPrimaryButton(
+        text = "Continue",
+        onClick = onContinue,
+        enabled = address.isNotBlank(),
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+    )
+    SettingsStudioFootnote(
+        text = "Whatever Phone settings on your computer shows — a secure https:// " +
+            "address, an address on this network, or a Tailscale name like " +
+            "macbook.tail1234.ts.net:8810.",
+    )
 }
 
 @Composable
@@ -566,86 +560,64 @@ private fun CodeSection(
     onSubmit: (String) -> Unit,
     onCancel: () -> Unit,
 ) {
-    SectionCard(title = "Confirm computer") {
-        // Name and address sit above the branch, as they do in `PairingView.swift`:
-        // the user is confirming which computer at which address, and that is the
-        // same question whether the credential came from a QR code or the six
-        // digits are about to be typed.
-        Text(confirmation.name, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text("Address", color = secondaryTint, style = MaterialTheme.typography.labelMedium)
-            Text(confirmation.address, style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace)
-        }
-        Text(confirmation.notice, fontSize = 13.sp, color = secondaryTint)
+    SettingsStudioSectionLabel("Confirm computer")
+    SettingsStudioRow(
+        icon = R.drawable.visual_settings_laptop,
+        tone = StudioTone.MINT,
+        title = confirmation.name,
+        showChevron = false,
+    )
+    SettingsStudioRow(
+        icon = R.drawable.visual_settings_link,
+        tone = StudioTone.BLUE,
+        title = "Address",
+        subtitle = confirmation.address,
+        showChevron = false,
+    )
+    SettingsStudioFootnote(confirmation.notice)
 
-        when (val step = confirmation.step) {
-            is PairingConfirmation.Step.Confirm -> Button(
-                onClick = { onSubmit(step.credential) },
-                enabled = !pairing,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                if (pairing) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                } else {
-                    Text("Pair with this computer", textAlign = TextAlign.Center)
-                }
-            }
-
-            PairingConfirmation.Step.EnterCode -> {
-                OutlinedTextField(
-                    value = code,
-                    shape = SettingsFieldShape,
-                    label = { Text("Pairing code") },
-                    onValueChange = onCodeChange,
-                    placeholder = { Text("6-digit or ABCD-EFGH-JKLM code") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(
-                        fontFamily = FontFamily.Monospace,
-                        textAlign = TextAlign.Center,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Button(
-                    onClick = { onSubmit(code) },
-                    enabled = PairingInvite.isPairingCode(code) && !pairing,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    if (pairing) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                        )
-                    } else {
-                        Text("Connect")
-                    }
-                }
-            }
-
-            // The app was restarted between the scan and the confirmation. The
-            // token may already have reached the computer, and §6 is absolute
-            // about never sending one twice, so there is nothing to retry here —
-            // only the computer's name and address, and the way back.
-            PairingConfirmation.Step.Rescan -> Unit
-        }
-
-        OutlinedButton(onClick = onCancel, enabled = !pairing, modifier = Modifier.fillMaxWidth()) {
-            Text("Choose a different computer", textAlign = TextAlign.Center)
-        }
-    }
-}
-
-@Composable
-private fun SectionCard(title: String, content: @Composable () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(
-            text = title.uppercase(),
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = secondaryTint,
+    when (val step = confirmation.step) {
+        is PairingConfirmation.Step.Confirm -> SettingsStudioPrimaryButton(
+            text = "Pair with this computer",
+            onClick = { onSubmit(step.credential) },
+            enabled = !pairing,
+            loading = pairing,
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
         )
-        HorizontalDivider()
-        Spacer(Modifier.height(2.dp))
-        content()
+
+        PairingConfirmation.Step.EnterCode -> {
+            SettingsStudioField(
+                value = code,
+                onValueChange = onCodeChange,
+                label = "Pairing code",
+                placeholder = "6-digit or ABCD-EFGH-JKLM code",
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
+                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                    fontFamily = FontFamily.Monospace,
+                    textAlign = TextAlign.Center,
+                ),
+            )
+            SettingsStudioPrimaryButton(
+                text = "Connect",
+                onClick = { onSubmit(code) },
+                enabled = PairingInvite.isPairingCode(code) && !pairing,
+                loading = pairing,
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            )
+        }
+
+        // The app was restarted between the scan and the confirmation. The
+        // token may already have reached the computer, and §6 is absolute
+        // about never sending one twice, so there is nothing to retry here —
+        // only the computer's name and address, and the way back.
+        PairingConfirmation.Step.Rescan -> Unit
     }
+
+    SettingsStudioQuietButton(
+        text = "Choose a different computer",
+        onClick = onCancel,
+        enabled = !pairing,
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+    )
 }

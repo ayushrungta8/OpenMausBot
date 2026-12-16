@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -53,7 +52,9 @@ internal fun BotThreadRow(
      * it, so the row derives it here rather than parsing activity. */
     queued: Boolean = false,
     titleMaxLines: Int = 2,
+    main: Boolean = false,
 ) {
+    val palette = studioPalette()
     val runtime = task.runtimeLabel(queued)
     val snoozed = task.isSnoozed(now)
     val dimmed = (task.isClosed || task.isArchived || snoozed) && runtime == null && task.unread != true
@@ -78,8 +79,8 @@ internal fun BotThreadRow(
             Text(
                 text = task.displayTitle,
                 fontSize = 16.sp,
-                fontWeight = if (task.unread == true) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (dimmed) secondaryTint else MaterialTheme.colorScheme.onSurface,
+                fontWeight = if (task.unread == true) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (dimmed) palette.sub else palette.ink,
                 maxLines = titleMaxLines,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -91,10 +92,10 @@ internal fun BotThreadRow(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             color = when (runtime) {
-                                "Waiting on you" -> MaterialTheme.colorScheme.error
-                                "Waiting on teammate" -> secondaryTint
-                                "Queued" -> secondaryTint
-                                else -> MaterialTheme.colorScheme.primary
+                                "Waiting on you" -> palette.amber
+                                "Waiting on teammate" -> palette.sub
+                                "Queued" -> palette.sub
+                                else -> palette.aqua
                             },
                         )
                     }
@@ -103,12 +104,13 @@ internal fun BotThreadRow(
                             "Unread",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = palette.violet,
                         )
                     }
                 }
             }
             val byline = listOfNotNull(
+                "Main".takeIf { main },
                 RelativeStamp.updated(task.listStamp).takeIf { it.isNotEmpty() },
                 "Pinned".takeIf { task.pinned == true },
                 task.bylineLabel(now),
@@ -117,7 +119,7 @@ internal fun BotThreadRow(
                 Text(
                     byline,
                     fontSize = 12.sp,
-                    color = secondaryTint,
+                    color = palette.sub,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -127,7 +129,7 @@ internal fun BotThreadRow(
             Icon(
                 Icons.Filled.CheckCircle,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
+                tint = palette.ink,
                 modifier = Modifier.size(20.dp),
             )
         }

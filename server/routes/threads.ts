@@ -33,6 +33,7 @@ import type { queuedSteerSnapshot } from "../steer-queue.ts";
 import type { BotRecord, GroupRecord, Message, Store } from "../store.ts";
 import { answerAsleep, backgroundWhileAsleep } from "../cloud-power.ts";
 import { heldTail } from "../host/snapshot-tail.ts";
+import { quoteAuthorOf } from "../host/turn-quotes.ts";
 import { createJobRoutes } from "./jobs.ts";
 import { PASS, type RouteContext, type RouteHandler } from "./table.ts";
 
@@ -70,6 +71,8 @@ export interface ThreadRouteDeps {
   botComputerControlSnapshot(botId: string): ReturnType<ComputerControl["snapshot"]>;
   messageFileRootsForThread(senderId: string, threadId: string): string[];
   viewerFor(auth: RequestAuth): Viewer;
+  /** The sender id the viewer's own room lines carry, or null where no line is labelled (workspace-people.ts). */
+  senderFor?(auth: RequestAuth): string | null;
   /** A room's unread mark as this person has read it (a Team Cloud); the room as it is anywhere else. */
   groupFor?(auth: RequestAuth, group: WireGroup): WireGroup;
   /** The bots in this person's own order (a Team Cloud's User); the team's order anywhere else. */
@@ -187,6 +190,7 @@ export function createThreadRoutes(deps: ThreadRouteDeps): RouteHandler {
       if (!store.botByThread(threadId) && !store.groupByThread(threadId)) {
         return json(res, 404, { error: "no such conversation" });
       }
+      if (!visible.thread(threadId)) return json(res, 404, { error: "no such conversation" });
       const limit = pageSize(url.searchParams.get("limit"));
       if (limit === null) return json(res, 400, { error: "limit must be a non-negative whole number" });
       const before = url.searchParams.get("before");
@@ -203,6 +207,50 @@ export function createThreadRoutes(deps: ThreadRouteDeps): RouteHandler {
         return page ? json(res, 200, page) : json(res, 404, { error: "no such message" });
       }
       return json(res, 200, messagePage(threadId, limit ?? DEFAULT_PAGE));
+    }
+
+    m = path.match(/^\/api\/threads\/([\w-]+)\/messages\/([\w-]+)\/quote$/);
+    if (m && method === "GET") {
+      const threadId = m[1]!;
+      const messageId = m[2]!;
+      res.setHeader("cache-control", "private, no-store");
+      if (!store.botByThread(threadId) && !store.groupByThread(threadId)) {
+        return json(res, 404, { error: "no such conversation" });
+      }
+      if (!visible.thread(threadId)) return json(res, 404, { error: "no such conversation" });
+      const target = readMessage(threadId, messageId);
+      const quote = target?.quote;
+      if (!quote) return json(res, 404, { error: "no quote on that message" });
+      if (!store.botByThread(quote.threadId) && !store.groupByThread(quote.threadId)) return json(res, 200, { available: false });
+      if (!visible.thread(quote.threadId)) return json(res, 200, { available: false });
+      const source = readMessage(quote.threadId, quote.messageId);
+      if (!source || source.kind !== "text" || (source.role !== "user" && source.role !== "bot") || !source.text?.trim()) {
+        return json(res, 200, { available: false });
+      }
+      const inRoom = Boolean(store.groupByThread(quote.threadId));
+      let author: string;
+      if (source.role === "bot") {
+        if (inRoom) author = source.from?.name || (source.from?.botId ? store.bot(source.from.botId)?.name : undefined) || "Assistant";
+        else author = store.botByThread(quote.threadId)?.name || source.from?.name || "Assistant";
+      } else if (!inRoom) {
+        author = "You";
+      } else {
+        const viewer = deps.senderFor?.(auth) ?? null;
+        const senderId = source.sender?.id;
+        author = (viewer !== null ? senderId === viewer : senderId === undefined)
+          ? "You"
+          : quoteAuthorOf(userNameFor(quote.threadId), source);
+      }
+      return json(res, 200, {
+        available: true,
+        threadId: quote.threadId,
+        messageId: quote.messageId,
+        kind: quote.kind,
+        role: source.role,
+        author,
+        at: source.at,
+        text: source.text,
+      });
     }
 
     m = path.match(/^\/api\/threads\/([\w-]+)\/messages\/([\w-]+)\/image$/);

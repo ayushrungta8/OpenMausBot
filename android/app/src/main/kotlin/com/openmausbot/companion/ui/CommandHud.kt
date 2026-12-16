@@ -167,23 +167,45 @@ fun PredictiveChipsRow(
     onSelect: (PredictiveChip) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val palette = studioPalette()
     Row(
         modifier = modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         chips.forEach { chip ->
-            AssistChip(
-                onClick = { onSelect(chip) },
-                label = { Text(chip.title, fontSize = 13.sp) },
-                leadingIcon = chip.icon?.let { icon ->
-                    { Text(quickReplyGlyph(icon), fontSize = 13.sp) }
-                },
-                border = AssistChipDefaults.assistChipBorder(enabled = true),
-            )
+            Box(
+                modifier = Modifier
+                    .heightIn(min = MIN_TOUCH_TARGET)
+                    .clickable(role = Role.Button) { onSelect(chip) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(palette.wash)
+                        .padding(horizontal = 13.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    chip.icon?.let { icon ->
+                        Text(
+                            text = quickReplyGlyph(icon),
+                            fontSize = 13.sp,
+                            color = palette.sub,
+                        )
+                    }
+                    Text(
+                        text = chip.title,
+                        fontSize = 13.sp,
+                        lineHeight = 17.sp,
+                        color = palette.ink,
+                    )
+                }
+            }
         }
         Spacer(Modifier.width(4.dp))
     }

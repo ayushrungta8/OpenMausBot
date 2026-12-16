@@ -1,13 +1,16 @@
 package com.openmausbot.companion.storage
 
 import android.content.Context
-import com.openmausbot.companion.core.Chat
+import com.openmausbot.companion.core.ActivityDetail
 import com.openmausbot.companion.core.BotTask
+import com.openmausbot.companion.core.Chat
+import com.openmausbot.companion.core.ChatMode
+import com.openmausbot.companion.core.QuickReply
 import com.openmausbot.companion.core.forTask
+import com.openmausbot.companion.ui.ChatComposerDraft
+import com.openmausbot.companion.ui.ChatDraftHolder
 import com.openmausbot.companion.ui.bot
 import com.openmausbot.companion.ui.room
-import com.openmausbot.companion.core.ActivityDetail
-import com.openmausbot.companion.core.QuickReply
 import kotlin.test.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -138,4 +141,77 @@ class ChatPreferencesTest {
         assertEquals(room, prefs.restoringThread(room, "computer"))
     }
 
+    @Test
+    fun `chat mode defaults to main, persists per connection and bot, and stays collision free`() {
+        assertEquals("main", ChatMode.MAIN.wireValue)
+        assertEquals("multiple", ChatMode.MULTIPLE.wireValue)
+        assertEquals(ChatMode.MAIN, ChatMode.fromWire(null))
+        assertEquals(ChatMode.MAIN, ChatMode.fromWire("unknown"))
+        assertEquals(ChatMode.MULTIPLE, ChatMode.fromWire("multiple"))
+
+        val name = "chat-mode-per-bot"
+        val prefs = store(name)
+        assertEquals(ChatMode.MAIN, prefs.chatMode("conn-a", "bot-1"))
+        assertEquals(ChatMode.MAIN, prefs.chatMode(null, "bot-1"))
+        val flow = prefs.chatModeFlow("conn-a", "bot-1")
+        assertEquals(ChatMode.MAIN, flow.value)
+
+        prefs.setChatMode("conn-a", "bot-1", ChatMode.MULTIPLE)
+        prefs.setChatMode("ab", "c", ChatMode.MULTIPLE)
+        assertEquals(ChatMode.MULTIPLE, flow.value)
+
+        val reopened = store(name)
+        assertEquals(ChatMode.MULTIPLE, reopened.chatMode("conn-a", "bot-1"))
+        assertEquals(ChatMode.MAIN, reopened.chatMode("conn-b", "bot-1"))
+        assertEquals(ChatMode.MAIN, reopened.chatMode("conn-a", "bot-2"))
+        assertEquals(ChatMode.MULTIPLE, reopened.chatMode("ab", "c"))
+        assertEquals(ChatMode.MAIN, reopened.chatMode("a", "bc"))
+    }
+
+    @Test
+    fun `toggling chat mode preserves remembered thread, drafts, and mode isolation`() {
+        val prefs = store("chat-mode-isolation")
+        val bot = bot().copy(
+            threadId = "selected-thread",
+            mainThreadId = "main-thread",
+            tasks = listOf(
+                BotTask(threadId = "selected-thread", title = "Selected", createdAt = 1.0),
+                BotTask(threadId = "main-thread", title = "Main", createdAt = 2.0),
+                BotTask(threadId = "remembered-thread", title = "Remembered", createdAt = 3.0),
+            ),
+        )
+        val baseChat = Chat.BotChat(bot)
+        val rememberedChat = Chat.BotChat(bot.forTask("remembered-thread")!!)
+        prefs.rememberThread(rememberedChat, "conn-1")
+
+        val drafts = ChatDraftHolder()
+        drafts.register(bot.id, "main-thread")
+        drafts.register(bot.id, "remembered-thread")
+        ChatComposerDraft("main-thread", drafts, initialSaveable = "").onTypedChange("Main draft")
+        ChatComposerDraft("remembered-thread", drafts, initialSaveable = "").onTypedChange("Remembered draft")
+
+        assertEquals("main-thread", prefs.resolvingEntryThread(baseChat, "conn-1").threadId)
+        assertEquals(ChatMode.MAIN, prefs.chatMode("conn-1", bot.id))
+
+        prefs.setChatMode("conn-1", bot.id, ChatMode.MULTIPLE)
+        assertEquals(ChatMode.MULTIPLE, prefs.chatMode("conn-1", bot.id))
+        assertEquals(ChatMode.MAIN, prefs.chatMode("conn-2", bot.id))
+        assertEquals("remembered-thread", prefs.resolvingEntryThread(baseChat, "conn-1").threadId)
+        assertEquals("remembered-thread", prefs.restoringThread(baseChat, "conn-1").threadId)
+
+        prefs.setChatMode("conn-1", bot.id, ChatMode.MAIN)
+        assertEquals(ChatMode.MAIN, prefs.chatMode("conn-1", bot.id))
+        assertEquals("main-thread", prefs.resolvingEntryThread(baseChat, "conn-1").threadId)
+        assertEquals("remembered-thread", prefs.restoringThread(baseChat, "conn-1").threadId)
+        assertEquals("Main draft", drafts.get("main-thread")?.text)
+        assertEquals("Remembered draft", drafts.get("remembered-thread")?.text)
+
+        val olderBot = bot.copy(mainThreadId = null)
+        assertEquals(
+            "remembered-thread",
+            prefs.resolvingEntryThread(Chat.BotChat(olderBot), "conn-1").threadId,
+        )
+        val room = Chat.RoomChat(room())
+        assertEquals(room, prefs.resolvingEntryThread(room, "conn-1"))
+    }
 }

@@ -13,7 +13,9 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.isSelected
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
@@ -23,7 +25,9 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -36,14 +40,20 @@ import androidx.compose.ui.test.swipeDown
 import com.openmausbot.companion.core.Bot
 import com.openmausbot.companion.core.BotTask
 import com.openmausbot.companion.core.Chat
+import com.openmausbot.companion.core.ChatMode
 import com.openmausbot.companion.core.ChatTarget
 import com.openmausbot.companion.core.CompanionJson
 import com.openmausbot.companion.core.Connection
 import com.openmausbot.companion.core.Fleet
 import com.openmausbot.companion.core.Frame
 import com.openmausbot.companion.core.Message
+import com.openmausbot.companion.core.Routine
+import com.openmausbot.companion.core.RoutineRun
+import com.openmausbot.companion.core.RoutineSchedule
+import com.openmausbot.companion.core.RoutinesResponse
 import com.openmausbot.companion.core.RuntimeEvent
 import com.openmausbot.companion.core.StreamFrame
+import com.openmausbot.companion.core.forTask
 import com.openmausbot.companion.core.target
 import java.util.Calendar
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -89,6 +99,8 @@ class AndroidThreadNavigationTest {
     private val requests = ConcurrentLinkedQueue<RecordedRequest>()
     private var answerAction: (RecordedRequest) -> MockResponse = { MockResponse().setResponseCode(503) }
     private var answerHistory: () -> MockResponse = { json("""{"messages":[],"hasMore":false}""") }
+    private var answerRoutines: () -> MockResponse = { MockResponse().setResponseCode(404) }
+    private val sceneIds = AtomicInteger()
     private val unavailable = "The computer answered with an error (503)."
     private val fixture = bot().copy(
         threadId = "first",
@@ -107,7 +119,9 @@ class AndroidThreadNavigationTest {
                 requests.add(request)
                 return when {
                     request.method != "GET" -> answerAction(request)
+                    request.path == "/api/config" -> json("{}")
                     request.path == "/api/instances" -> json("""{"instances":[]}""")
+                    request.path == "/api/routines" -> answerRoutines()
                     request.path?.startsWith("/api/threads/") == true -> answerHistory()
                     else -> MockResponse().setResponseCode(404)
                 }
@@ -206,12 +220,14 @@ class AndroidThreadNavigationTest {
         compose.onNode(hasSetTextAction()).performTextInput("Draft for the first thread")
         openBotThreadSettings()
         compose.onNodeWithText("Threads").performScrollTo().performClick()
+        compose.onNodeWithText("Switch thread").performScrollTo().performClick()
         compose.onNodeWithText("Second thread").performTouchInput { click() }
         compose.waitUntil(5_000) { (navigator.current as? Destination.Chat)?.target?.threadId == "second" }
         compose.onNode(hasSetTextAction()).assertTextEquals("")
         compose.onNode(hasSetTextAction()).performTextInput("Draft for the second thread")
         openBotThreadSettings()
         compose.onNodeWithText("Threads").performScrollTo().performClick()
+        compose.onNodeWithText("Switch thread").performScrollTo().performClick()
         compose.onNodeWithText("First thread").performTouchInput { click() }
         compose.waitUntil(5_000) { (navigator.current as? Destination.Chat)?.target?.threadId == "first" }
         compose.onNode(hasSetTextAction()).assertTextEquals("Draft for the first thread")
@@ -226,20 +242,31 @@ class AndroidThreadNavigationTest {
     }
 
     @Test
-    fun `home history opens the exact thread without switching the desktop`() {
+    fun `home history opens the exact thread as a destination without switching the desktop`() {
         val navigator = CompanionNavigator()
-        mount { RosterScreen(navigator) }
+        mount {
+            when (navigator.current) {
+                is Destination.Conversation -> Text("Fixture Chat")
+                else -> RosterScreen(navigator)
+            }
+        }
 
-        compose.onNodeWithText("History").assertIsDisplayed()
+        compose.onNodeWithText("History").assertDoesNotExist()
+        compose.onNodeWithContentDescription("History").performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText("History").fetchSemanticsNodes().isNotEmpty() &&
+                compose.onAllNodesWithContentDescription("Second thread, ${fixture.name}", substring = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+        }
         val card = compose.onNodeWithContentDescription("Second thread, ${fixture.name}", substring = true)
         card.performScrollTo().assertIsDisplayed()
-        val dockTop = compose.onNodeWithText("Home", substring = false).fetchSemanticsNode().boundsInRoot.top
-        assertTrue(card.fetchSemanticsNode().boundsInRoot.bottom <= dockTop)
         card.performTouchInput { click() }
 
         compose.waitUntil(5_000) {
             (navigator.current as? Destination.Chat)?.target == ChatTarget.Bot(fixture.id, "second")
         }
+        compose.onNodeWithText("Fixture Chat").assertIsDisplayed()
+        assertEquals(ChatOrigin.DESTINATION, navigator.originOf(navigator.current))
         assertEquals("first", scene.session.state.value.bot(fixture.id)?.threadId)
         assertTrue(requests.none { it.method == "POST" })
     }
@@ -257,6 +284,11 @@ class AndroidThreadNavigationTest {
             RosterScreen(navigator)
         }
 
+        compose.onNodeWithContentDescription("History").performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithContentDescription("First thread, ${fixture.name}", substring = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
         val active = compose.onNodeWithContentDescription("First thread, ${fixture.name}", substring = true)
         val sibling = compose.onNodeWithContentDescription("Second thread, ${fixture.name}", substring = true)
         active.performScrollTo().assertIsDisplayed()
@@ -267,11 +299,18 @@ class AndroidThreadNavigationTest {
         })
         compose.runOnIdle { assertTrue(frames.tryEmit(StreamFrame(Frame.Bot(archived), seq = 2))) }
         compose.waitUntil(5_000) { scene.session.state.value.bot(fixture.id) == archived }
-        active.assertDoesNotExist()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithContentDescription("First thread, ${fixture.name}", substring = true)
+                .fetchSemanticsNodes().isEmpty()
+        }
         sibling.performScrollTo().assertIsDisplayed()
 
         compose.runOnIdle { assertTrue(frames.tryEmit(StreamFrame(Frame.Bot(fixture), seq = 3))) }
         compose.waitUntil(5_000) { scene.session.state.value.bot(fixture.id) == fixture }
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithContentDescription("First thread, ${fixture.name}", substring = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
         active.performScrollTo().assertIsDisplayed()
     }
 
@@ -283,6 +322,8 @@ class AndroidThreadNavigationTest {
                 is Destination.Conversation -> ChatScreen(
                     destination, onResolved = { navigator.selectTask(destination, it) },
                     onBack = navigator::pop, onOpenComputer = {}, onOpenOverview = {},
+                    retainsDraft = navigator::retainsChatDraft,
+                    origin = navigator.originOf(destination),
                 )
                 else -> RosterScreen(navigator)
             }
@@ -290,12 +331,14 @@ class AndroidThreadNavigationTest {
         compose.onNodeWithText(fixture.name).performClick()
         openBotThreadSettings()
         compose.onNodeWithText("Threads").performScrollTo().performClick()
+        compose.onNodeWithText("Switch thread").performScrollTo().performClick()
         compose.onNodeWithText("Second thread").performClick()
         compose.waitUntil(5_000) { (navigator.current as? Destination.Chat)?.target?.threadId == "second" }
         compose.onNodeWithContentDescription("Back").performClick()
         compose.onNodeWithText(fixture.name).performClick()
         openBotThreadSettings()
         compose.onNodeWithText("Threads").performScrollTo().performClick()
+        compose.onNodeWithText("Switch thread").performScrollTo().performClick()
         compose.onNode(hasText("Second thread") and isSelected()).assertIsDisplayed()
         assertEquals("first", scene.session.state.value.bot(fixture.id)?.threadId)
         assertTrue(requests.none { it.method == "POST" })
@@ -539,7 +582,7 @@ class AndroidThreadNavigationTest {
         }
         compose.onNodeWithContentDescription("New thread").performClick()
         waitForError()
-        compose.onNodeWithText("${fixture.name}'s threads").assertIsDisplayed()
+        compose.onNodeWithText("Threads").assertIsDisplayed()
         compose.onNodeWithText(unavailable).assertIsDisplayed()
         assertEquals(0, dismissed)
         assertNull(selected)
@@ -566,15 +609,13 @@ class AndroidThreadNavigationTest {
         val layouts = mutableListOf<TextLayoutResult>()
         val titleNode = compose.onNodeWithText(title, useUnmergedTree = true).fetchSemanticsNode()
         assertTrue(titleNode.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts) == true)
-        assertTrue(layouts.single().lineCount <= 2 && !layouts.single().hasVisualOverflow)
+        assertTrue(layouts.single().lineCount <= 1)
         compose.onNodeWithText("Unread", useUnmergedTree = true).assertIsDisplayed()
         compose.onNodeWithText("Last week's notes", useUnmergedTree = true).assertIsDisplayed()
-        val add = compose.onNodeWithContentDescription("New thread").fetchSemanticsNode().boundsInRoot
+        compose.onNodeWithContentDescription("New thread").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Close").assertIsDisplayed()
         val actions = compose.onNodeWithContentDescription("Actions for $title")
-        val overflow = actions.fetchSemanticsNode().boundsInRoot
-        val done = compose.onNodeWithText("Done").fetchSemanticsNode().boundsInRoot
-        assertEquals(add.center.x, overflow.center.x, absoluteTolerance = 1f)
-        assertEquals(add.center.x, done.center.x, absoluteTolerance = 1f)
+        actions.assertIsDisplayed()
         actions.performClick()
         compose.onNodeWithText("Rename", substring = false).assertIsDisplayed()
         compose.onNodeWithText("Delete", substring = false).assertIsDisplayed()
@@ -607,7 +648,7 @@ class AndroidThreadNavigationTest {
         }.body.readUtf8()
         assertTrue(Regex("""\{"archivedAt":\d+(\.\d+)?}""").matches(body), body)
         waitForError()
-        compose.onNodeWithText("${fixture.name}'s threads").assertIsDisplayed()
+        compose.onNodeWithText("Threads").assertIsDisplayed()
     }
 
     @Test
@@ -713,8 +754,504 @@ class AndroidThreadNavigationTest {
         assertNull(snoozeTarget(fixture.copy(tasks = listOf(fixture.tasks!![1])), "first"))
     }
 
+    @Test
+    fun `home shows one row per bot and keeps routine runs out of history`() {
+        val routineRun = BotTask(
+            threadId = "routine-run",
+            title = "Morning digest run",
+            createdAt = 9.0,
+            routineRunId = "routine-1",
+        )
+        val scout = fixture.copy(
+            id = "bot-home-1",
+            name = "Scout Home",
+            threadId = "first",
+            tasks = fixture.tasks!! + routineRun,
+        )
+        val field = bot(id = "bot-home-2", name = "Field notes").copy(
+            threadId = "field-main",
+            tasks = listOf(BotTask(threadId = "field-main", title = "Field thread", createdAt = 1.0)),
+        )
+        val navigator = CompanionNavigator()
+        mount(bot = scout, fleet = Fleet(listOf(scout, field), emptyList())) {
+            RosterScreen(navigator)
+        }
+
+        assertEquals(1, compose.onAllNodesWithText(scout.name).fetchSemanticsNodes().size)
+        assertEquals(1, compose.onAllNodesWithText(field.name).fetchSemanticsNodes().size)
+        compose.onNodeWithText("History").assertDoesNotExist()
+        assertTrue(compose.onAllNodesWithText("Morning digest run").fetchSemanticsNodes().isEmpty())
+
+        compose.onNodeWithContentDescription("History").performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithContentDescription("First thread, ${scout.name}", substring = true)
+                .fetchSemanticsNodes().isNotEmpty() &&
+                compose.onAllNodesWithContentDescription("Field thread, ${field.name}", substring = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithContentDescription("First thread, ${scout.name}", substring = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+        compose.onNodeWithContentDescription("Field thread, ${field.name}", substring = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+        assertTrue(compose.onAllNodesWithText("Morning digest run").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun `home entry opens a resolvable explicit main thread instead of list order`() {
+        val routed = fixture.copy(mainThreadId = "second", threadId = "first")
+        val navigator = CompanionNavigator()
+        mount(bot = routed) {
+            when (val destination = navigator.current) {
+                is Destination.Conversation -> ChatScreen(
+                    destination = destination,
+                    onResolved = { navigator.selectTask(destination, it) },
+                    onBack = navigator::pop,
+                    onOpenComputer = {},
+                    onOpenOverview = {},
+                    retainsDraft = navigator::retainsChatDraft,
+                    origin = navigator.originOf(destination),
+                )
+                else -> RosterScreen(navigator)
+            }
+        }
+
+        compose.onNodeWithText(routed.name).performClick()
+        compose.waitUntil(5_000) {
+            (navigator.current as? Destination.Chat)?.target == ChatTarget.Bot(routed.id, "second")
+        }
+        assertTrue(requests.none { it.method == "POST" })
+    }
+
+    @Test
+    fun `multiple mode opens a searchable main first picker without a horizontal thread strip`() {
+        val mainBot = fixture.copy(
+            mainThreadId = "main",
+            threadId = "recent",
+            tasks = listOf(
+                BotTask(threadId = "recent", title = "Recent thread", createdAt = 3.0, updatedAt = 3.0),
+                BotTask(threadId = "main", title = "Main thread", createdAt = 1.0, updatedAt = 1.0),
+                BotTask(threadId = "older", title = "Older thread", createdAt = 2.0, updatedAt = 2.0),
+            ),
+        )
+        val navigator = CompanionNavigator(
+            listOf(Destination.Roster, Destination.Chat(Chat.BotChat(mainBot).target)),
+        )
+        mount(bot = mainBot) {
+            when (val destination = navigator.current) {
+                is Destination.Conversation -> ChatScreen(
+                    destination = destination,
+                    onResolved = { navigator.selectTask(destination, it) },
+                    onBack = navigator::pop,
+                    onOpenComputer = {},
+                    onOpenOverview = {},
+                    retainsDraft = navigator::retainsChatDraft,
+                    origin = navigator.originOf(destination),
+                )
+                else -> Text("Fixture Home")
+            }
+        }
+
+        compose.onNodeWithContentDescription("Choose thread").assertDoesNotExist()
+        assertTrue(compose.onAllNodesWithText("Main thread").fetchSemanticsNodes().isEmpty())
+        assertTrue(compose.onAllNodesWithText("Older thread").fetchSemanticsNodes().isEmpty())
+
+        chooseChatMode(mainBot.id, ChatMode.MULTIPLE)
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithContentDescription("Choose thread").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("Recent thread").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Choose thread").performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodes(hasText("Search threads") and hasSetTextAction()).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithContentDescription("New thread").assertIsDisplayed()
+
+        val mainTop = compose.onNodeWithText("Main thread").fetchSemanticsNode().boundsInRoot.top
+        val olderTop = compose.onNodeWithText("Older thread").fetchSemanticsNode().boundsInRoot.top
+        assertTrue(mainTop < olderTop, "the explicit main thread must sort ahead of newer threads")
+        compose.onNode(hasText("Main thread") and hasText("Main ·", substring = true)).assertIsDisplayed()
+
+        compose.onNode(hasText("Search threads") and hasSetTextAction()).performTextReplacement("zzz")
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText("No threads found").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("No threads found").assertIsDisplayed()
+        assertTrue(requests.none { it.method == "POST" })
+    }
+
+    @Test
+    fun `an explicit destination shows its title and returns to main`() {
+        val routed = fixture.copy(
+            mainThreadId = "main",
+            threadId = "main",
+            tasks = listOf(
+                BotTask(threadId = "main", title = "Main thread", createdAt = 1.0),
+                BotTask(threadId = "recent", title = "Recent thread", createdAt = 2.0),
+            ),
+        )
+        val navigator = CompanionNavigator()
+        navigator.openDestination(Chat.BotChat(routed.forTask("recent") ?: routed))
+        mount(bot = routed) {
+            when (val destination = navigator.current) {
+                is Destination.Conversation -> ChatScreen(
+                    destination = destination,
+                    onResolved = { navigator.selectTask(destination, it) },
+                    onBack = navigator::pop,
+                    onOpenComputer = {},
+                    onOpenOverview = {},
+                    retainsDraft = navigator::retainsChatDraft,
+                    onOpenChat = navigator::openDestination,
+                    onSelectDestination = { navigator.selectTask(destination, it, ChatOrigin.DESTINATION) },
+                    origin = navigator.originOf(destination),
+                    onReturnToMain = { navigator.selectTask(destination, it, ChatOrigin.ENTRY) },
+                )
+                else -> Text("Fixture Home")
+            }
+        }
+
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText("Viewing Recent thread").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("Viewing Recent thread").assertIsDisplayed()
+        compose.onNodeWithText("Return to Main").assertIsDisplayed()
+        assertEquals(ChatTarget.Bot(routed.id, "recent"), (navigator.current as Destination.Chat).target)
+
+        compose.onNodeWithText("Return to Main").performClick()
+        compose.waitUntil(5_000) {
+            (navigator.current as? Destination.Chat)?.target == ChatTarget.Bot(routed.id, "main")
+        }
+        compose.onNodeWithText("Viewing Recent thread").assertDoesNotExist()
+        compose.onNodeWithText("Return to Main").assertDoesNotExist()
+        assertTrue(requests.none { it.method == "POST" || it.method == "PATCH" })
+    }
+
+    @Test
+    fun `an explicit destination on an older server omits an invented return target`() {
+        val older = fixture.copy(mainThreadId = null, threadId = "first")
+        val navigator = CompanionNavigator()
+        navigator.openDestination(Chat.BotChat(older.forTask("second") ?: older))
+        mount(bot = older) {
+            when (val destination = navigator.current) {
+                is Destination.Conversation -> ChatScreen(
+                    destination = destination,
+                    onResolved = { navigator.selectTask(destination, it) },
+                    onBack = navigator::pop,
+                    onOpenComputer = {},
+                    onOpenOverview = {},
+                    retainsDraft = navigator::retainsChatDraft,
+                    origin = navigator.originOf(destination),
+                )
+                else -> Text("Fixture Home")
+            }
+        }
+
+        compose.onNodeWithText("Viewing Second thread").assertIsDisplayed()
+        compose.onNodeWithText("Return to Main").assertDoesNotExist()
+        assertEquals(ChatTarget.Bot(older.id, "second"), (navigator.current as Destination.Chat).target)
+    }
+
+    @Test
+    fun `thread drafts survive mode switches and returning from another thread`() {
+        val routed = fixture.copy(mainThreadId = "first", threadId = "first")
+        val navigator = CompanionNavigator(
+            listOf(Destination.Roster, Destination.Chat(Chat.BotChat(routed).target)),
+        )
+        mount(bot = routed) {
+            when (val destination = navigator.current) {
+                is Destination.Conversation -> ChatScreen(
+                    destination = destination,
+                    onResolved = { navigator.selectTask(destination, it) },
+                    onBack = navigator::pop,
+                    onOpenComputer = {},
+                    onOpenOverview = {},
+                    retainsDraft = navigator::retainsChatDraft,
+                    onOpenChat = navigator::openDestination,
+                    onSelectDestination = { navigator.selectTask(destination, it, ChatOrigin.DESTINATION) },
+                    origin = navigator.originOf(destination),
+                    onReturnToMain = { navigator.selectTask(destination, it, ChatOrigin.ENTRY) },
+                )
+                else -> Text("Fixture Home")
+            }
+        }
+        val connectionId = scene.session.connection.value?.id ?: error("scene is not connected")
+
+        compose.onNode(hasSetTextAction()).performTextInput("Draft for main")
+        chooseChatMode(routed.id, ChatMode.MULTIPLE)
+        assertEquals(ChatMode.MULTIPLE, scene.environment.chatPreferences.chatMode(connectionId, routed.id))
+        compose.onNode(hasSetTextAction()).assertTextEquals("Draft for main")
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithContentDescription("Choose thread").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithContentDescription("Choose thread").performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText("Second thread").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("Second thread").performClick()
+        compose.waitUntil(5_000) {
+            (navigator.current as? Destination.Chat)?.target == ChatTarget.Bot(routed.id, "second")
+        }
+        compose.onNode(hasSetTextAction()).assertTextEquals("")
+        compose.onNode(hasSetTextAction()).performTextInput("Draft for second")
+
+        chooseChatMode(routed.id, ChatMode.MAIN)
+        compose.onNode(hasSetTextAction()).assertTextEquals("Draft for second")
+        assertTrue(compose.onAllNodesWithContentDescription("Choose thread").fetchSemanticsNodes().isEmpty())
+        compose.onNodeWithText("Go to main").assertDoesNotExist()
+        compose.onNodeWithText("Return to Main").assertDoesNotExist()
+
+        compose.onNodeWithContentDescription("Chat actions").performClick()
+        compose.onNodeWithText("Search threads").assertIsDisplayed()
+        compose.onNodeWithText("New thread").assertIsDisplayed()
+        compose.onNodeWithText("Search threads").performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText("First thread").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("First thread").performClick()
+        compose.waitUntil(5_000) {
+            (navigator.current as? Destination.Chat)?.target == ChatTarget.Bot(routed.id, "first")
+        }
+        compose.onNode(hasSetTextAction()).assertTextEquals("Draft for main")
+        assertEquals("Draft for second", scene.environment.chatDrafts.get("second")?.text)
+
+        compose.onNodeWithContentDescription("Chat actions").performClick()
+        compose.onNodeWithText("Search threads").performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText("Second thread").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("Second thread").performClick()
+        compose.waitUntil(5_000) {
+            (navigator.current as? Destination.Chat)?.target == ChatTarget.Bot(routed.id, "second")
+        }
+        compose.onNode(hasSetTextAction()).assertTextEquals("Draft for second")
+        assertTrue(requests.none { it.method == "POST" || it.method == "PATCH" })
+    }
+
+    @Test
+    fun `returning home in main mode keeps the thread chosen in multiple`() {
+        val routed = fixture.copy(
+            mainThreadId = "main",
+            threadId = "main",
+            tasks = listOf(
+                BotTask(threadId = "main", title = "Main thread", createdAt = 0.0),
+                BotTask(threadId = "second", title = "Second thread", createdAt = 2.0, updatedAt = 2.0),
+                BotTask(threadId = "third", title = "Third thread", createdAt = 1.0, updatedAt = 1.0),
+            ),
+        )
+        val navigator = CompanionNavigator()
+        mount(bot = routed) {
+            when (val destination = navigator.current) {
+                is Destination.Conversation -> ChatScreen(
+                    destination = destination,
+                    onResolved = { navigator.selectTask(destination, it) },
+                    onBack = navigator::pop,
+                    onOpenComputer = {},
+                    onOpenOverview = {},
+                    retainsDraft = navigator::retainsChatDraft,
+                    onOpenChat = navigator::openDestination,
+                    onSelectDestination = { navigator.selectTask(destination, it, ChatOrigin.DESTINATION) },
+                    origin = navigator.originOf(destination),
+                    onReturnToMain = { navigator.selectTask(destination, it, ChatOrigin.ENTRY) },
+                )
+                else -> RosterScreen(navigator)
+            }
+        }
+        val connectionId = scene.session.connection.value?.id ?: error("scene is not connected")
+
+        compose.onNodeWithText(routed.name).performClick()
+        compose.waitUntil(5_000) {
+            (navigator.current as? Destination.Chat)?.target == ChatTarget.Bot(routed.id, "main")
+        }
+        compose.onNodeWithContentDescription("Choose thread").assertDoesNotExist()
+
+        chooseChatMode(routed.id, ChatMode.MULTIPLE)
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithContentDescription("Choose thread").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithContentDescription("Choose thread").performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText("Second thread").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("Second thread").performClick()
+        compose.waitUntil(5_000) {
+            (navigator.current as? Destination.Chat)?.target == ChatTarget.Bot(routed.id, "second")
+        }
+        compose.waitUntil(5_000) {
+            (scene.environment.chatPreferences.resolvingEntryThread(Chat.BotChat(routed), connectionId)
+                as Chat.BotChat).target == ChatTarget.Bot(routed.id, "second")
+        }
+        assertEquals(
+            ChatTarget.Bot(routed.id, "second"),
+            (scene.environment.chatPreferences.resolvingEntryThread(Chat.BotChat(routed), connectionId)
+                as Chat.BotChat).target,
+        )
+
+        chooseChatMode(routed.id, ChatMode.MAIN)
+        assertTrue(compose.onAllNodesWithContentDescription("Choose thread").fetchSemanticsNodes().isEmpty())
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithContentDescription("History").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText(routed.name).performClick()
+        compose.waitUntil(5_000) {
+            (navigator.current as? Destination.Chat)?.target == ChatTarget.Bot(routed.id, "main")
+        }
+        compose.onNodeWithContentDescription("Choose thread").assertDoesNotExist()
+
+        chooseChatMode(routed.id, ChatMode.MULTIPLE)
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithContentDescription("Choose thread").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithContentDescription("History").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText(routed.name).performClick()
+        compose.waitUntil(5_000) {
+            (navigator.current as? Destination.Chat)?.target == ChatTarget.Bot(routed.id, "second")
+        }
+        compose.onNodeWithText("Second thread").assertIsDisplayed()
+
+        compose.runOnIdle {
+            navigator.openFromNotification(Chat.BotChat(routed.forTask("third") ?: routed))
+        }
+        compose.waitUntil(5_000) {
+            (navigator.current as? Destination.Chat)?.target == ChatTarget.Bot(routed.id, "third")
+        }
+        assertEquals(ChatOrigin.DESTINATION, navigator.originOf(navigator.current))
+        compose.onNodeWithText("Viewing Third thread").assertIsDisplayed()
+        compose.onNodeWithText("Return to Main").performClick()
+        compose.waitUntil(5_000) {
+            (navigator.current as? Destination.Chat)?.target == ChatTarget.Bot(routed.id, "main")
+        }
+        compose.onNodeWithText("Viewing Third thread").assertDoesNotExist()
+
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithContentDescription("History").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText(routed.name).performClick()
+        compose.waitUntil(5_000) {
+            (navigator.current as? Destination.Chat)?.target == ChatTarget.Bot(routed.id, "second")
+        }
+        assertTrue(requests.none { it.method == "POST" || it.method == "PATCH" })
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp-mdpi")
+    fun `bot settings routines filters the owning bot and seeds its new routine`() {
+        val scout = bot(id = "bot-routine-1", name = "Scout")
+        val field = bot(id = "bot-routine-2", name = "Field notes").copy(
+            threadId = "field-main",
+            tasks = listOf(BotTask(threadId = "field-main", title = "Field main", createdAt = 0.0)),
+        )
+        val routines = RoutinesResponse(
+            routines = listOf(
+                Routine(
+                    id = "routine-field",
+                    name = "Evening wrap",
+                    prompt = "Wrap up",
+                    botId = field.id,
+                    runOn = "maus",
+                    enabled = true,
+                    schedule = RoutineSchedule.daily("18:00", (0..6).toList()),
+                    durationMinutes = 30,
+                    createdAt = 1.0,
+                    updatedAt = 1.0,
+                ),
+                Routine(
+                    id = "routine-scout",
+                    name = "Morning triage",
+                    prompt = "Triage",
+                    botId = scout.id,
+                    runOn = "maus",
+                    enabled = true,
+                    schedule = RoutineSchedule.daily("09:00", (0..6).toList()),
+                    durationMinutes = 30,
+                    createdAt = 1.0,
+                    updatedAt = 1.0,
+                ),
+            ),
+            runs = listOf(
+                RoutineRun(
+                    id = "run-field",
+                    routineId = "routine-field",
+                    routineName = "Evening wrap receipt",
+                    botId = field.id,
+                    runOn = "maus",
+                    scheduledFor = 2.0,
+                    status = "completed",
+                    manual = false,
+                    createdAt = 2.0,
+                ),
+                RoutineRun(
+                    id = "run-scout",
+                    routineId = "routine-scout",
+                    routineName = "Morning triage receipt",
+                    botId = scout.id,
+                    runOn = "maus",
+                    scheduledFor = 1.0,
+                    status = "completed",
+                    manual = false,
+                    createdAt = 1.0,
+                ),
+            ),
+        )
+        answerRoutines = {
+            json(CompanionJson.encodeToString(RoutinesResponse.serializer(), routines))
+        }
+        val navigator = CompanionNavigator(
+            listOf(Destination.Roster, Destination.Chat(Chat.BotChat(field).target)),
+        )
+        mount(bot = field, fleet = Fleet(listOf(scout, field), emptyList())) {
+            when (val destination = navigator.current) {
+                is Destination.Conversation -> ChatScreen(
+                    destination = destination,
+                    onResolved = { navigator.selectTask(destination, it) },
+                    onBack = navigator::pop,
+                    onOpenComputer = {},
+                    onOpenOverview = {},
+                    retainsDraft = navigator::retainsChatDraft,
+                    onOpenChat = navigator::openDestination,
+                    onSelectDestination = { navigator.selectTask(destination, it, ChatOrigin.DESTINATION) },
+                    origin = navigator.originOf(destination),
+                    onOpenRoutines = { navigator.push(Destination.Routines(it)) },
+                    onReturnToMain = { navigator.selectTask(destination, it, ChatOrigin.ENTRY) },
+                )
+                is Destination.Routines -> RoutinesScreen(
+                    botId = destination.botId,
+                    onBack = navigator::pop,
+                    onOpenChat = navigator::openDestination,
+                )
+                else -> Text("Fixture Home")
+            }
+        }
+
+        compose.onNode(hasText(field.name) and hasClickAction()).performClick()
+        compose.onNodeWithText("Bot settings").assertIsDisplayed()
+        compose.onNodeWithText("Routines").performScrollTo().performClick()
+        compose.waitUntil(5_000) { navigator.current == Destination.Routines(field.id) }
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText("Evening wrap").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("Evening wrap").assertIsDisplayed()
+        compose.onNodeWithText("Morning triage").assertDoesNotExist()
+        compose.onNodeWithText("History").performClick()
+        compose.onNodeWithText("Evening wrap receipt").assertIsDisplayed()
+        compose.onNodeWithText("Morning triage receipt").assertDoesNotExist()
+
+        compose.onNodeWithContentDescription("New routine").performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText("New routine").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("New routine").assertIsDisplayed()
+        compose.onNodeWithText(field.name).assertIsDisplayed()
+    }
+
     private fun mount(
         bot: Bot = fixture,
+        fleet: Fleet = Fleet(listOf(bot), emptyList()),
         events: (Int) -> Flow<StreamFrame> = {
             flow {
                 emit(StreamFrame(Frame.Hello(cursor = "fixture:1", resumed = false), seq = 1))
@@ -723,26 +1260,78 @@ class AndroidThreadNavigationTest {
         },
         content: @Composable () -> Unit,
     ) {
+        val connectionId = "thread-fixture-${sceneIds.incrementAndGet()}"
         scene = WiringScene(
-            connection = Connection(id = "thread-fixture", name = "Offline fixture", host = "127.0.0.1", port = server.port),
-            fleet = Fleet(listOf(bot), emptyList()),
+            connection = Connection(id = connectionId, name = "Offline fixture", host = "127.0.0.1", port = server.port),
+            fleet = fleet,
             events = events,
         )
         compose.setContent {
             CompositionLocalProvider(LocalCompanion provides scene.environment) {
                 CompanionTheme(darkTheme = false) {
                     val state by scene.session.state.collectAsState()
-                    if (state.bot(bot.id) != null) content()
+                    if (fleet.bots.all { state.bot(it.id) != null }) content()
                 }
             }
         }
         compose.runOnIdle { scene.session.connect() }
-        compose.waitUntil(5_000) { scene.session.state.value.bot(bot.id) != null }
+        compose.waitUntil(5_000) {
+            fleet.bots.all { scene.session.state.value.bot(it.id) != null }
+        }
         compose.waitForIdle()
     }
 
     private fun openBotThreadSettings() {
         compose.onNode(hasText(fixture.name) and hasClickAction()).performClick()
+    }
+
+    private fun openBotSettings(botName: String) {
+        val multiple = compose.onAllNodesWithContentDescription("Choose thread")
+            .fetchSemanticsNodes().isNotEmpty()
+        if (multiple) {
+            compose.onNodeWithContentDescription("Chat actions").performClick()
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithText("Bot settings").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText("Bot settings").performClick()
+        } else {
+            compose.onNode(hasText(botName) and hasClickAction()).performClick()
+        }
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText("Bot settings").fetchSemanticsNodes().isNotEmpty() &&
+                compose.onAllNodesWithText("Threads").fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    private fun chooseChatMode(botId: String, target: ChatMode, botName: String = fixture.name) {
+        val connectionId = scene.session.connection.value?.id ?: error("scene is not connected")
+        val current = scene.environment.chatPreferences.chatMode(connectionId, botId)
+        val currentLabel = if (current == ChatMode.MAIN) "Main chat" else "Multiple threads"
+        val targetLabel = if (target == ChatMode.MAIN) "Main chat" else "Multiple threads"
+        openBotSettings(botName)
+        compose.onNodeWithText("Threads").performScrollTo().performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText("Chat mode").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("Chat mode").performScrollTo()
+        compose.onNodeWithText(currentLabel).performScrollTo().performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText(targetLabel).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText(targetLabel).performClick()
+        dialogBack()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText("Bot settings").fetchSemanticsNodes().isNotEmpty()
+        }
+        dialogBack()
+        compose.waitUntil(5_000) {
+            scene.environment.chatPreferences.chatMode(connectionId, botId) == target &&
+                compose.onAllNodesWithText("Bot settings").fetchSemanticsNodes().isEmpty()
+        }
+    }
+
+    private fun dialogBack() {
+        compose.onNode(hasContentDescription("Back") and hasAnyAncestor(isDialog())).performClick()
     }
 
     private fun chooseThreadAction(thread: String, action: String) {

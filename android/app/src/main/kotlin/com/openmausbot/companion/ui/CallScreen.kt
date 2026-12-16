@@ -7,23 +7,21 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Button
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -35,14 +33,20 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.openmausbot.companion.R
@@ -222,8 +226,9 @@ internal fun CallScreen(
         onDismissRequest = ::hangUp,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        StudioDialogBars()
         BackHandler { hangUp() }
-        val tint = Color(MausPalette.argb(current.color))
+        val palette = studioPalette()
         val pulse = rememberInfiniteTransition(label = "speaking")
         val breathe by pulse.animateFloat(
             initialValue = 1f,
@@ -239,12 +244,11 @@ internal fun CallScreen(
             phase == CallPhase.LISTENING && !micListening -> "Microphone paused"
             else -> CallRules.phaseText(phase, current.name)
         }
-        val avatarSize = if (LocalDensity.current.fontScale >= 1.5f) 112.dp else 152.dp
+        val avatarSize = if (LocalDensity.current.fontScale >= 1.5f) 112.dp else 138.dp
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.surface)
-                .background(tint.copy(alpha = 0.12f))
+                .background(palette.canvas)
                 .systemBarsPadding(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -267,30 +271,41 @@ internal fun CallScreen(
                 )
                 Text(
                     text = current.name,
-                    style = MaterialTheme.typography.headlineMedium,
+                    color = palette.ink,
+                    fontSize = 31.sp,
+                    lineHeight = 37.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    letterSpacing = (-0.9).sp,
                     textAlign = TextAlign.Center,
                 )
                 Text(
-                    phaseLabel,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    text = phaseLabel,
+                    color = palette.sub,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
                     textAlign = TextAlign.Center,
                 )
                 if (phase == CallPhase.LISTENING && !micListening && !micStarting) {
                     if (permissionDenied) {
                         CallHint("Allow microphone access in Android settings to speak.")
-                        TextButton(onClick = environment.openAppSettings) { Text("Open app settings") }
+                        CallPillButton(
+                            label = "Open app settings",
+                            onClick = environment.openAppSettings,
+                        )
                     } else {
                         microphoneError?.let { CallHint(it) }
                     }
-                    Button(onClick = ::listen) { Text("Try microphone again", textAlign = TextAlign.Center) }
+                    CallPillButton(
+                        label = "Try microphone again",
+                        onClick = ::listen,
+                    )
                 }
                 if (transcript.isNotEmpty() && phase == CallPhase.LISTENING && micListening) {
                     Text(
                         text = transcript,
-                        style = MaterialTheme.typography.bodyLarge,
+                        color = palette.ink,
+                        fontSize = 16.sp,
+                        lineHeight = 22.sp,
                         textAlign = TextAlign.Center,
                         maxLines = 4,
                     )
@@ -298,39 +313,29 @@ internal fun CallScreen(
                 note?.let { CallHint(it) }
             }
             Row(
-                horizontalArrangement = Arrangement.spacedBy(32.dp),
-                modifier = Modifier.padding(vertical = 20.dp),
+                modifier = Modifier.fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (microphoneError == null || phase == CallPhase.SPEAKING) {
-                    val canInterrupt = phase == CallPhase.SPEAKING
-                    TouchTarget(
+                    CallPillButton(
+                        label = "Interrupt",
+                        icon = R.drawable.ic_pan_tool,
                         onClick = ::interrupt,
-                        enabled = canInterrupt,
-                        size = 68.dp,
+                        enabled = phase == CallPhase.SPEAKING,
                         contentDescription = "Interrupt and speak",
-                        modifier = Modifier.graphicsLayer { alpha = if (canInterrupt) 1f else 0.35f },
-                    ) {
-                        Box(
-                            modifier = Modifier.size(68.dp).background(secondaryTint.copy(alpha = 0.18f), CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(painterResource(R.drawable.ic_pan_tool), null, Modifier.size(26.dp))
-                        }
-                    }
+                        modifier = Modifier.weight(1f),
+                    )
                 }
-                TouchTarget(onClick = ::hangUp, size = 68.dp, contentDescription = "End call") {
-                    Box(
-                        modifier = Modifier.size(68.dp).background(Color(0xFFD94B52), CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_call_end),
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(28.dp),
-                        )
-                    }
-                }
+                CallPillButton(
+                    label = "End",
+                    icon = R.drawable.ic_call_end,
+                    onClick = ::hangUp,
+                    negative = true,
+                    contentDescription = "End call",
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
     }
@@ -338,10 +343,73 @@ internal fun CallScreen(
 
 @Composable
 private fun CallHint(text: String) {
+    val palette = studioPalette()
     Text(
-        text,
-        style = MaterialTheme.typography.bodyMedium,
-        color = secondaryTint,
+        text = text,
+        color = palette.sub,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
         textAlign = TextAlign.Center,
     )
+}
+
+@Composable
+internal fun CallPillButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: Int? = null,
+    enabled: Boolean = true,
+    negative: Boolean = false,
+    solid: Boolean = false,
+    contentDescription: String? = null,
+) {
+    val palette = studioPalette()
+    val container = when {
+        negative -> palette.error
+        solid -> palette.ink
+        else -> palette.wash
+    }
+    val content = when {
+        !enabled -> palette.sub
+        negative -> palette.danger
+        solid -> palette.canvas
+        else -> palette.ink
+    }
+    Row(
+        modifier = modifier
+            .alpha(if (enabled) 1f else 0.45f)
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(container)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .then(
+                if (contentDescription == null) {
+                    Modifier
+                } else {
+                    Modifier.semantics { this.contentDescription = contentDescription }
+                },
+            )
+            .padding(horizontal = 17.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) {
+            Icon(
+                painter = painterResource(icon),
+                contentDescription = null,
+                tint = content,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        Text(
+            text = label,
+            color = content,
+            fontSize = 14.sp,
+            lineHeight = 18.sp,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
+            modifier = if (contentDescription == null) Modifier else Modifier.clearAndSetSemantics { },
+        )
+    }
 }
