@@ -47,6 +47,8 @@ jobs:
             server/live-call.e2e.test.ts server/live-config-auth.e2e.test.ts \
             server/routine-model.e2e.test.ts server/routines-multi-bot.test.ts server/routine-same-conversation.e2e.test.ts \
             server/phone-push.test.ts server/routine-push-line.test.ts server/phones.e2e.test.ts \
+            server/agenda.test.ts server/drivers/agents-quote-tool.test.ts server/host/turn-quotes.test.ts \
+            server/routes/threads-quote.test.ts server/index-quote.test.ts server/drivers/agents-catalog-wire.test.ts \
             server/automation-reports.test.ts server/thread-capacity-api.test.ts
       - name: Package the server and web app
         if: github.event_name == 'workflow_dispatch'
