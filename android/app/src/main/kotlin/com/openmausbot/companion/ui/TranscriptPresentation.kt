@@ -62,8 +62,10 @@ fun AssistantTurnChip(
     openLink: (String, Message) -> Unit,
     openAttachment: (DisplayedMessageAttachment, Message, DownloadedFile?) -> Unit,
     openThread: (ThreadRef) -> Unit,
+    onOpenQuote: ((Message) -> Unit)? = null,
 ) {
     val haptics = rememberHaptics()
+    val palette = studioPalette()
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Box(
             modifier = Modifier.heightIn(min = MIN_TOUCH_TARGET)
@@ -75,14 +77,18 @@ fun AssistantTurnChip(
             contentAlignment = Alignment.CenterStart,
         ) {
             Row(
-                modifier = Modifier.background(secondaryTint.copy(alpha = 0.10f), RoundedCornerShape(18.dp))
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(horizontal = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Filled.Check, contentDescription = null, tint = secondaryTint, modifier = Modifier.size(14.dp))
-                Text(turn.label, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                Text(if (expanded) "Hide" else "Show", fontSize = 12.sp, color = secondaryTint)
+                Icon(Icons.Filled.Check, contentDescription = null, tint = palette.sub, modifier = Modifier.size(15.dp))
+                Text(turn.label, fontSize = 13.sp, color = palette.sub)
+                Icon(
+                    imageVector = if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = palette.sub,
+                    modifier = Modifier.size(15.dp),
+                )
             }
         }
         if (expanded) turn.items.forEach { message ->
@@ -97,7 +103,15 @@ fun AssistantTurnChip(
                     }
                 }
                 Box(Modifier.bringIntoViewRequester(requester)) {
-                    MessageRow(chat, message, openLink = openLink, openAttachment = openAttachment, openThread = openThread)
+                    MessageRow(
+                        chat,
+                        message,
+                        startsRun = false,
+                        openLink = openLink,
+                        openAttachment = openAttachment,
+                        openThread = openThread,
+                        onOpenQuote = onOpenQuote,
+                    )
                 }
             }
         }
@@ -140,11 +154,11 @@ fun WebhookMessageBody(content: WebhookMessageContent, foreground: Color) {
 @Composable
 internal fun TurnPlanCard(plan: TranscriptRow.Plan, active: Boolean) {
     var expanded by remember(plan.id, active) { mutableStateOf(active) }
-    val colors = MaterialTheme.colorScheme
+    val palette = studioPalette()
     Column(
         modifier = Modifier.fillMaxWidth()
-            .background(colors.surfaceContainer, RoundedCornerShape(18.dp))
-            .padding(horizontal = 12.dp),
+            .background(palette.wash, RoundedCornerShape(22.dp))
+            .padding(horizontal = 14.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().heightIn(min = MIN_TOUCH_TARGET)
@@ -153,12 +167,17 @@ internal fun TurnPlanCard(plan: TranscriptRow.Plan, active: Boolean) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Plan", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-            Text(plan.label, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            Text(
+                "Plan",
+                style = MaterialTheme.typography.titleSmall,
+                color = palette.ink,
+                modifier = Modifier.weight(1f),
+            )
+            Text(plan.label, style = MaterialTheme.typography.bodySmall, color = palette.sub)
             Icon(
                 if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
                 contentDescription = null,
-                tint = colors.onSurfaceVariant,
+                tint = palette.sub,
             )
         }
         if (expanded) {
@@ -181,11 +200,20 @@ internal fun TurnPlanCard(plan: TranscriptRow.Plan, active: Boolean) {
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (done) {
-                            Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Filled.Check, contentDescription = null, tint = palette.aqua, modifier = Modifier.size(18.dp))
                         } else {
-                            Text(if (inProgress) "◐" else "○", modifier = Modifier.size(18.dp))
+                            Text(
+                                if (inProgress) "◐" else "○",
+                                color = if (inProgress) palette.violet else palette.sub,
+                                modifier = Modifier.size(18.dp),
+                            )
                         }
-                        Text(step.text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        Text(
+                            step.text,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.ink,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
             }

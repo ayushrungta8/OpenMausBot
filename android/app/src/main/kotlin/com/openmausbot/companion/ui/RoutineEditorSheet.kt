@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
@@ -41,6 +42,7 @@ import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
@@ -125,6 +127,7 @@ internal fun RoutineEditorSheet(
     val opened = remember { target }
     val seed = opened.seed
     val zone = remember { ZoneId.systemDefault() }
+    val palette = studioPalette()
 
     var name by rememberSaveable { mutableStateOf(seed?.name ?: "") }
     var prompt by rememberSaveable { mutableStateOf(seed?.prompt ?: "") }
@@ -135,8 +138,14 @@ internal fun RoutineEditorSheet(
     }
     val modelSelection = modelParts?.let { ModelSelection(it[0], it[1], it[2].ifEmpty { null }) }
     val originalAdditionalBots = seed?.botIds.orEmpty().filter { it != seed?.botId }
+    val seededBotId = opened.initialBotId?.takeIf { id -> state.bots.any { it.id == id && it.hidden != true } }
     var agent by rememberSaveable(stateSaver = AgentChoiceSaver) {
-        mutableStateOf(AgentChoice(seed?.botId.orEmpty(), additionalBots = originalAdditionalBots))
+        mutableStateOf(
+            AgentChoice(
+                seed?.botId ?: seededBotId.orEmpty(),
+                additionalBots = originalAdditionalBots,
+            ),
+        )
     }
     var additionalBotsExpanded by rememberSaveable { mutableStateOf(originalAdditionalBots.isNotEmpty()) }
     var runOn by rememberSaveable(stateSaver = RunLocationSaver) {
@@ -206,7 +215,9 @@ internal fun RoutineEditorSheet(
     // once is [AgentChoice.applied], which is saved — a later fleet frame and a
     // restored form both leave a deliberate "Choose an agent" alone.
     LaunchedEffect(Unit) {
-        agent = agent.withDefault(session.state.value.bots.firstOrNull { it.hidden != true }?.id)
+        val botsNow = session.state.value.bots
+        val seeded = opened.initialBotId?.takeIf { id -> botsNow.any { it.id == id && it.hidden != true } }
+        agent = agent.withDefault(seeded ?: botsNow.firstOrNull { it.hidden != true }?.id)
     }
     LaunchedEffect(Unit) {
         availability = session.loadRoutineRunAvailability()
@@ -240,13 +251,17 @@ internal fun RoutineEditorSheet(
         onDismissRequest = dismiss,
         sheetState = sheetState,
         sheetGesturesEnabled = !saving,
+        containerColor = palette.canvas,
+        contentColor = palette.ink,
     ) {
         val focus = LocalFocusManager.current
         Text(
             text = if (opened.routineId == null) "New routine" else "Edit routine",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 14.dp),
+            fontSize = 20.sp,
+            lineHeight = 26.sp,
+            fontWeight = FontWeight.Bold,
+            color = palette.ink,
+            modifier = Modifier.padding(start = PlannerGutter, end = PlannerGutter, bottom = 14.dp),
         )
         Column(
             modifier = Modifier.weight(1f, fill = false)
@@ -254,8 +269,10 @@ internal fun RoutineEditorSheet(
                 .padding(bottom = 18.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            FormSection(header = "Work") {
+            PlannerFormSection(header = "Work") {
                 OutlinedTextField(
+                    colors = plannerOutlinedFieldColors(),
+                    shape = PlannerFieldShape,
                     value = name,
                     onValueChange = { name = it },
                     label = { Text("Routine name") },
@@ -301,6 +318,8 @@ internal fun RoutineEditorSheet(
                 }
 
                 OutlinedTextField(
+                    colors = plannerOutlinedFieldColors(),
+                    shape = PlannerFieldShape,
                     value = prompt,
                     onValueChange = { prompt = it },
                     label = { Text("What should the agent do?") },
@@ -312,7 +331,7 @@ internal fun RoutineEditorSheet(
 
             }
 
-            FormSection(
+            PlannerFormSection(
                 header = "Where does it run?",
                 footer = RoutineRules.locationFooter(runOn, availability),
             ) {
@@ -349,9 +368,8 @@ internal fun RoutineEditorSheet(
                 }
             }
 
-            FormSection(
+            PlannerFormSection(
                 header = "Schedule",
-                contentHorizontalPadding = if (kind == RoutineSchedule.Kind.DAILY) 6.dp else 12.dp,
                 footer = if (kind == RoutineSchedule.Kind.INTERVAL) {
                     RoutineRules.INTERVAL_SCHEDULE_FOOTER
                 } else {
@@ -481,6 +499,8 @@ internal fun RoutineEditorSheet(
                         if (intervalUsesCustom) {
                             val invalidCustomInterval = customIntervalEdited && intervalMinutes == null
                             OutlinedTextField(
+                    colors = plannerOutlinedFieldColors(),
+                    shape = PlannerFieldShape,
                                 value = intervalMinutesText,
                                 onValueChange = { value ->
                                     if (value.length <= 4 && value.all(Char::isDigit)) {
@@ -520,7 +540,7 @@ internal fun RoutineEditorSheet(
                 }
             }
 
-            FormSection(
+            PlannerFormSection(
                 header = null,
                 footer = if (advancedExpanded) {
                     "Optional. This only stops a stuck run; it does not control how often the routine starts."
@@ -562,6 +582,8 @@ internal fun RoutineEditorSheet(
                     }
                     if (canEditPushLine) {
                         OutlinedTextField(
+                    colors = plannerOutlinedFieldColors(),
+                    shape = PlannerFieldShape,
                             value = pushLine,
                             onValueChange = { text ->
                                 val end = text.offsetByCodePoints(
@@ -579,23 +601,31 @@ internal fun RoutineEditorSheet(
                 }
             }
         }
-        HorizontalDivider()
+        HorizontalDivider(color = palette.line)
         saveError?.let {
             Text(
                 it,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp)
+                color = palette.danger,
+                modifier = Modifier.padding(start = PlannerGutter, end = PlannerGutter, top = 8.dp)
                     .semantics { liveRegion = LiveRegionMode.Polite },
             )
         }
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TextButton(onClick = dismiss, enabled = !saving) { Text("Cancel") }
+            TextButton(onClick = dismiss, enabled = !saving) {
+                Text("Cancel", color = if (saving) palette.sub else palette.violet)
+            }
             Button(
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = palette.ink,
+                    contentColor = palette.canvas,
+                    disabledContainerColor = palette.wash,
+                    disabledContentColor = palette.sub,
+                ),
                 onClick = {
                     if (canSave && !saving) {
                         val schedule = RoutineRules.schedule(
@@ -833,6 +863,8 @@ private fun TimeoutPicker(value: Int?, enabled: Boolean, onSelect: (Int?) -> Uni
         modifier = Modifier.fillMaxWidth(),
     ) {
         OutlinedTextField(
+                    colors = plannerOutlinedFieldColors(),
+                    shape = PlannerFieldShape,
             value = value?.let { "$it minutes" } ?: "No limit",
             onValueChange = {},
             readOnly = true,
@@ -882,6 +914,8 @@ private fun AgentPicker(
         modifier = Modifier.fillMaxWidth(),
     ) {
         OutlinedTextField(
+                    colors = plannerOutlinedFieldColors(),
+                    shape = PlannerFieldShape,
             value = label,
             enabled = canChoose,
             singleLine = true,
@@ -931,6 +965,7 @@ private fun RadioRow(
     painter: Int? = null,
     onSelect: () -> Unit,
 ) {
+    val palette = studioPalette()
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -944,23 +979,29 @@ private fun RadioRow(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RadioButton(selected = selected, onClick = null, enabled = enabled)
+        RadioButton(
+            selected = selected,
+            onClick = null,
+            enabled = enabled,
+            colors = RadioButtonDefaults.colors(
+                selectedColor = palette.violet,
+                unselectedColor = palette.sub,
+                disabledSelectedColor = palette.sub.copy(alpha = 0.45f),
+                disabledUnselectedColor = palette.sub.copy(alpha = 0.35f),
+            ),
+        )
         painter?.let {
             Icon(
                 painter = painterResource(it),
                 contentDescription = null,
-                tint = if (enabled) secondaryTint else secondaryTint.copy(alpha = 0.5f),
+                tint = if (enabled) palette.sub else palette.sub.copy(alpha = 0.5f),
                 modifier = Modifier.size(20.dp),
             )
         }
         Text(
             text = label,
             fontSize = 15.sp,
-            color = if (enabled) {
-                MaterialTheme.colorScheme.onSurface
-            } else {
-                secondaryTint.copy(alpha = 0.5f)
-            },
+            color = if (enabled) palette.ink else palette.sub.copy(alpha = 0.5f),
         )
     }
 }
@@ -987,10 +1028,11 @@ private fun ValueRow(
         verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
         itemVerticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, fontSize = 15.sp, color = secondaryTint, modifier = Modifier.padding(end = 12.dp))
+        val palette = studioPalette()
+        Text(label, fontSize = 15.sp, color = palette.sub, modifier = Modifier.padding(end = 12.dp))
         Box {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(value, fontSize = 15.sp, color = MaterialTheme.colorScheme.primary)
+                Text(value, fontSize = 15.sp, color = palette.violet)
                 trailingIcon?.invoke()
             }
             valueMenu?.invoke()
@@ -1037,8 +1079,8 @@ private fun DayToggle(
     modifier: Modifier,
     onToggle: (Boolean) -> Unit,
 ) {
-    val colors = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(10.dp)
+    val palette = studioPalette()
+    val shape = RoundedCornerShape(12.dp)
     Box(
         modifier = modifier.heightIn(min = MIN_TOUCH_TARGET)
             .clip(shape)
@@ -1049,20 +1091,27 @@ private fun DayToggle(
     ) {
         Box(
             modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp)
-                .background(if (on) colors.primaryContainer else colors.surfaceContainerHighest, shape)
-                .border(1.dp, if (on) colors.primary.copy(alpha = 0.45f) else Color.Transparent, shape)
+                .background(
+                    when {
+                        !enabled -> palette.wash.copy(alpha = 0.5f)
+                        on -> palette.ink
+                        else -> palette.wash
+                    },
+                    shape,
+                )
                 .padding(vertical = 6.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = name.take(3),
                 modifier = Modifier.clearAndSetSemantics {},
-                style = MaterialTheme.typography.labelMedium,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = when {
-                    !enabled -> colors.onSurface.copy(alpha = 0.38f)
-                    on -> colors.onPrimaryContainer
-                    else -> colors.onSurfaceVariant
+                    !enabled -> palette.sub.copy(alpha = 0.5f)
+                    on -> palette.canvas
+                    else -> palette.sub
                 },
                 textAlign = TextAlign.Center,
             )

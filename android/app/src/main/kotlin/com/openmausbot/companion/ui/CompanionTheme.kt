@@ -9,75 +9,87 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.sp
+import com.openmausbot.companion.R
 
-// Light neutrals follow the desktop Daylight surfaces. The shared accent
-// stays monochrome in both modes so a bot can carry its own color.
+internal val LightFocus = Color(0xFF4F458F)
+internal val DarkFocus = Color(0xFFCCBFFF)
+
+// Solid controls stay monochrome so each bot's accent carries its identity.
 private val LightColors = lightColorScheme(
-    primary = Color(0xFF242424),
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFE2E2E2),
-    onPrimaryContainer = Color(0xFF181818),
-    secondary = Color(0xFF545454),
-    onSecondary = Color.White,
-    secondaryContainer = Color(0xFFE6E6E6),
-    onSecondaryContainer = Color(0xFF242424),
-    tertiary = Color(0xFF805500),
-    onTertiary = Color.White,
-    tertiaryContainer = Color(0xFFFFE6AF),
-    onTertiaryContainer = Color(0xFF513400),
-    background = Color(0xFFFCFCFC),
-    onBackground = Color(0xFF0D0D0D),
-    surface = Color(0xFFFCFCFC),
-    onSurface = Color(0xFF0D0D0D),
-    surfaceVariant = Color(0xFFE6E6E6),
-    onSurfaceVariant = Color(0xFF575757),
-    surfaceTint = Color(0xFF242424),
-    inverseSurface = Color(0xFF202020),
-    inverseOnSurface = Color(0xFFF5F5F5),
-    inversePrimary = Color(0xFFF5F5F5),
-    outline = Color(0xFF757575),
-    outlineVariant = Color(0xFFD0D0D0),
-    surfaceContainerLowest = Color.White,
-    surfaceContainerLow = Color(0xFFF7F7F7),
-    surfaceContainer = Color(0xFFEEEEEE),
-    surfaceContainerHigh = Color(0xFFE6E6E6),
-    surfaceContainerHighest = Color(0xFFDEDEDE),
+    primary = Color(0xFF282438),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFE8DDFB),
+    onPrimaryContainer = Color(0xFF514183),
+    secondary = Color(0xFF625E6B),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFE9E3F4),
+    onSecondaryContainer = Color(0xFF17171C),
+    tertiary = Color(0xFF834638),
+    onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFFFAE6D7),
+    onTertiaryContainer = Color(0xFF834638),
+    background = StudioCanvasLight,
+    onBackground = Color(0xFF19191F),
+    surface = StudioCanvasLight,
+    onSurface = Color(0xFF19191F),
+    surfaceVariant = StudioWashLight,
+    onSurfaceVariant = Color(0xFF65656E),
+    surfaceTint = Color(0xFF282438),
+    inverseSurface = Color(0xFF19191F),
+    inverseOnSurface = StudioCanvasLight,
+    inversePrimary = Color(0xFFE9E1FF),
+    outline = Color(0xFF81798D),
+    outlineVariant = StudioLineLight,
+    surfaceContainerLowest = StudioCanvasLight,
+    surfaceContainerLow = StudioSurfaceLight,
+    surfaceContainer = StudioWashLight,
+    surfaceContainerHigh = StudioSurfaceLight,
+    surfaceContainerHighest = StudioWashLight,
+    error = Color(0xFF8C3D35),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFF9EAE8),
+    onErrorContainer = Color(0xFF8C3D35),
 )
 
-// Dark anchors are sampled from the Mac settings surface, card and controls.
 private val DarkColors = darkColorScheme(
-    primary = Color(0xFFF5F5F5),
-    onPrimary = Color(0xFF121212),
-    primaryContainer = Color(0xFF363636),
-    onPrimaryContainer = Color(0xFFF5F5F5),
-    secondary = Color(0xFFBDBDBD),
-    onSecondary = Color(0xFF181818),
-    secondaryContainer = Color(0xFF2D2D2D),
-    onSecondaryContainer = Color(0xFFF5F5F5),
-    tertiary = Color(0xFFFFBD68),
-    onTertiary = Color(0xFF301A00),
-    tertiaryContainer = Color(0xFF51350D),
-    onTertiaryContainer = Color(0xFFFFDAA2),
-    background = Color(0xFF121212),
-    onBackground = Color(0xFFF5F5F5),
-    surface = Color(0xFF121212),
-    onSurface = Color(0xFFF5F5F5),
-    surfaceVariant = Color(0xFF2D2D2D),
-    onSurfaceVariant = Color(0xFFACACAC),
-    surfaceTint = Color(0xFFF5F5F5),
-    inverseSurface = Color(0xFFF5F5F5),
-    inverseOnSurface = Color(0xFF202020),
-    inversePrimary = Color(0xFF242424),
-    outline = Color(0xFF777777),
-    outlineVariant = Color(0xFF343434),
-    surfaceContainerLowest = Color(0xFF0A0A0A),
-    surfaceContainerLow = Color(0xFF202020),
-    surfaceContainer = Color(0xFF242424),
-    surfaceContainerHigh = Color(0xFF2D2D2D),
-    surfaceContainerHighest = Color(0xFF3D3D3D),
+    primary = Color(0xFFE9E1FF),
+    onPrimary = Color(0xFF26203C),
+    primaryContainer = Color(0xFF372B52),
+    onPrimaryContainer = Color(0xFFE9E1FF),
+    secondary = Color(0xFFBBB3C6),
+    onSecondary = Color(0xFF26203C),
+    secondaryContainer = Color(0xFF392F4A),
+    onSecondaryContainer = Color(0xFFF8F6FC),
+    tertiary = Color(0xFFFFD6BE),
+    onTertiary = Color(0xFF26203C),
+    tertiaryContainer = Color(0xFF493528),
+    onTertiaryContainer = Color(0xFFFFD6BE),
+    background = StudioCanvasDark,
+    onBackground = Color(0xFFF6F5FA),
+    surface = StudioCanvasDark,
+    onSurface = Color(0xFFF6F5FA),
+    surfaceVariant = StudioWashDark,
+    onSurfaceVariant = Color(0xFFB0AEB9),
+    surfaceTint = Color(0xFFE9E1FF),
+    inverseSurface = Color(0xFFF6F5FA),
+    inverseOnSurface = StudioCanvasDark,
+    inversePrimary = Color(0xFF282438),
+    outline = Color(0xFF8F869C),
+    outlineVariant = StudioLineDark,
+    surfaceContainerLowest = StudioCanvasDark,
+    surfaceContainerLow = StudioSurfaceDark,
+    surfaceContainer = StudioWashDark,
+    surfaceContainerHigh = StudioSurfaceDark,
+    surfaceContainerHighest = StudioWashDark,
+    error = Color(0xFFF4B1A6),
+    onError = Color(0xFF422D31),
+    errorContainer = Color(0xFF422D31),
+    onErrorContainer = Color(0xFFF4B1A6),
 )
 
 /**
@@ -134,29 +146,36 @@ private val DarkColors = darkColorScheme(
  * `notifications.NotificationText`, which anchors each notification paragraph
  * that would otherwise take the shade's base direction.
  */
+private val StudioFontFamily = FontFamily(
+    Font(R.font.geist_regular, FontWeight.Normal),
+    Font(R.font.geist_medium, FontWeight.Medium),
+    Font(R.font.geist_semibold, FontWeight.SemiBold),
+    Font(R.font.geist_bold, FontWeight.Bold),
+)
+
 private fun TextStyle.companionStyle(): TextStyle = copy(
-    fontFamily = FontFamily.SansSerif,
+    fontFamily = StudioFontFamily,
     letterSpacing = 0.sp,
     textDirection = TextDirection.ContentOrLtr,
 )
 
 private val CompanionTypography: Typography = Typography().run {
     copy(
-        displayLarge = displayLarge.companionStyle(),
-        displayMedium = displayMedium.companionStyle(),
-        displaySmall = displaySmall.companionStyle(),
-        headlineLarge = headlineLarge.companionStyle(),
-        headlineMedium = headlineMedium.companionStyle(),
-        headlineSmall = headlineSmall.companionStyle(),
-        titleLarge = titleLarge.companionStyle(),
-        titleMedium = titleMedium.companionStyle(),
-        titleSmall = titleSmall.companionStyle(),
-        bodyLarge = bodyLarge.companionStyle().copy(fontSize = 16.sp, lineHeight = 21.sp),
-        bodyMedium = bodyMedium.companionStyle().copy(lineHeight = 19.sp),
-        bodySmall = bodySmall.companionStyle(),
-        labelLarge = labelLarge.companionStyle(),
-        labelMedium = labelMedium.companionStyle(),
-        labelSmall = labelSmall.companionStyle(),
+        displayLarge = displayLarge.companionStyle().copy(fontSize = 32.sp, lineHeight = 38.sp, fontWeight = FontWeight.SemiBold),
+        displayMedium = displayMedium.companionStyle().copy(fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.SemiBold),
+        displaySmall = displaySmall.companionStyle().copy(fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold),
+        headlineLarge = headlineLarge.companionStyle().copy(fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold),
+        headlineMedium = headlineMedium.companionStyle().copy(fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold),
+        headlineSmall = headlineSmall.companionStyle().copy(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold),
+        titleLarge = titleLarge.companionStyle().copy(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold),
+        titleMedium = titleMedium.companionStyle().copy(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold),
+        titleSmall = titleSmall.companionStyle().copy(fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.Medium),
+        bodyLarge = bodyLarge.companionStyle().copy(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.Normal),
+        bodyMedium = bodyMedium.companionStyle().copy(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Normal),
+        bodySmall = bodySmall.companionStyle().copy(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium),
+        labelLarge = labelLarge.companionStyle().copy(fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.Medium),
+        labelMedium = labelMedium.companionStyle().copy(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium),
+        labelSmall = labelSmall.companionStyle().copy(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium),
     )
 }
 
@@ -180,7 +199,7 @@ val secondaryTint: Color
 // The desktop uses green to report a live or successful state.
 internal val successTint: Color
     @Composable get() = if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) {
-        Color(0xFF43D591)
+        Color(0xFFA1DEC2)
     } else {
-        Color(0xFF1F7A4D)
+        Color(0xFF25674D)
     }

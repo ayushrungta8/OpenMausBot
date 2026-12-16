@@ -270,6 +270,21 @@ class CompanionClient(
         ),
     )
 
+    /** Fresh source text and author for the stored quote on one reply message. */
+    suspend fun quote(threadId: String, messageId: String): ResolvedQuote =
+        try {
+            send<ResolvedQuote>(
+                makeRequest(
+                    "GET",
+                    "/api/threads/${segment(threadId)}/messages/${segment(messageId)}/quote",
+                ),
+            )
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Throwable) {
+            ResolvedQuote.Unavailable
+        }
+
     suspend fun search(query: String, limit: Int = 40): List<SearchHit> = send<SearchResponse>(
         makeRequest("GET", "/api/search", listOf("q" to query, "limit" to limit.toString())),
     ).hits
@@ -600,6 +615,86 @@ class CompanionClient(
 
     suspend fun deleteRoutine(id: String) {
         sendUnit(makeRequest("DELETE", "/api/routines/${segment(id)}"))
+    }
+
+    suspend fun agenda(botId: String, from: String? = null, to: String? = null): AgendaResponse =
+        send(
+            makeRequest(
+                "GET",
+                "/api/bots/${segment(botId)}/agenda",
+                query = buildList {
+                    from?.let { add("from" to it) }
+                    to?.let { add("to" to it) }
+                },
+            ),
+        )
+
+    suspend fun createAgendaEvent(botId: String, input: AgendaEventInput): AgendaEvent =
+        send<AgendaEventResponse>(
+            makeRequest(
+                "POST",
+                "/api/bots/${segment(botId)}/agenda/events",
+                body = agendaEventBody(input),
+            ),
+        ).event
+
+    suspend fun updateAgendaEvent(botId: String, eventId: String, input: AgendaEventInput): AgendaEvent =
+        send<AgendaEventResponse>(
+            makeRequest(
+                "PATCH",
+                "/api/bots/${segment(botId)}/agenda/events/${segment(eventId)}",
+                body = agendaEventBody(input),
+            ),
+        ).event
+
+    suspend fun createAgendaTask(botId: String, input: AgendaTaskInput): AgendaTask =
+        send<AgendaTaskResponse>(
+            makeRequest(
+                "POST",
+                "/api/bots/${segment(botId)}/agenda/tasks",
+                body = buildJsonObject {
+                    put("title", input.title)
+                    input.dueDate?.takeIf { it.isNotBlank() }?.let { put("dueDate", it) }
+                    input.notes?.let { put("notes", it) }
+                    input.listId?.let { put("listId", it) }
+                },
+            ),
+        ).task
+
+    suspend fun updateAgendaTask(
+        botId: String,
+        taskId: String,
+        title: String? = null,
+        dueDate: String? = null,
+        clearDue: Boolean = false,
+        notes: String? = null,
+        status: String? = null,
+        listId: String = "@default",
+    ): AgendaTask = send<AgendaTaskResponse>(
+        makeRequest(
+            "PATCH",
+            "/api/bots/${segment(botId)}/agenda/tasks/${segment(taskId)}",
+            body = buildJsonObject {
+                put("listId", listId)
+                title?.let { put("title", it) }
+                if (dueDate != null) put("dueDate", dueDate)
+                else if (clearDue) put("dueDate", JsonNull)
+                notes?.let { put("notes", it) }
+                status?.let { put("status", it) }
+            },
+        ),
+    ).task
+
+    private fun agendaEventBody(input: AgendaEventInput): JsonObject = buildJsonObject {
+        put("title", input.title)
+        put("date", input.date)
+        put("allDay", input.allDay)
+        input.start?.let { put("start", it) }
+        input.end?.let { put("end", it) }
+        input.endDate?.let { put("endDate", it) }
+        input.timeZone?.let { put("timeZone", it) }
+        input.location?.let { put("location", it) }
+        input.calendarId?.let { put("calendarId", it) }
     }
 
     suspend fun createRoom(name: String?, memberIds: List<String>): Room {

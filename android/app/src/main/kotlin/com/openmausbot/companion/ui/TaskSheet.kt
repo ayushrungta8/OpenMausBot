@@ -1,6 +1,8 @@
 package com.openmausbot.companion.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,29 +11,36 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.BasicAlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -39,19 +48,31 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.DialogProperties
+import com.openmausbot.companion.R
 import com.openmausbot.companion.core.Bot
 import com.openmausbot.companion.core.BotTask
 import com.openmausbot.companion.core.Chat
@@ -61,7 +82,11 @@ import com.openmausbot.companion.core.ChatTarget
 import com.openmausbot.companion.core.target
 import com.openmausbot.companion.core.forTask
 import com.openmausbot.companion.core.BotThreadGroup
+import com.openmausbot.companion.core.ConversationRouting
+import com.openmausbot.companion.core.displayTitle
+import com.openmausbot.companion.core.isClosed
 import com.openmausbot.companion.core.isSnoozed
+import com.openmausbot.companion.core.listStamp
 import com.openmausbot.companion.core.threadGroups
 import com.openmausbot.companion.core.isArchived
 
@@ -108,6 +133,8 @@ fun TaskSheet(
     var pendingSnooze by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
+    val search = query.trim()
 
     fun failed() {
         error = session.actionError ?: "Couldn't update this thread. Try again."
@@ -137,6 +164,20 @@ fun TaskSheet(
         is Chat.RoomChat -> listOf(BotThreadGroup(null, TaskRules.tasks(current))) to emptyList()
     }
 
+    val mainThreadId = (current as? Chat.BotChat)?.let { ConversationRouting.resolveMainThreadId(it.bot) }
+    val matches: (BotTask) -> Boolean = { task ->
+        search.isEmpty() || task.displayTitle.contains(search, ignoreCase = true)
+    }
+    val mainTask = mainThreadId
+        ?.let { id -> (groups.flatMap { it.tasks } + archived).firstOrNull { it.threadId == id } }
+        ?.takeIf(matches)
+    val mainIsArchived = mainTask != null && archived.any { it.threadId == mainTask.threadId }
+    val visibleGroups = groups.mapNotNull { group ->
+        group.copy(tasks = group.tasks.filter { it.threadId != mainTask?.threadId && matches(it) })
+            .takeIf { it.tasks.isNotEmpty() }
+    }
+    val visibleArchived = archived.filter { it.threadId != mainTask?.threadId && matches(it) }
+
     val pinHandler: (BotTask) -> Unit = { task ->
         saving = true
         error = null
@@ -163,7 +204,6 @@ fun TaskSheet(
     // snoozing offer must notice without waiting for the next snapshot.
     val now = rememberSnoozeNow(groups.flatMap { it.tasks })
     val listState = rememberLazyListState()
-    val surfaceColor = MaterialTheme.colorScheme.surfaceContainerLow
     val snoozing = pendingSnooze?.let { snoozeTarget((current as? Chat.BotChat)?.bot, it) }
     if (pendingSnooze != null && snoozing == null) {
         LaunchedEffect(pendingSnooze) {
@@ -172,54 +212,180 @@ fun TaskSheet(
         }
     }
 
+    val palette = studioPalette()
+    val chatDrafts = LocalCompanion.current.chatDrafts
+    val surfaceColor = palette.canvas
+    val createThread: () -> Unit = {
+        saving = true
+        error = null
+        scope.launch {
+            val created = createTask(session, current, null)
+            saving = false
+            if (created == null) failed() else {
+                onSelectTask(created.target)
+                onDismiss()
+            }
+        }
+    }
+    val switchTo: (BotTask) -> Unit = { task ->
+        saving = true
+        error = null
+        scope.launch {
+            val selected = switchTask(session, task, current)
+            saving = false
+            if (selected == null) failed() else {
+                onSelectTask(selected.target)
+                onDismiss()
+            }
+        }
+    }
+    val renameTask: (BotTask) -> Unit = { task ->
+        title = task.title
+        error = null
+        renaming = task
+    }
+    val snoozeTask: (BotTask) -> Unit = { task ->
+        error = null
+        pendingSnooze = task.threadId
+    }
+    val deleteTask: (BotTask) -> Unit = { task ->
+        error = null
+        pendingDelete = task
+    }
+
     // Keep the picker state while showing just one focusable dialog at a time.
-    if (renaming == null && pendingDelete == null && snoozing == null) BasicAlertDialog(
-        onDismissRequest = { if (!saving) onDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Surface(
-            modifier = Modifier.padding(horizontal = 20.dp).widthIn(max = 440.dp).fillMaxWidth(),
-            shape = RoundedCornerShape(28.dp),
-            color = surfaceColor,
+    if (renaming == null && pendingDelete == null && snoozing == null) {
+        ModalBottomSheet(
+            onDismissRequest = { if (!saving) onDismiss() },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            sheetGesturesEnabled = !saving,
+            containerColor = surfaceColor,
+            contentColor = palette.ink,
+            dragHandle = null,
         ) {
-            Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 19.dp)
+                    .padding(top = 14.dp, bottom = 22.dp),
+            ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = MIN_TOUCH_TARGET),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "${current.name}'s threads",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold,
+                        text = "Threads",
+                        color = palette.ink,
+                        fontSize = 18.sp,
+                        lineHeight = 23.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.72).sp,
                         modifier = Modifier.weight(1f),
                     )
-                    ChromeButton(
-                        icon = Icons.Filled.Add,
-                        contentDescription = "New thread",
-                        size = 38.dp,
-                        enabled = !saving && TaskRules.canCreate(current),
-                        onClick = {
-                            saving = true
-                            error = null
-                            scope.launch {
-                                val created = createTask(session, current, null)
-                                saving = false
-                                if (created == null) failed() else {
-                                    onSelectTask(created.target)
-                                    onDismiss()
-                                }
-                            }
-                        },
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = MIN_TOUCH_TARGET)
+                            .clip(CircleShape)
+                            .clickable(
+                                enabled = !saving && TaskRules.canCreate(current),
+                                role = Role.Button,
+                                onClick = createThread,
+                            )
+                            .semantics { contentDescription = "New thread" },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(palette.wash)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Add,
+                                contentDescription = null,
+                                tint = palette.ink,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = "New",
+                                color = palette.ink,
+                                fontSize = 13.sp,
+                                lineHeight = 17.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                    TouchTarget(onClick = onDismiss, enabled = !saving, contentDescription = "Close") {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = null,
+                            tint = palette.ink,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp, bottom = 10.dp)
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(palette.wash)
+                        .padding(horizontal = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Search,
+                        contentDescription = null,
+                        tint = palette.sub,
+                        modifier = Modifier.size(18.dp),
                     )
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (query.isEmpty()) {
+                            Text(
+                                text = "Search threads",
+                                color = palette.sub,
+                                fontSize = 14.sp,
+                                lineHeight = 19.sp,
+                            )
+                        }
+                        BasicTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            enabled = !saving,
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                color = palette.ink,
+                                fontSize = 14.sp,
+                                lineHeight = 19.sp,
+                            ),
+                            cursorBrush = SolidColor(palette.violet),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics {
+                                    if (query.isEmpty()) text = AnnotatedString("Search threads")
+                                },
+                        )
+                    }
                 }
 
                 error?.let {
-                    Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(vertical = 8.dp))
+                    Text(
+                        it,
+                        color = palette.danger,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        modifier = Modifier.padding(vertical = 6.dp),
+                    )
                 }
 
                 LazyColumn(
-                    modifier = Modifier.heightIn(max = 360.dp).drawWithCache {
+                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false).drawWithCache {
                         val edge = 20.dp.toPx().coerceAtMost(size.height)
                         val top = size.height - edge
                         val fade = Brush.verticalGradient(
@@ -237,11 +403,48 @@ fun TaskSheet(
                     state = listState,
                     contentPadding = PaddingValues(bottom = 8.dp),
                 ) {
-                    groups.forEach { group ->
+                    if (mainTask == null && visibleGroups.isEmpty() && visibleArchived.isEmpty() && search.isNotEmpty()) {
+                        item(key = "no-threads") {
+                            Text(
+                                "No threads found",
+                                color = palette.sub,
+                                fontSize = 14.sp,
+                                modifier = Modifier.padding(vertical = 12.dp),
+                            )
+                        }
+                    }
+                    mainTask?.let { task ->
+                        item(key = task.threadId) {
+                            TaskRow(
+                                task = task,
+                                chat = current,
+                                enabled = !saving,
+                                now = now,
+                                main = true,
+                                queued = task.threadId in state.queuedThreadIds,
+                                hasDraft = chatDrafts.get(task.threadId)?.text?.isNotBlank() == true,
+                                onSwitch = { switchTo(task) },
+                                onRename = { renameTask(task) },
+                                onSnooze = if (!mainIsArchived) {
+                                    { snoozeTask(task) }
+                                } else {
+                                    null
+                                },
+                                onDelete = { deleteTask(task) },
+                                onArchive = (current as? Chat.BotChat)?.let { archiveHandler },
+                                onPin = pinHandler,
+                            )
+                        }
+                    }
+                    visibleGroups.forEach { group ->
                         group.project?.let { project ->
                             item(key = group.id) {
                                 Text(
-                                    "${project.emoji ?: "📁"} ${project.name}", color = secondaryTint,
+                                    text = "${project.emoji ?: "📁"} ${project.name}",
+                                    color = palette.sub,
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                    fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
                                 )
                             }
@@ -252,91 +455,51 @@ fun TaskSheet(
                                 chat = current,
                                 enabled = !saving,
                                 now = now,
+                                main = task.threadId == mainThreadId,
                                 queued = task.threadId in state.queuedThreadIds,
-                                onSwitch = {
-                                    saving = true
-                                    error = null
-                                    scope.launch {
-                                        val selected = switchTask(session, task, current)
-                                        saving = false
-                                        if (selected == null) failed() else {
-                                            onSelectTask(selected.target)
-                                            onDismiss()
-                                        }
-                                    }
-                                },
-                                onRename = {
-                                    title = task.title
-                                    error = null
-                                    renaming = task
-                                },
+                                hasDraft = chatDrafts.get(task.threadId)?.text?.isNotBlank() == true,
+                                onSwitch = { switchTo(task) },
+                                onRename = { renameTask(task) },
                                 onSnooze = if (current is Chat.BotChat) {
-                                    { error = null; pendingSnooze = task.threadId }
+                                    { snoozeTask(task) }
                                 } else {
                                     null
                                 },
-                                onDelete = { error = null; pendingDelete = task },
+                                onDelete = { deleteTask(task) },
                                 onArchive = (current as? Chat.BotChat)?.let { archiveHandler },
                                 onPin = pinHandler,
                             )
                         }
                     }
-                    if (archived.isNotEmpty()) {
+                    if (visibleArchived.isNotEmpty()) {
                         item(key = "archived") {
                             Text(
                                 "Archived",
-                                fontSize = 13.sp,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = secondaryTint,
+                                color = palette.sub,
                                 modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
                             )
                         }
-                        items(archived, key = { it.threadId }) { task ->
+                        items(visibleArchived, key = { it.threadId }) { task ->
                             TaskRow(
                                 task = task,
                                 chat = current,
                                 enabled = !saving,
                                 now = now,
+                                main = task.threadId == mainThreadId,
                                 queued = task.threadId in state.queuedThreadIds,
-                                onSwitch = {
-                                    saving = true
-                                    error = null
-                                    scope.launch {
-                                        val selected = switchTask(session, task, current)
-                                        saving = false
-                                        if (selected == null) failed() else {
-                                            onSelectTask(selected.target)
-                                            onDismiss()
-                                        }
-                                    }
-                                },
-                                onRename = {
-                                    title = task.title
-                                    error = null
-                                    renaming = task
-                                },
+                                hasDraft = chatDrafts.get(task.threadId)?.text?.isNotBlank() == true,
+                                onSwitch = { switchTo(task) },
+                                onRename = { renameTask(task) },
                                 onSnooze = null,
-                                onDelete = { error = null; pendingDelete = task },
+                                onDelete = { deleteTask(task) },
                                 onArchive = (current as? Chat.BotChat)?.let { archiveHandler },
                                 onPin = pinHandler,
                             )
                         }
                     }
-                }
-
-                if (listState.canScrollBackward || listState.canScrollForward) {
-                    HorizontalDivider()
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                    horizontalArrangement = Arrangement.End,
-                ) {
-                    TextButton(
-                        onClick = onDismiss,
-                        enabled = !saving,
-                        modifier = Modifier.widthIn(min = MIN_TOUCH_TARGET),
-                        contentPadding = PaddingValues(0.dp),
-                    ) { Text("Done", maxLines = 1) }
                 }
             }
         }
@@ -500,6 +663,8 @@ private fun TaskRow(
     enabled: Boolean,
     now: Long,
     queued: Boolean,
+    main: Boolean = false,
+    hasDraft: Boolean = false,
     onSwitch: () -> Unit,
     onRename: () -> Unit,
     onSnooze: (() -> Unit)?,
@@ -508,39 +673,142 @@ private fun TaskRow(
     onPin: (BotTask) -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    val palette = studioPalette()
     val title = TaskRules.title(task)
+    val selected = TaskRules.isCurrent(task, chat)
     val canDelete = enabled && TaskRules.canDelete(task, chat)
+    val runtime = task.runtimeLabel(queued)
+    val snoozed = task.isSnoozed(now)
+    val dimmed = (task.isClosed || task.isArchived || snoozed) && runtime == null && task.unread != true
+    val foldedState = when {
+        task.isClosed -> "Closed"
+        task.isArchived -> "Archived"
+        snoozed -> "Snoozed"
+        else -> null
+    }
+    val stamp = RelativeStamp.list(task.listStamp, now)
+    val meta = when {
+        main && stamp.isNotEmpty() -> "Main · $stamp"
+        main -> "Main ·"
+        else -> stamp
+    }
     fun runAction(action: () -> Unit) {
         menuOpen = false
         action()
     }
 
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        BotThreadRow(
-            task,
-            selected = TaskRules.isCurrent(task, chat),
-            modifier = Modifier.weight(1f)
-                .heightIn(min = MIN_TOUCH_TARGET)
-                .clickable(enabled = enabled && TaskRules.canSwitch(task, chat), onClick = onSwitch)
-                .padding(vertical = 9.dp),
-            now = now,
-            queued = queued,
-            titleMaxLines = if (LocalDensity.current.fontScale >= 1.5f) 3 else 2,
-        )
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 52.dp)
+                .semantics {
+                    this.selected = selected
+                    if (dimmed) foldedState?.let { stateDescription = it }
+                }
+                .combinedClickable(
+                    enabled = enabled,
+                    role = Role.Button,
+                    onClick = { if (TaskRules.canSwitch(task, chat)) onSwitch() },
+                    onLongClick = { if (enabled) menuOpen = true },
+                )
+                .padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = title,
+                color = if (dimmed) palette.sub else palette.ink,
+                fontSize = 15.sp,
+                lineHeight = 20.sp,
+                letterSpacing = (-0.3).sp,
+                fontWeight = if (task.unread == true || selected) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                runtime?.let {
+                    Text(
+                        text = it,
+                        color = when (it) {
+                            "Waiting on you", "Waiting on teammate" -> palette.amber
+                            "Working" -> palette.aqua
+                            else -> palette.sub
+                        },
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
+                if (task.unread == true) {
+                    Text(
+                        text = "Unread",
+                        color = palette.violet,
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
+                if (hasDraft) {
+                    Text(
+                        text = "Draft",
+                        color = palette.amber,
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
+                if (meta.isNotEmpty()) {
+                    Text(
+                        text = meta,
+                        color = palette.sub,
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        maxLines = 1,
+                    )
+                }
+                if (task.pinned == true) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_studio_pin),
+                        contentDescription = "Pinned",
+                        tint = palette.sub,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+                if (selected) {
+                    Icon(
+                        imageVector = Icons.Filled.Check,
+                        contentDescription = null,
+                        tint = palette.ink,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
 
         Box {
-            ChromeButton(
-                icon = Icons.Filled.MoreVert,
-                contentDescription = "Actions for $title",
-                size = 38.dp,
-                tint = secondaryTint,
-                enabled = enabled,
+            TouchTarget(
                 onClick = { menuOpen = true },
-            )
+                enabled = enabled,
+                contentDescription = "Actions for $title",
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.MoreVert,
+                    contentDescription = null,
+                    tint = palette.sub,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
             CompanionDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                 DropdownMenuItem(
                     text = { Text(if (task.pinned == true) "Unpin" else "Pin") },
@@ -567,7 +835,7 @@ private fun TaskRow(
                     )
                 }
                 DropdownMenuItem(
-                    text = { Text("Delete", color = if (canDelete) MaterialTheme.colorScheme.error else secondaryTint) },
+                    text = { Text("Delete", color = if (canDelete) palette.danger else palette.sub) },
                     enabled = canDelete,
                     onClick = { runAction(onDelete) },
                 )

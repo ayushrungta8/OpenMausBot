@@ -445,6 +445,16 @@ export type CardAnswerer = (
 /** Opens every compaction summary written without a model (recent excerpts only); the chat labels stored records by it. */
 export const EXCERPT_SUMMARY_HEADER = "Historical excerpts in chronological order; newer corrections override older requests. These excerpts may omit earlier details.";
 
+/** How a bot reply frames the message it quotes: the option it commits to, the options it offers without choosing, or its own suggestion. */
+export type QuoteKind = "choice" | "shortlist" | "recommendation";
+
+/** A stored quote reference on a bot reply. It names the quoted message only; viewers read the current stored text and author through the quote route. */
+export interface MessageQuote {
+  threadId: string;
+  messageId: string;
+  kind: QuoteKind;
+}
+
 /** One transcript line, serialized as stored. */
 export interface WireMessage extends ServerTextLine, HelperIntroField, SetupCardFields, WaitLineField, CheckBackLineField, HandoffStatusField, BugReportField, EmailDraftField, DraftBlockField {
   roomRequest?: { id: string; phase: "request" | "result" };
@@ -565,6 +575,8 @@ export interface WireMessage extends ServerTextLine, HelperIntroField, SetupCard
   parentId?: string | null;
   /** Optional flat reply reference for an inline quote. */
   replyToId?: string;
+  /** Stored quote reference on a bot reply, resolved at view time from the quoted message. */
+  quote?: MessageQuote;
   /** Stable client identity for at-most-once chat POST retries. */
   sendId?: string;
   /** Per-send channel behavior. Absent is legacy quick chat. */

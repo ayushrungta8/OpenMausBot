@@ -152,6 +152,12 @@ const ALLOWED: ReadonlyArray<{ method: string; path: RegExp }> = [
   { method: "POST", path: /^\/api\/bots\/[\w-]+\/tasks\/[\w-]+$/ },
   { method: "PATCH", path: /^\/api\/bots\/[\w-]+\/tasks\/[\w-]+$/ },
   { method: "DELETE", path: /^\/api\/bots\/[\w-]+\/tasks\/[\w-]+$/ },
+  // The phone's Tasks agenda: one day's or week's calendar events and tasks, and the narrow mutations its sheets make.
+  { method: "GET", path: /^\/api\/bots\/[\w-]+\/agenda$/ },
+  { method: "POST", path: /^\/api\/bots\/[\w-]+\/agenda\/events$/ },
+  { method: "PATCH", path: /^\/api\/bots\/[\w-]+\/agenda\/events\/[^/]+$/ },
+  { method: "POST", path: /^\/api\/bots\/[\w-]+\/agenda\/tasks$/ },
+  { method: "PATCH", path: /^\/api\/bots\/[\w-]+\/agenda\/tasks\/[^/]+$/ },
   // Read-only: no settings, no transcript.
   { method: "GET", path: /^\/api\/bots\/[\w-]+\/overview$/ },
   { method: "GET", path: /^\/api\/bots\/[\w-]+\/memory\/capacity$/ },
@@ -235,6 +241,7 @@ const ALLOWED: ReadonlyArray<{ method: string; path: RegExp }> = [
   { method: "GET", path: /^\/api\/threads\/[\w-]+\/goals$/ },
   { method: "GET", path: /^\/api\/threads\/[\w-]+\/messages\/[\w-]+\/image$/ },
   { method: "GET", path: /^\/api\/threads\/[\w-]+\/messages\/[\w-]+\/tool$/ },
+  { method: "GET", path: /^\/api\/threads\/[\w-]+\/messages\/[\w-]+\/quote$/ },
   // An app row's document is transcript data, scoped to its thread. `rpc` reaches only the app's own MCP
   // server, under the bot's tool selection and approval rules; `context` is bounded text.
   { method: "GET", path: /^\/api\/threads\/[\w-]+\/messages\/[\w-]+\/app(?:\/download)?$/ },

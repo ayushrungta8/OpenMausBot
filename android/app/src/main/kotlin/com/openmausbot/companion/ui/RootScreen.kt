@@ -380,7 +380,7 @@ private fun PairedScreen(
     BackHandler(enabled = navigator.canGoBack) { navigator.pop() }
 
     val destination = navigator.current
-    val tasksTab = destination == Destination.Routines &&
+    val tasksTab = destination == Destination.Tasks &&
         navigator.stack.size == 2 && navigator.stack.first() == Destination.Roster
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.weight(1f)) {
@@ -388,15 +388,20 @@ private fun PairedScreen(
                 Destination.Roster -> RosterScreen(navigator, botCreation)
                 Destination.Settings -> SettingsScreen(
                     onBack = navigator::pop,
-                    onOpenRoutines = { navigator.push(Destination.Routines) },
+                    onOpenRoutines = { navigator.push(Destination.Routines()) },
                     onOpenConnectedApps = { navigator.push(Destination.ConnectedApps) },
                     onOpenVoice = { navigator.push(Destination.Voice) },
                 )
-                Destination.Routines -> TasksRoutinesScreen(
-                    onBack = if (tasksTab) null else navigator::pop,
+                is Destination.Routines -> RoutinesScreen(
+                    botId = destination.botId,
+                    onBack = navigator::pop,
                     // A receipt's "Open task" pushes the chat above this screen, the way
                     // iOS appends it to the same navigation path.
-                    onOpenChat = navigator::open,
+                    onOpenChat = navigator::openDestination,
+                )
+                Destination.Tasks -> TasksAgendaScreen(
+                    onBack = if (tasksTab) null else navigator::pop,
+                    onOpenConnectedApps = { navigator.push(Destination.ConnectedApps) },
                 )
                 Destination.ConnectedApps -> ConnectedAppsScreen(onBack = navigator::pop)
                 Destination.Voice -> VoiceSettingsScreen(onBack = navigator::pop)
@@ -413,7 +418,21 @@ private fun PairedScreen(
                     onOpenOverview = { navigator.push(Destination.Overview(it)) },
                     // Push Computer keeps the chat under the top; pop to roster does not.
                     retainsDraft = navigator::retainsChatDraft,
-                    onOpenChat = navigator::open,
+                    onOpenChat = navigator::openDestination,
+                    onSelectDestination = { target ->
+                        val current = navigator.current
+                        if (current is Destination.Conversation) {
+                            navigator.selectTask(current, target, ChatOrigin.DESTINATION)
+                        }
+                    },
+                    origin = navigator.originOf(destination),
+                    onOpenRoutines = { botId -> navigator.push(Destination.Routines(botId)) },
+                    onReturnToMain = { target ->
+                        val current = navigator.current
+                        if (current is Destination.Conversation) {
+                            navigator.selectTask(current, target, ChatOrigin.ENTRY)
+                        }
+                    },
                 )
                 is Destination.Computer -> ComputerScreen(
                     botId = destination.botId,
