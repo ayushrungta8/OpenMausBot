@@ -73,6 +73,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -94,6 +96,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -202,6 +205,7 @@ fun ChatScreen(
                 origin,
                 onOpenRoutines,
                 onReturnToMain,
+                (destination as? Destination.Chat)?.messageId,
             )
         }
     }
@@ -244,6 +248,7 @@ private fun LoadedChat(
     origin: ChatOrigin,
     onOpenRoutines: (String) -> Unit,
     onReturnToMain: (ChatTarget) -> Unit,
+    attentionMessageId: String?,
 ) {
     // This screen's selected task, independent of the desktop's selection.
     val threadId = chat.threadId
@@ -489,6 +494,33 @@ private fun LoadedChat(
     val dictationLocked = dictationListening || dictationStarting
 
     val rawTranscript = remember(state, threadId) { state.visibleTranscript(threadId) }
+    val inbox = LocalWaitingInbox.current
+    val inboxView = inbox?.view
+    val waitingQuestion = remember(rawTranscript, state.activeLeafIds[threadId], inboxView, chat) {
+        state.waitingQuestion(chat, inboxView)
+    }
+    val composerFocus = remember(threadId) { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    var highlighting by remember(threadId) { mutableStateOf<String?>(null) }
+    var dismissing by remember(threadId, waitingQuestion?.inboxId) { mutableStateOf(false) }
+    var missingAttention by remember(threadId, attentionMessageId) { mutableStateOf(false) }
+    var openedAttention by rememberSaveable(threadId, attentionMessageId) { mutableStateOf(false) }
+
+    suspend fun revealAttention(messageId: String) {
+        missingAttention = !session.focusMessage(threadId, messageId)
+        if (!missingAttention) highlighting = messageId
+    }
+
+    val highlightTarget = highlighting
+    DisposableEffect(threadId, highlightTarget) {
+        onDispose { highlightTarget?.let(session::consumeFocus) }
+    }
+    LaunchedEffect(highlighting) {
+        if (highlighting != null) {
+            delay(4_000)
+            highlighting = null
+        }
+    }
     val activityDetail by environment.chatPreferences.activityDetail.collectAsState()
     val quickReplies by environment.chatPreferences.quickReplies.collectAsState()
     // The source transcript stays intact for approvals, mascot state and
@@ -612,8 +644,14 @@ private fun LoadedChat(
     // A non-resumable reconnect replaces the fleet snapshot and invalidates
     // history for nonactive threads. The open chat's ID has not changed, but
     // it must fetch its page again instead of waiting for the user to reopen it.
-    LaunchedEffect(threadId, state.hasLoadedPage(threadId)) {
-        session.loadThreadIfNeeded(threadId)
+    LaunchedEffect(threadId, attentionMessageId) {
+        if (!openedAttention && attentionMessageId != null) {
+            revealAttention(attentionMessageId)
+            openedAttention = true
+        }
+    }
+    LaunchedEffect(threadId, state.hasLoadedPage(threadId), openedAttention) {
+        if (attentionMessageId == null || openedAttention) session.loadThreadIfNeeded(threadId)
     }
 
     val headerCount = if (hasMore) 1 else 0
@@ -740,7 +778,8 @@ private fun LoadedChat(
     }
     val mainTarget = remember(bot) { bot?.let(ConversationRouting::resolveMainTarget) }
     val destinationTitle = remember(chat, threadId) { chat.threadTitle }
-    val showingDestinationBanner = origin == ChatOrigin.DESTINATION
+    val showingDestinationBanner = origin == ChatOrigin.DESTINATION && attentionMessageId == null &&
+        mainTarget?.threadId != threadId
     val resolvedMain = mainTarget
     // The computer is bot-only; a non-DM room exposes task navigation when the
     // paired desktop supplied a task list. Both answers are constants.
@@ -986,7 +1025,12 @@ private fun LoadedChat(
                 }
 
                 itemsIndexedKeyed(transcript) { index, message ->
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(
+                        modifier = if (message.id == highlighting && message !is TranscriptRow.AssistantTurn) {
+                            attentionHighlight()
+                        } else Modifier,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         // A gap in time is worth marking; a timestamp on every
                         // message is just noise.
                         if (TranscriptLayout.startsNewRowStretch(transcript, index)) {
@@ -1030,6 +1074,7 @@ private fun LoadedChat(
                                 chat = chat,
                                 expanded = message.turnId in expandedTurns,
                                 revealMessageId = revealedTurnMessageId,
+                                highlightedMessageId = highlighting,
                                 onRevealed = { target ->
                                     session.consumeFocus(target)
                                     if (revealedTurnMessageId == target) revealedTurnMessageId = null
@@ -1151,8 +1196,44 @@ private fun LoadedChat(
                         },
                     )
                 }
+                waitingQuestion?.let { question ->
+                    val source = rawTranscript.firstOrNull { it.id == question.messageId }
+                    val inboxId = question.inboxId
+                    WaitingQuestionBar(
+                        question = question,
+                        onOpen = {
+                            question.messageId?.let { id -> scope.launch { revealAttention(id) } }
+                        },
+                        onReply = {
+                            composerFocus.requestFocus()
+                            keyboard?.show()
+                        },
+                        onDismiss = if (inbox != null && inboxId != null && source?.automation?.needsYou == true) {
+                            {
+                                scope.launch {
+                                    dismissing = true
+                                    try {
+                                        inbox.dismiss(session, inboxId)
+                                    } finally {
+                                        dismissing = false
+                                    }
+                                }
+                            }
+                        } else null,
+                        dismissing = dismissing,
+                    )
+                }
+                if (missingAttention) {
+                    Text(
+                        text = "That message is unavailable.",
+                        color = palette.sub,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    )
+                }
                 Composer(
                     modifier = Modifier.fillMaxWidth(),
+                    focusRequester = composerFocus,
                     onInputHeight = { inputHeight = it },
                     name = chat.name,
                     draft = draft,
@@ -1892,6 +1973,7 @@ private fun ChatActionIcon(id: ChatActionId, tint: Color) {
 private fun Composer(
     modifier: Modifier = Modifier,
     onInputHeight: (Int) -> Unit,
+    focusRequester: FocusRequester,
     name: String,
     draft: String,
     accessory: ComposerAccessory,
@@ -2110,6 +2192,7 @@ private fun Composer(
                     // key event too, so the rule also asks where it came from.
                     modifier = Modifier
                         .fillMaxWidth()
+                        .focusRequester(focusRequester)
                         .onFocusChanged { focused = it.isFocused }
                         .onPreviewKeyEvent { event ->
                             val sends = ComposerReturn.sends(

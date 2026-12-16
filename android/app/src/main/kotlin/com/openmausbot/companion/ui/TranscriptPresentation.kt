@@ -63,6 +63,7 @@ fun AssistantTurnChip(
     openAttachment: (DisplayedMessageAttachment, Message, DownloadedFile?) -> Unit,
     openThread: (ThreadRef) -> Unit,
     onOpenQuote: ((Message) -> Unit)? = null,
+    highlightedMessageId: String? = null,
 ) {
     val haptics = rememberHaptics()
     val palette = studioPalette()
@@ -102,7 +103,8 @@ fun AssistantTurnChip(
                         onRevealed(message.id)
                     }
                 }
-                Box(Modifier.bringIntoViewRequester(requester)) {
+                val highlight = if (message.id == highlightedMessageId) attentionHighlight() else Modifier
+                Box(highlight.bringIntoViewRequester(requester)) {
                     MessageRow(
                         chat,
                         message,

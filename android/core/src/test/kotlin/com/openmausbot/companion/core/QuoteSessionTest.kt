@@ -561,6 +561,56 @@ class QuoteSessionTest {
         assertEquals("source-thread", paged.quote.threadId)
     }
 
+    @Test
+    fun attentionFocusUsesLoadedMessageAndNeverChangesBranch() = runTest {
+        val question = Message("ask", Message.Role.BOT, Message.Kind.TEXT, 10.0, text = "Which day?")
+        val other = question.copy(id = "other", at = 20.0)
+        val session = sessionWithHistory(bot(messages = listOf(question, other)))
+        val before = session.state.value
+        assertFalse(session.focusMessage("task-1", "ask"))
+        assertFalse(session.focusMessage("unknown", "other"))
+        assertNull(session.focusedMessageId.value)
+        assertTrue(session.focusMessage("task-1", "other"))
+        assertEquals("other", session.focusedMessageId.value)
+        session.consumeFocus("other")
+        assertNull(session.focusedMessageId.value)
+        assertEquals(before, session.state.value)
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun attentionFocusConnectsOlderQuestionToActiveLeafWithoutSendingAnything() = runTest {
+        val question = Message("ask", Message.Role.BOT, Message.Kind.TEXT, 10.0, text = "Which day?")
+        val middle = question.copy(id = "middle", at = 20.0, parentId = "ask")
+        val latest = middle.copy(id = "latest", at = 30.0, parentId = "middle")
+        val session = sessionWithHistory(bot(messages = listOf(latest)).copy(hasMore = true))
+        server.enqueue(json(CompanionJson.encodeToString(ThreadPage(listOf(middle), true))))
+        server.enqueue(json(CompanionJson.encodeToString(ThreadPage(listOf(question), false))))
+        assertTrue(session.focusMessage("task-1", "ask"))
+        assertEquals("ask", session.focusedMessageId.value)
+        assertEquals(listOf(question, middle, latest), session.state.value.visibleTranscript("task-1"))
+        assertEquals("latest", session.state.value.activeLeafIds["task-1"])
+        session.consumeFocus("ask")
+        assertFalse(session.focusMessage("task-1", "gone"))
+        assertNull(session.focusedMessageId.value)
+        assertEquals(2, server.requestCount)
+        for (cursor in listOf("latest", "middle")) {
+            val request = server.takeRequest()
+            assertEquals("GET", request.method)
+            assertEquals(cursor, request.requestUrl?.queryParameter("before"))
+        }
+    }
+
+    private suspend fun TestScope.sessionWithHistory(bot: Bot): Session {
+        val session = session(
+            hydrate = { Fleet(listOf(bot), emptyList()) },
+            frames = listOf(StreamFrame(Frame.Hello(cursor = "c:1", resumed = false), seq = 1)),
+        )
+        session.connect()
+        runCurrent()
+        return session
+    }
+
     private suspend fun TestScope.session(
         hydrate: suspend () -> Fleet = { Fleet(emptyList(), emptyList()) },
         connections: List<Connection>? = null,

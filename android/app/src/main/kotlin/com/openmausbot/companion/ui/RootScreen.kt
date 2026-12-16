@@ -287,13 +287,16 @@ fun CompanionRoot(
                         }
 
                         OnboardingRoute.CHATS -> pairedState.SaveableStateProvider("paired:$bondGeneration:${connection?.id}") {
-                            PairedScreen(
-                                resolution = resolution,
-                                bondGeneration = bondGeneration,
-                                onCommit = { held, navigator ->
-                                    tapCoordinator.commit(held, navigator, onPendingTargetConsumed)
-                                },
-                            )
+                            val inbox = rememberWaitingInbox(session, bondGeneration)
+                            CompositionLocalProvider(LocalWaitingInbox provides inbox) {
+                                PairedScreen(
+                                    resolution = resolution,
+                                    bondGeneration = bondGeneration,
+                                    onCommit = { held, navigator ->
+                                        tapCoordinator.commit(held, navigator, onPendingTargetConsumed)
+                                    },
+                                )
+                            }
                         }
 
                         OnboardingRoute.REVOKED -> UnpairedScreen(

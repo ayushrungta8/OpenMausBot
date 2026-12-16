@@ -3,6 +3,8 @@ package com.openmausbot.companion.ui
 import androidx.compose.runtime.Immutable
 import com.openmausbot.companion.core.Chat
 import com.openmausbot.companion.core.CompanionState
+import com.openmausbot.companion.core.InboxRow
+import com.openmausbot.companion.core.InboxView
 import com.openmausbot.companion.core.Message
 import com.openmausbot.companion.core.OptionCard
 import com.openmausbot.companion.core.PendingApproval
@@ -30,8 +32,25 @@ internal data class ChatUpdate(
     /** The card to answer, when [kind] is [UpdateKind.NEEDS_YOU]. */
     val card: OptionCard? = null,
     val queued: Boolean = false,
+    val messageId: String? = null,
+    val inboxId: String? = null,
+    val sourceName: String = chat.name,
+    val routineName: String? = null,
+    val routineQuestion: Boolean = false,
+    val waitLabel: String? = null,
 ) {
     val id: String get() = chat.conversationId
+    private val namedThread: String?
+        get() = chat.threadTitle.takeUnless {
+            it.equals("Main chat", ignoreCase = true) || it.equals("Main thread", ignoreCase = true) ||
+                it == "Untitled thread" || it == "Conversation"
+        }
+    val displayTitle: String get() = namedThread ?: chat.name
+    val attentionSource: String
+        get() = listOfNotNull(sourceName, routineName ?: namedThread, waitLabel.takeUnless { routineQuestion })
+            .distinct().joinToString(" · ")
+    val sheetSource: String
+        get() = listOfNotNull(sourceName, routineName).distinct().filterNot { it == displayTitle }.joinToString(" · ")
 }
 
 internal val CompanionState.updates: List<ChatUpdate>
@@ -42,20 +61,27 @@ internal val CompanionState.updates: List<ChatUpdate>
  * [CompanionState.pendingApprovals] walks every thread's visible transcript, and
  * the roster reads it for its own rows on the frame it draws the pill.
  */
-internal fun CompanionState.updates(pending: List<PendingApproval>): List<ChatUpdate> {
+internal fun CompanionState.updates(pending: List<PendingApproval>, inbox: InboxView? = null): List<ChatUpdate> {
     val out = mutableListOf<ChatUpdate>()
     val seen = mutableSetOf<String>()
 
-    // Newest approval first, one per conversation: the pill headlines the most recent
-    // thing that stopped, and the sheet lists the rest.
+    inbox?.rows.orEmpty().sortedByDescending { it.at }.forEach { row ->
+        val threadId = row.origin?.threadId ?: return@forEach
+        val chat = ThreadResolution.chatOrNull(this, threadId) ?: return@forEach
+        val update = inboxUpdate(chat, row, inbox?.botId != null) ?: return@forEach
+        if (seen.add(chat.conversationId)) out += update
+    }
+
     for (approval in pending) {
         val chat = ThreadResolution.chatOrNull(this, approval.threadId) ?: continue
+        if (!isAttentionThread(chat)) continue
+        val card = approval.message.card ?: continue
+        if (inbox != null && !(card.isPermission && chat.busy)) continue
         if (!seen.add(chat.conversationId)) continue
-        val card = approval.message.card
-        // iOS writes `card?.subtitle ?? card?.title ?? ""`, where `subtitle` is
-        // not optional — so the title arm is reachable only for a null card, and
-        // an empty subtitle stays empty rather than falling back to the title.
-        out += ChatUpdate(chat, UpdateKind.NEEDS_YOU, card?.subtitle.orEmpty(), card)
+        out += ChatUpdate(
+            chat, UpdateKind.NEEDS_YOU, card.subtitle, card,
+            messageId = approval.message.id, waitLabel = card.waitLabel(),
+        )
     }
 
     for (bot in bots) {
@@ -69,8 +95,8 @@ internal fun CompanionState.updates(pending: List<PendingApproval>): List<ChatUp
             if (!seen.add(chat.conversationId)) continue
             val held = pendingQueued[conversation.threadId]?.size ?: 0
             when {
-                conversation.activity == "waiting-on-you" ->
-                    out += ChatUpdate(chat, UpdateKind.NEEDS_YOU, "Waiting on you")
+                conversation.activity == "waiting-on-you" && isAttentionThread(chat) ->
+                    waitingUpdate(chat, inbox)?.let(out::add)
                 held > 0 ->
                     out += ChatUpdate(
                         chat, UpdateKind.WORKING,
@@ -85,33 +111,103 @@ internal fun CompanionState.updates(pending: List<PendingApproval>): List<ChatUp
         }
     }
 
-        for (room in rooms) {
-            val chat = Chat.RoomChat(room)
-            if (chat.conversationId in seen) continue
-            val held = pendingQueued[room.threadId]?.size ?: 0
-            when {
-                held > 0 -> {
-                    seen += chat.conversationId
-                    out += ChatUpdate(
-                        chat, UpdateKind.WORKING,
-                        if (held == 1) "Queued — waiting for an available slot" else "$held messages queued",
-                        queued = true,
-                    )
-                }
-                room.busyBotId != null -> {
-                seen += chat.conversationId
-                out += ChatUpdate(chat, UpdateKind.WORKING, workingLine(room.threadId))
-            }
-            room.unread -> {
-                seen += chat.conversationId
-                out += ChatUpdate(chat, UpdateKind.TO_REVIEW, lastLine(room.threadId))
-            }
+    for (threadId in roomWaitThreads()) {
+        val chat = ThreadResolution.chatOrNull(this, threadId) ?: continue
+        if (seen.add(chat.conversationId)) waitingUpdate(chat, inbox)?.let(out::add)
+    }
+
+    for (room in rooms) {
+        val chat = Chat.RoomChat(room)
+        if (chat.conversationId in seen) continue
+        val held = pendingQueued[room.threadId]?.size ?: 0
+        when {
+            held > 0 -> out += ChatUpdate(
+                chat, UpdateKind.WORKING,
+                if (held == 1) "Queued — waiting for an available slot" else "$held messages queued",
+                queued = true,
+            )
+            room.busyBotId != null -> out += ChatUpdate(chat, UpdateKind.WORKING, workingLine(room.threadId))
+            room.unread -> out += ChatUpdate(chat, UpdateKind.TO_REVIEW, lastLine(room.threadId))
         }
     }
 
     // Stable, so what each pass appended survives the grouping: approvals newest
     // first, then bots and rooms in fleet order.
     return out.sortedBy(ChatUpdate::kind)
+}
+
+internal fun CompanionState.waitingQuestion(chat: Chat, inbox: InboxView?): ChatUpdate? {
+    if (inbox != null) {
+        return inbox.rows.asSequence()
+            .filter { it.origin?.threadId == chat.threadId }
+            .mapNotNull { inboxUpdate(chat, it, inbox.botId != null) }
+            .firstOrNull { it.routineQuestion }
+    }
+    val waiting = when (chat) {
+        is Chat.BotChat -> chat.bot.activity == "waiting-on-you"
+        is Chat.RoomChat -> chat.room.tasks.orEmpty().any {
+            it.threadId == chat.threadId && it.activity == "waiting-on-you"
+        }
+    }
+    return if (waiting && isAttentionThread(chat)) waitingUpdate(chat, inbox)?.takeIf { it.routineQuestion } else null
+}
+
+private fun CompanionState.inboxUpdate(chat: Chat, row: InboxRow, team: Boolean): ChatUpdate? {
+    val origin = row.origin ?: return null
+    val messageId = origin.messageId ?: return null
+    if (row.kind != "ask" || row.tab != "needs-you" || !isAttentionThread(chat)) return null
+    if (origin.groupId != null && (chat as? Chat.RoomChat)?.room?.id != origin.groupId) return null
+    if (chat is Chat.BotChat && chat.bot.id != origin.botId) return null
+    val transcript = visibleTranscript(chat.threadId)
+    val message = transcript.firstOrNull { it.id == messageId }
+    val isRoutine = !team && row.card == null && row.secret == null && row.signIn == null && row.connector == null
+    if (isRoutine && (message != null && transcript.routineQuestion()?.id != messageId ||
+            transcript.any { it.at > row.at && it.isPersonReply() })) return null
+    if (message == null && this.transcript(chat.threadId).any { it.id == messageId }) return null
+    val card = row.card
+    if (card != null && (!card.isPending || message != null && message.card?.isPending != true)) return null
+    return ChatUpdate(
+        chat, UpdateKind.NEEDS_YOU, row.text.ifBlank { row.card?.title ?: "Waiting on you" }, row.card,
+        messageId = messageId,
+        inboxId = row.id,
+        sourceName = row.from.name.ifBlank { chat.name },
+        routineName = message?.automation?.name?.takeIf(String::isNotBlank),
+        routineQuestion = isRoutine,
+        waitLabel = when {
+            isRoutine -> "Question"
+            row.secret != null -> "Password"
+            row.signIn != null -> "Sign-in"
+            row.connector != null -> "Connection"
+            else -> row.card?.waitLabel()
+        },
+    )
+}
+
+private fun OptionCard.waitLabel(): String =
+    when {
+        skillRequest != null -> "Skill review"
+        isPermission && questionRequest == null -> "Approval"
+        else -> "Question"
+    }
+
+private fun CompanionState.waitingUpdate(chat: Chat, inbox: InboxView?): ChatUpdate? {
+    if (inbox != null) return null
+    val transcript = visibleTranscript(chat.threadId)
+    val question = transcript.routineQuestion()
+    if (question != null) {
+        return ChatUpdate(
+            chat, UpdateKind.NEEDS_YOU, question.text.ifBlank { "Waiting for your reply" },
+            messageId = question.id, routineName = question.source,
+            routineQuestion = true, waitLabel = "Question",
+        )
+    }
+    val previousQuestion = transcript.lastOrNull {
+        val routine = it.automation
+        it.role == Message.Role.BOT && it.kind == Message.Kind.TEXT && routine?.copyOf == null &&
+            (routine?.question != null || routine?.needsYou == true)
+    }
+    if (previousQuestion != null) return null
+    return ChatUpdate(chat, UpdateKind.NEEDS_YOU, "Waiting on you")
 }
 
 private fun CompanionState.workingLine(threadId: String): String {
