@@ -191,6 +191,16 @@ class RoutineClientTest {
         assertFailsWith<APIError.Transport> {
             client.createRoutine(
                 RoutineInput(
+                    name = "Cron schedule",
+                    prompt = "Do work",
+                    botId = "bot-1",
+                    schedule = RoutineSchedule.cron("0 9 * * *", "UTC"),
+                ),
+            )
+        }
+        assertFailsWith<APIError.Transport> {
+            client.createRoutine(
+                RoutineInput(
                     name = "Broken interval",
                     prompt = "Do work",
                     botId = "bot-1",
