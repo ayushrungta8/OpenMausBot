@@ -1583,7 +1583,10 @@ class Session(
         val activeClient = client ?: throw APIError.Transport("This computer is offline.")
         val connectionId = _connection.value?.id
         return try {
-            activeClient.cloudDesktop(forBot.id).url
+            val desktop = activeClient.cloudDesktop(forBot.id)
+            currentCoroutineContext().ensureActive()
+            if (_connection.value?.id != connectionId || client !== activeClient) throw CancellationException()
+            desktop.url
         } catch (error: APIError) {
             if (error.isUnauthorized) {
                 gate.withLock {
@@ -2306,18 +2309,24 @@ class Session(
         }
     }
 
-    suspend fun loadAgenda(botId: String, from: String? = null, to: String? = null): AgendaResponse? {
+    suspend fun loadAgenda(
+        botId: String?,
+        from: String? = null,
+        to: String? = null,
+        onFailure: (Int?) -> Unit = {},
+    ): AgendaResponse? {
         val activeClient = client ?: return null
         return try {
             activeClient.agenda(botId, from, to)
         } catch (error: Throwable) {
             if (error is kotlinx.coroutines.CancellationException) throw error
+            onFailure((error as? APIError.Status)?.code)
             null
         }
     }
 
     suspend fun saveAgendaEvent(
-        botId: String,
+        botId: String?,
         eventId: String?,
         input: AgendaEventInput,
         onFailure: (Throwable) -> Unit = { _actionError.value = it.message },
@@ -2337,7 +2346,7 @@ class Session(
     }
 
     suspend fun createAgendaTask(
-        botId: String,
+        botId: String?,
         input: AgendaTaskInput,
         onFailure: (Throwable) -> Unit = { _actionError.value = it.message },
     ): AgendaTask? {
@@ -2352,7 +2361,7 @@ class Session(
     }
 
     suspend fun updateAgendaTask(
-        botId: String,
+        botId: String?,
         taskId: String,
         title: String? = null,
         dueDate: String? = null,
@@ -2381,7 +2390,10 @@ class Session(
         }
     }
 
-    suspend fun loadOverview(botId: String, reportError: Boolean = true): BotOverview? {
+    suspend fun loadOverview(
+        botId: String,
+        onFailure: (Throwable) -> Unit = { _actionError.value = it.message },
+    ): BotOverview? {
         val activeClient = client ?: return null
         val connectionId = _connection.value?.id
         return try {
@@ -2390,7 +2402,7 @@ class Session(
             overview.takeIf { _connection.value?.id == connectionId }
         } catch (error: Throwable) {
             if (error is CancellationException) throw error
-            if (reportError && _connection.value?.id == connectionId) _actionError.value = error.message
+            if (_connection.value?.id == connectionId) onFailure(error)
             null
         }
     }

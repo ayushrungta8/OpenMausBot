@@ -11,7 +11,7 @@ import type { BotRecord } from "../store.ts";
 import type { PromptPart } from "../system-prompt.ts";
 import { capName, phoneAccess, phoneAppsFor, phoneSystemPrompt, phoneWithheldPrompt, type PhoneAccess, type PhoneBot, type PhonePlace } from "./access.ts";
 import { PHONE_NO_PHONE_TEXT, PHONE_PLACE_PROMPT } from "./instructions.ts";
-import { PHONE_JOB_TIMEOUT_MS, PHONE_SEND_TIMEOUT_MS, type PhoneJobs } from "./jobs.ts";
+import { PHONE_JOB_TIMEOUT_MS, PHONE_SEND_TIMEOUT_MS, type PhoneJobs, type PhoneLocationChatBinding } from "./jobs.ts";
 import type { PhoneRecord, PhoneRegistry } from "./registry.ts";
 import { phoneRpc, type PhoneRefusal, type PhoneTarget, type PhoneToolsList } from "./rpc.ts";
 import { PHONE_TOOLS, type PhoneToolResult } from "./tools.ts";
@@ -26,6 +26,8 @@ export interface PhoneHostDeps {
   bot(id: string): BotRecord | undefined | null;
   /** The owner whose phones a turn may use, or null when the turn is not provably the owner's. */
   turnOwner(capability: TurnCapability): string | null;
+  /** The registered phone whose own direct message in this thread started this turn, or null when that cannot be proven. */
+  phoneChatOrigin?(capability: TurnCapability): PhoneLocationChatBinding | null;
   /** Whose phones this install offers, whatever kind of turn is asking: what a tool list may say the bot could use. */
   owner(): string | null;
   /** True when the thread is a room, so the activity row names its author. */
@@ -139,7 +141,9 @@ export function createPhoneHost(deps: PhoneHostDeps): PhoneHost {
           const owner = deps.turnOwner(capability);
           const phones = owner === null ? [] : registry.forOwner(owner).sort(byUse);
           if (preferred === undefined) {
-            const chosen = phones.find((phone) => supports(phone, name));
+            const origin = phoneToolCapability(name) === "location" ? deps.phoneChatOrigin?.(capability) : null;
+            const chosen = (origin ? phones.find((phone) => phone.key === origin.phoneKey && supports(phone, name)) : undefined)
+              ?? phones.find((phone) => supports(phone, name));
             return chosen ? target(chosen) : null;
           }
           if (phones.length === 0) return null;
@@ -154,15 +158,35 @@ export function createPhoneHost(deps: PhoneHostDeps): PhoneHost {
         },
         run: async (phone, name, args) => {
           const owner = deps.turnOwner(capability);
+          const selected = registry.get(phone.key);
+          let locationChat: PhoneLocationChatBinding | undefined;
+          if (selected && selected.registration.platform === "android" && phoneToolCapability(name) === "location") {
+            if (selected.registration.locationChats !== true) {
+              return { ok: false, code: "unsupported", error: `Update MausBot on ${phone.name} to share location from the active chat, then try again.` };
+            }
+            const origin = deps.phoneChatOrigin?.(capability) ?? null;
+            if (!origin || origin.phoneKey !== selected.key || origin.threadId !== capability.threadId) {
+              return { ok: false, code: "denied", error: `Location on ${phone.name} is only available in the active chat on that phone. Ask again from that chat.` };
+            }
+            locationChat = { ...origin };
+          }
           const active = () => {
             if (!deps.active(capability) || owner === null || deps.turnOwner(capability) !== owner) return false;
             const bot = deps.bot(capability.botId);
             const current = registry.get(phone.key);
-            return Boolean(bot && current && current.owner === owner && supports(current, name) && phoneAccess(bot, current.registration.capabilities, name).ok);
+            if (!bot || !current || current.owner !== owner || !supports(current, name) || !phoneAccess(bot, current.registration.capabilities, name).ok) return false;
+            if (locationChat) {
+              if (current.registration.platform !== "android" || current.registration.locationChats !== true) return false;
+              const now = deps.phoneChatOrigin?.(capability) ?? null;
+              if (!now || now.phoneKey !== locationChat.phoneKey || now.threadId !== locationChat.threadId
+                || now.messageId !== locationChat.messageId || now.sendId !== locationChat.sendId) return false;
+            }
+            return true;
           };
           const outcome = await jobs.request(phone.key, name, args, {
             active, timeoutMs: isOutboundTool(name) ? PHONE_SEND_TIMEOUT_MS : PHONE_JOB_TIMEOUT_MS,
             offlineText: `${phone.name} is offline. Open the MausBot app on it.`, online: () => registry.online(phone.key),
+            ...(locationChat ? { locationChat } : {}),
           });
           if (outcome.ok) registry.used(phone.key);
           return outcome;

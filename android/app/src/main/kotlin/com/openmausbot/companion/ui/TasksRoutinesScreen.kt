@@ -123,6 +123,7 @@ internal fun RoutinesScreen(
     var scopeBotId by rememberSaveable(botId) { mutableStateOf(botId) }
     var filterRoutineId by rememberSaveable(botId) { mutableStateOf<String?>(null) }
     var showingHelp by rememberSaveable { mutableStateOf(false) }
+    var advancedHelp by rememberSaveable { mutableStateOf(false) }
     var editor by rememberSaveable(stateSaver = RoutineEditorTarget.Saver) {
         mutableStateOf<RoutineEditorTarget?>(null)
     }
@@ -279,7 +280,10 @@ internal fun RoutinesScreen(
             PlannerIconAction(
                 painter = R.drawable.ic_studio_overview,
                 contentDescription = "How routines work",
-                onClick = { showingHelp = true },
+                onClick = {
+                    advancedHelp = false
+                    showingHelp = true
+                },
                 glyph = 20.dp,
             )
             PlannerIconAction(
@@ -368,7 +372,7 @@ internal fun RoutinesScreen(
                             )
                         }
                     } else {
-                        item(key = "routines-header") { RoutineScheduleHead(zone) }
+                        item(key = "routines-header") { RoutineScheduleHead(routines, zone) }
                         itemsIndexed(routines, key = { _, routine -> "schedule:${routine.id}" }) { index, routine ->
                             Column {
                                 if (index > 0) {
@@ -417,11 +421,13 @@ internal fun RoutinesScreen(
                                 ) {
                                     RunStatusIcon(status, palette.plannerToneForeground(runStatusTone(status)), 18.dp)
                                     Text(
-                                        "Last run · $stamp · ${RoutineRules.runStatusLabel(latest.status)}",
+                                        "Last run · ${latest.routineName} · $stamp · ${RoutineRules.runStatusLabel(latest.status)}",
                                         modifier = Modifier.weight(1f),
                                         fontSize = 14.sp,
                                         lineHeight = 19.sp,
                                         color = palette.sub,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                     Icon(
                                         painterResource(R.drawable.ic_studio_chevron_right),
@@ -439,6 +445,17 @@ internal fun RoutinesScreen(
                             options = filterOptions,
                             selectedId = activeFilterId,
                             onSelect = { filterRoutineId = it },
+                        )
+                    }
+                    item(key = "history-zone") {
+                        Text(
+                            text = routineHistoryZoneNote(zone),
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            color = palette.sub,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = RoutinesGutter, end = RoutinesGutter, top = 4.dp, bottom = 2.dp),
                         )
                     }
                     if (receipts.isEmpty()) {
@@ -508,26 +525,45 @@ internal fun RoutinesScreen(
     }
 
     if (showingHelp) {
+        val dismissHelp = {
+            advancedHelp = false
+            showingHelp = false
+        }
         AlertDialog(
-            onDismissRequest = { showingHelp = false },
+            onDismissRequest = dismissHelp,
             containerColor = palette.canvas,
             titleContentColor = palette.ink,
             textContentColor = palette.sub,
-            title = { Text("About routines", fontWeight = FontWeight.Bold) },
+            title = { Text(RoutineRules.HELP_TITLE, fontWeight = FontWeight.Bold) },
             text = {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text(RoutineRules.HEADER_TASK)
-                    Text(RoutineRules.HEADER_ROUTINE)
-                    Text(RoutineRules.HEADER_FOOTER)
-                    Text("Webhooks", color = palette.ink, fontWeight = FontWeight.SemiBold)
-                    Text(RoutineRules.WEBHOOKS_FOOTER)
+                    Text(RoutineRules.HELP_WHAT)
+                    Text(RoutineRules.HELP_SCHEDULE)
+                    Text(RoutineRules.HELP_HISTORY)
+                    Text(routineHelpTimeZoneNote(zone))
+                    if (advancedHelp) {
+                        HorizontalDivider(color = palette.line)
+                        Text("Technical details", color = palette.ink, fontWeight = FontWeight.SemiBold)
+                        Text(RoutineRules.HEADER_TASK)
+                        Text(RoutineRules.HEADER_ROUTINE)
+                        Text(RoutineRules.HEADER_FOOTER)
+                        Text("Webhooks", color = palette.ink, fontWeight = FontWeight.SemiBold)
+                        Text(RoutineRules.WEBHOOKS_FOOTER)
+                    }
+                    TextButton(onClick = { advancedHelp = !advancedHelp }) {
+                        Text(
+                            if (advancedHelp) RoutineRules.HELP_ADVANCED_HIDE else RoutineRules.HELP_ADVANCED,
+                            color = palette.violet,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showingHelp = false }) {
+                TextButton(onClick = dismissHelp) {
                     Text("Done", color = palette.violet, fontWeight = FontWeight.Medium)
                 }
             },
@@ -876,34 +912,47 @@ private fun RoutineScopeMenuLabel(label: String, count: Int, selected: Boolean) 
 }
 
 @Composable
-private fun RoutineScheduleHead(zone: ZoneId) {
+private fun RoutineScheduleHead(routines: List<Routine>, zone: ZoneId) {
     val palette = studioPalette()
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = RoutinesGutter, end = RoutinesGutter, top = 12.dp, bottom = 2.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = routineScheduleHeading(routines),
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.sub,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = "Next run",
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.sub,
+                textAlign = TextAlign.End,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         Text(
-            text = "Daily schedule",
-            fontSize = 13.sp,
-            lineHeight = 18.sp,
-            fontWeight = FontWeight.Medium,
-            color = palette.sub,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        Text(
-            text = "Next · ${zoneCityLabel(zone)}",
-            fontSize = 13.sp,
-            lineHeight = 18.sp,
-            fontWeight = FontWeight.Medium,
+            text = routineNextRunsZoneNote(zone),
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
             color = palette.sub,
             textAlign = TextAlign.End,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth(),
         )
     }
 }
@@ -983,7 +1032,7 @@ private fun RoutineHistoryFilter(
     }
 }
 
-internal data class RoutineNextRun(val time: String, val day: String?, val full: String)
+internal data class RoutineNextRun(val time: String, val day: String, val full: String)
 
 internal fun routineNextRun(
     nextRunAt: Double,
@@ -994,10 +1043,10 @@ internal fun routineNextRun(
     val at = Instant.ofEpochMilli(nextRunAt.toLong()).atZone(zone)
     val now = Instant.ofEpochMilli(nowMillis).atZone(zone)
     val day = when {
-        at.toLocalDate() == now.toLocalDate() -> null
+        at.toLocalDate() == now.toLocalDate() -> "Today"
         at.toLocalDate() == now.toLocalDate().plusDays(1) -> "Tomorrow"
-        at.year == now.year -> DateTimeFormatter.ofPattern("MMM d", locale).format(at)
-        else -> DateTimeFormatter.ofPattern("MMM d, yyyy", locale).format(at)
+        at.year == now.year -> DateTimeFormatter.ofPattern("EEE, MMM d", locale).format(at)
+        else -> DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", locale).format(at)
     }
     return RoutineNextRun(
         time = DateTimeFormatter.ofPattern("HH:mm", locale).format(at),
@@ -1023,17 +1072,15 @@ private fun RoutineNextRunColumn(next: RoutineNextRun) {
             textAlign = TextAlign.End,
             maxLines = 1,
         )
-        next.day?.let { day ->
-            Text(
-                text = day,
-                fontSize = 11.sp,
-                lineHeight = 14.sp,
-                fontWeight = FontWeight.Medium,
-                color = palette.sub,
-                textAlign = TextAlign.End,
-                maxLines = 1,
-            )
-        }
+        Text(
+            text = next.day,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            fontWeight = FontWeight.Medium,
+            color = palette.sub,
+            textAlign = TextAlign.End,
+            maxLines = 1,
+        )
     }
 }
 
@@ -1298,9 +1345,10 @@ private fun RoutineRunRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(
-                        start = RoutinesGutter + 46.dp + 12.dp,
+                        start = RoutinesGutter,
                         end = RoutinesGutter,
-                        bottom = 12.dp,
+                        top = 2.dp,
+                        bottom = 14.dp,
                     ),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -1308,11 +1356,16 @@ private fun RoutineRunRow(
                 // is meant to be selectable and an error is meant to be copyable.
                 // The rows below it are controls and stay unselectable.
                 run.output?.takeIf { it.isNotEmpty() }?.let {
-                    SelectionContainer { Text(it, fontSize = 14.sp, color = palette.ink) }
+                    SelectionContainer {
+                        MarkdownText(
+                            source = it,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
                 run.error?.takeIf { it.isNotEmpty() }?.let {
                     SelectionContainer {
-                        Text(it, fontSize = 14.sp, color = palette.danger)
+                        Text(it, fontSize = 14.sp, color = palette.danger, modifier = Modifier.fillMaxWidth())
                     }
                 }
                 if (run.status == "waiting") {

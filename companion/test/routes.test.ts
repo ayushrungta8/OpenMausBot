@@ -103,6 +103,11 @@ describe("what the app may do", () => {
     ["PATCH", "/api/bots/bot_123/agenda/events/evt_1"],
     ["POST", "/api/bots/bot_123/agenda/tasks"],
     ["PATCH", "/api/bots/bot_123/agenda/tasks/task_1"],
+    ["GET", "/api/agenda"],
+    ["POST", "/api/agenda/events"],
+    ["PATCH", "/api/agenda/events/evt_1"],
+    ["POST", "/api/agenda/tasks"],
+    ["PATCH", "/api/agenda/tasks/task_1"],
     ["PATCH", "/api/bots/bot_123/profile"],
     ["PATCH", "/api/bots/bot_123/model"],
     ["POST", "/api/bots/bot_123/avatar/generate"],
@@ -206,6 +211,28 @@ describe("what it may not", () => {
       ["POST", "/api/logins/bitwarden/refresh"],
       ["DELETE", "/api/vault/secrets/not-a-vault-id"],
     ]) expect(ask(method, path), `${method} ${path}`).not.toBeNull();
+  });
+
+  it("keeps the personal agenda to its five exact methods and paths", () => {
+    for (const [method, path] of [
+      ["POST", "/api/agenda"],
+      ["PUT", "/api/agenda"],
+      ["DELETE", "/api/agenda"],
+      ["GET", "/api/agenda/"],
+      ["GET", "/api/agenda/events"],
+      ["PUT", "/api/agenda/events"],
+      ["DELETE", "/api/agenda/events/evt_1"],
+      ["PATCH", "/api/agenda/events"],
+      ["PATCH", "/api/agenda/events/evt_1/extra"],
+      ["GET", "/api/agenda/events/evt_1"],
+      ["GET", "/api/agenda/tasks"],
+      ["PUT", "/api/agenda/tasks"],
+      ["POST", "/api/agenda/tasks/task_1"],
+      ["PATCH", "/api/agenda/tasks"],
+      ["PATCH", "/api/agenda/tasks/task_1/extra"],
+      ["GET", "/api/agenda/tasks/task_1"],
+      ["DELETE", "/api/agenda/tasks/task_1"],
+    ] as const) expect(ask(method, path), `${method} ${path}`).not.toBeNull();
   });
 
   it("keeps the agenda to its five exact methods and paths", () => {

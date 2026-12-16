@@ -748,6 +748,56 @@ describe("resolveRequestAuth", () => {
     }
   });
 
+  it("lets clients reach only the five exact personal agenda routes and leaves every other method or segment admin-only", () => {
+    for (const [method, path] of [
+      ["GET", "/api/agenda"],
+      ["POST", "/api/agenda/events"],
+      ["PATCH", "/api/agenda/events/evt-1"],
+      ["POST", "/api/agenda/tasks"],
+      ["PATCH", "/api/agenda/tasks/task-1"],
+    ] as const) expect(requiredScope(method, path), `${method} ${path}`).toBe("client");
+    for (const [method, path] of [
+      ["POST", "/api/agenda"],
+      ["PUT", "/api/agenda"],
+      ["DELETE", "/api/agenda"],
+      ["GET", "/api/agenda/"],
+      ["GET", "/api/agenda/events"],
+      ["PUT", "/api/agenda/events"],
+      ["DELETE", "/api/agenda/events/evt-1"],
+      ["PATCH", "/api/agenda/events"],
+      ["PATCH", "/api/agenda/events/"],
+      ["PATCH", "/api/agenda/events/evt-1/extra"],
+      ["GET", "/api/agenda/events/evt-1"],
+      ["GET", "/api/agenda/tasks"],
+      ["PUT", "/api/agenda/tasks"],
+      ["POST", "/api/agenda/tasks/task-1"],
+      ["PATCH", "/api/agenda/tasks"],
+      ["PATCH", "/api/agenda/tasks/task-1/extra"],
+      ["GET", "/api/agenda/tasks/task-1"],
+      ["DELETE", "/api/agenda/tasks/task-1"],
+    ] as const) expect(requiredScope(method, path), `${method} ${path}`).toBe("admin");
+
+    const token = pairedToken(["client"]);
+    const headers = { host: "bots.example.com", authorization: `Bearer ${token}` };
+    for (const [method, path] of [
+      ["GET", "/api/agenda"],
+      ["POST", "/api/agenda/events"],
+      ["PATCH", "/api/agenda/events/evt-1"],
+      ["POST", "/api/agenda/tasks"],
+      ["PATCH", "/api/agenda/tasks/task-1"],
+    ] as const) {
+      expect(resolve(headers, path, method).auth, `${method} ${path}`).toMatchObject({ kind: "session", scopes: ["client"] });
+    }
+    for (const [method, path] of [
+      ["DELETE", "/api/agenda/events/evt-1"],
+      ["PATCH", "/api/agenda/events/evt-1/extra"],
+      ["PUT", "/api/agenda/tasks"],
+      ["GET", "/api/agenda/events"],
+    ] as const) {
+      expect(resolve(headers, path, method), `${method} ${path}`).toMatchObject({ auth: null, status: 403 });
+    }
+  });
+
   it.each([
     ["GET", "/api/settings/custom-domain"],
     ["POST", "/api/settings/custom-domain"],

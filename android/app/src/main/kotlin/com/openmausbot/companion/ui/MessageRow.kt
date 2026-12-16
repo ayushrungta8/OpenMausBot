@@ -538,8 +538,7 @@ private fun TextBubble(
     val palette = studioPalette()
     val colorMyMessages by LocalCompanion.current.chatPreferences.colorMyMessages.collectAsState()
     val outgoing = if (mine) {
-        if (colorMyMessages) BubbleColor.Outgoing(palette.ink, palette.canvas)
-        else BubbleColor.Outgoing(palette.wash, palette.ink)
+        MessageBubbleStyle.outgoing(chat, message, colorMyMessages, palette)
     } else null
     val foreground = outgoing?.text ?: palette.ink
     val bubbleShape = if (mine) {
@@ -1243,6 +1242,8 @@ private fun CardView(chat: Chat, message: Message, haptics: Haptics) {
     val session = LocalCompanion.current.session
     val scope = rememberCoroutineScope()
     var answering by remember(message.id) { mutableStateOf(false) }
+    val routineDetails = remember(card.subtitle) { ApprovalDetails.of(card.subtitle) }
+    var showRoutineDetails by remember(message.id) { mutableStateOf(false) }
     val skillRequest = card.skillRequest
     val palette = studioPalette()
 
@@ -1267,7 +1268,27 @@ private fun CardView(chat: Chat, message: Message, haptics: Haptics) {
         Text(card.title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = palette.ink)
         // The detail of what is being approved is the thing worth copying.
         SelectionContainer {
-            Text(card.subtitle, fontSize = 15.sp, lineHeight = 22.sp, color = palette.sub)
+            Text(
+                if (routineDetails.compact && !showRoutineDetails) routineDetails.summary else card.subtitle,
+                fontSize = 15.sp,
+                lineHeight = 22.sp,
+                color = palette.sub,
+            )
+        }
+        if (routineDetails.compact) {
+            TextButton(
+                onClick = {
+                    haptics.play(HapticCue.SELECT)
+                    showRoutineDetails = !showRoutineDetails
+                },
+                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
+                modifier = Modifier.heightIn(min = MIN_TOUCH_TARGET),
+            ) {
+                Text(
+                    if (showRoutineDetails) routineDetails.hideLabel else routineDetails.showLabel,
+                    fontSize = 14.sp,
+                )
+            }
         }
 
         card.held?.let {

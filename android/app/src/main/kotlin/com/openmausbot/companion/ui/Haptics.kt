@@ -1,10 +1,16 @@
 package com.openmausbot.companion.ui
 
+import android.content.Context
 import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 
 /**
@@ -72,7 +78,29 @@ internal enum class TactileAction(val cue: HapticCue) {
     CHOOSE_QUICK_REPLY_ICON(HapticCue.SELECT),
 }
 
+/** A motor pattern for one cue: timings and, when supported, matching amplitudes. */
+internal class HapticPattern(val timingsMs: LongArray, val amplitudes: IntArray)
+
 object CompanionHaptics {
+    internal fun pattern(cue: HapticCue): HapticPattern = when (cue) {
+        HapticCue.SELECT -> HapticPattern(
+            timingsMs = longArrayOf(0L, 12L),
+            amplitudes = intArrayOf(0, 80),
+        )
+        HapticCue.SEND -> HapticPattern(
+            timingsMs = longArrayOf(0L, 20L),
+            amplitudes = intArrayOf(0, 150),
+        )
+        HapticCue.SUCCESS -> HapticPattern(
+            timingsMs = longArrayOf(0L, 11L, 38L, 18L),
+            amplitudes = intArrayOf(0, 78, 0, 150),
+        )
+    }
+
+    /** The app preference and the device are both required for a cue to be felt. */
+    internal fun plays(enabled: Boolean, hasVibrator: Boolean, cue: HapticCue): Boolean =
+        enabled && hasVibrator && pattern(cue).timingsMs.any { it > 0L }
+
     /**
      * [HapticFeedbackConstants] for a cue, given the platform running it.
      *
@@ -161,19 +189,40 @@ internal val LocalHapticsEnabled = compositionLocalOf { true }
 /** Play the tactile feedback earned by one audited interaction. */
 internal fun Haptics.play(action: TactileAction) = play(action.cue)
 
-/**
- * The view is the thing that can vibrate, and it does not change under a screen;
- * this is remembered against it so a tap handler is not rebuilding the lookup.
- */
+private fun systemVibrator(context: Context): Vibrator? =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        context.getSystemService(VibratorManager::class.java)?.defaultVibrator
+    } else {
+        @Suppress("DEPRECATION")
+        context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+    }
+
+private fun vibrationEffect(cue: HapticCue, supportsAmplitude: Boolean): VibrationEffect {
+    val pattern = CompanionHaptics.pattern(cue)
+    return if (supportsAmplitude) {
+        VibrationEffect.createWaveform(pattern.timingsMs, pattern.amplitudes, -1)
+    } else {
+        VibrationEffect.createWaveform(pattern.timingsMs, -1)
+    }
+}
+
+internal fun systemTouchFeedbackEnabled(context: Context): Boolean =
+    Settings.System.getInt(context.contentResolver, Settings.System.HAPTIC_FEEDBACK_ENABLED, 1) != 0
+
 @Composable
-fun rememberHaptics(): Haptics {
+fun rememberHaptics(enabled: Boolean = LocalHapticsEnabled.current): Haptics {
+    val context = LocalContext.current
     val view = LocalView.current
-    val enabled = LocalHapticsEnabled.current
-    return remember(view, enabled) {
+    return remember(context, view, enabled) {
+        val vibrator = systemVibrator(context)
         Haptics { cue ->
+            if (!enabled || !view.isHapticFeedbackEnabled || !systemTouchFeedbackEnabled(context)) return@Haptics
             val constant = CompanionHaptics.constant(cue)
-            if (enabled && constant != HapticFeedbackConstants.NO_HAPTICS) {
-                view.performHapticFeedback(constant)
+            if (constant == HapticFeedbackConstants.NO_HAPTICS) return@Haptics
+            if (view.performHapticFeedback(constant)) return@Haptics
+            if (vibrator != null && vibrator.hasVibrator()) {
+                val effect = vibrationEffect(cue, vibrator.hasAmplitudeControl())
+                runCatching { vibrator.vibrate(effect) }
             }
         }
     }

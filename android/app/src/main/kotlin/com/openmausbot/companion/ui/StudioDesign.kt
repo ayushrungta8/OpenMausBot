@@ -19,6 +19,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
@@ -381,5 +384,25 @@ internal fun StudioButton(
             fontWeight = FontWeight.SemiBold,
             textAlign = TextAlign.Center,
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun StudioBottomSheet(
+    onDismissRequest: () -> Unit,
+    sheetState: SheetState,
+    sheetGesturesEnabled: Boolean = true,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val palette = studioPalette()
+    ModalBottomSheet(
+        onDismissRequest = onDismissRequest,
+        sheetState = sheetState,
+        sheetGesturesEnabled = sheetGesturesEnabled,
+        containerColor = palette.canvas,
+        contentColor = palette.ink,
+    ) {
+        StudioTextScale { content() }
     }
 }

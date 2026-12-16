@@ -48,7 +48,9 @@ export interface PhonesDeps {
   /** The harness's record says this turn's work came from the user. */
   originIsUser(turn: Turn): boolean;
   /** The thread's latest direct request: the line it answers, a routine's trigger, where its work came from. */
-  request(threadId: string): { messageId?: string; automation?: unknown; origin?: { kind: string } } | undefined;
+  request(threadId: string): {
+    messageId?: string; automation?: unknown; origin?: { kind: string }; stopped?: boolean; generations?: ReadonlySet<string>;
+  } | undefined;
   /** Nudges the owner's open apps: a job is waiting for a phone. */
   nudge(frame: { kind: "device.job"; phone: string; id: string }): void;
   /** Mints the turn's device capability. */
@@ -129,13 +131,27 @@ export function createPhones(deps: PhonesDeps) {
     return cloudHomeLendingRefusal(lending);
   }
 
-  const fromPhone = (auth: RequestAuth): boolean => {
+  const fromPhoneKey = (auth: RequestAuth): string | null => {
     const key = phoneKey(auth);
-    return key !== null && registry.get(key) !== undefined;
+    return key !== null && registry.get(key) !== undefined ? key : null;
   };
+  const fromPhone = (auth: RequestAuth): boolean => fromPhoneKey(auth) !== null;
+
+  /** The registered phone whose own direct user message in this thread started the turn; null on anything ambiguous. */
+  function phoneChatOrigin(turn: Turn): { phoneKey: string; threadId: string; messageId: string; sendId: string } | null {
+    const request = deps.request(turn.threadId);
+    if (!request || request.messageId === undefined || request.automation !== undefined || request.origin?.kind !== "user") return null;
+    if (request.stopped === true || (request.generations && !request.generations.has(turn.generation))) return null;
+    const line = store.messagesFor(turn.threadId).find((message) => message.id === request.messageId);
+    if (!line || line.role !== "user" || !line.sendId) return null;
+    const source = sends.source(turn.threadId, line.sendId);
+    if (!source || registry.get(source) === undefined) return null;
+    return { phoneKey: source, threadId: turn.threadId, messageId: line.id, sendId: line.sendId };
+  }
 
   const host = createPhoneHost({
     registry, jobs, dataDir: deps.dataDir, bot: (id) => store.bot(id), turnOwner, owner,
+    phoneChatOrigin: (turn) => phoneChatOrigin(turn),
     inRoom: (threadId) => Boolean(store.groupByThread(threadId)),
     appendMessage: (threadId, message) => { store.appendMessage(threadId, message as Parameters<typeof store.appendMessage>[1]); },
     active: deps.active,
@@ -144,11 +160,13 @@ export function createPhones(deps: PhonesDeps) {
   return {
     routineAuthors,
     fromPhone,
-    noteSend: (sendId: string) => sends.note(sendId),
+    noteSend: sends.note,
+    noteChatSend: sends.noteChat,
     /** A fresh send id, known as the phone's when one of the owner's registered phones made the send. */
     sendIdFor(auth: RequestAuth): string {
       const sendId = randomUUID().replaceAll("-", "");
-      if (fromPhone(auth)) sends.note(sendId);
+      const source = fromPhoneKey(auth);
+      if (source) sends.note(sendId);
       return sendId;
     },
     turnOwner,

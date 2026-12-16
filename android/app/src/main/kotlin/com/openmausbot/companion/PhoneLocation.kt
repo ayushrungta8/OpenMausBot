@@ -45,7 +45,7 @@ class PhoneLocation(
     private val context: Context,
     private val session: Session,
     private val scope: CoroutineScope,
-    lifecycle: Lifecycle = ProcessLifecycleOwner.get().lifecycle,
+    private val lifecycle: Lifecycle = ProcessLifecycleOwner.get().lifecycle,
 ) {
     private val preferences = context.getSharedPreferences("phone-location", Context.MODE_PRIVATE)
     private val appVersion = context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "preview"
@@ -54,6 +54,20 @@ class PhoneLocation(
     }
     private val _enabledFor = MutableStateFlow(preferences.getString("enabledFor", null))
     val enabledFor = _enabledFor.asStateFlow()
+
+    private class ActiveChat(val connectionId: String, val threadId: String)
+    private val activeChat = MutableStateFlow<ActiveChat?>(null)
+    @Volatile private var registeredPhoneKey: String? = null
+
+    /** The chat currently visible on this phone. Pass null when the person leaves that chat. */
+    fun setActiveChat(threadId: String?) {
+        val connectionId = session.connection.value?.id
+        activeChat.value = if (connectionId != null && !threadId.isNullOrBlank()) {
+            ActiveChat(connectionId, threadId)
+        } else {
+            null
+        }
+    }
 
     sealed interface Availability {
         data object Waiting : Availability
@@ -75,6 +89,7 @@ class PhoneLocation(
                         try {
                             serve(id)
                         } finally {
+                            registeredPhoneKey = null
                             _availability.value = Availability.Waiting
                         }
                     }
@@ -114,6 +129,25 @@ class PhoneLocation(
     private fun hasPermission(permission: String): Boolean =
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
+    private class LocationRegistrationRefused(val reason: String) : Exception(reason)
+
+    private fun canServe(id: String): Boolean =
+        _enabledFor.value == id && session.connection.value?.id == id && hasPermission()
+
+    private fun boundToThisPhone(job: PhoneJob): Boolean {
+        val binding = job.locationChat ?: return false
+        val registered = registeredPhoneKey ?: return false
+        return binding.phoneKey == registered &&
+            binding.threadId.isNotBlank() && binding.messageId.isNotBlank() && binding.sendId.isNotBlank()
+    }
+
+    private fun activeChatFor(id: String, threadId: String): ActiveChat? =
+        activeChat.value?.takeIf { chat ->
+            canServe(id) &&
+                lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+                chat.connectionId == id && chat.threadId == threadId
+        }
+
     private suspend fun serve(id: String) {
         while (_enabledFor.value == id) {
             if (!hasPermission()) {
@@ -124,7 +158,7 @@ class PhoneLocation(
                 session.withShareClient(id) { client ->
                     registrationLock.withLock {
                         if (_enabledFor.value != id || !hasPermission()) return@withShareClient
-                        client.registerPhoneApps(buildJsonObject {
+                        val registration = client.registerPhoneApps(buildJsonObject {
                             put("installId", installId)
                             put("name", android.os.Build.MODEL.take(100))
                             put("platform", "android")
@@ -132,21 +166,32 @@ class PhoneLocation(
                             put("timeZone", TimeZone.getDefault().id)
                             put("capabilities", buildJsonObject { put("location", "when_in_use") })
                             put("supportedTools", buildJsonArray { add(JsonPrimitive(GET_LOCATION)) })
+                            put("locationChats", true)
                         })
+                        if (!registration.locationChats || registration.phoneKey.isBlank()) {
+                            registeredPhoneKey = null
+                            throw LocationRegistrationRefused(
+                                "This computer does not support location in chats yet. Update OpenMausBot on the computer, then turn location on again.",
+                            )
+                        }
+                        registeredPhoneKey = registration.phoneKey
                         _availability.value = Availability.Ready
                     }
-                    while (_enabledFor.value == id && hasPermission()) {
+                    while (canServe(id)) {
                         val job = client.nextPhoneJob() ?: continue
                         val receivedAt = SystemClock.elapsedRealtime()
-                        if (_enabledFor.value != id || !hasPermission() || !client.leasePhoneJob(job.id)) continue
-                        val outcome = answer(job, receivedAt)
-                        if (_enabledFor.value == id && hasPermission() && session.connection.value?.id == id) {
+                        if (!canServe(id) || !client.leasePhoneJob(job.id)) continue
+                        val outcome = answer(job, receivedAt, id)
+                        if (canServe(id)) {
                             client.finishPhoneJob(job.id, outcome)
                         }
                     }
                 }
             } catch (error: CancellationException) {
                 throw error
+            } catch (error: LocationRegistrationRefused) {
+                _availability.value = Availability.Failed(error.reason)
+                delay(5_000)
             } catch (error: Exception) {
                 val message = when ((error as? APIError.Status)?.code) {
                     403 -> error.message ?: "This server refused this phone’s location access."
@@ -159,10 +204,16 @@ class PhoneLocation(
         }
     }
 
-    private suspend fun answer(job: PhoneJob, receivedAt: Long): JsonObject {
+    private suspend fun answer(job: PhoneJob, receivedAt: Long, id: String): JsonObject {
         if (job.tool != GET_LOCATION) {
             return unavailable("This Android preview only answers current-location requests.", "unsupported")
         }
+        if (!boundToThisPhone(job)) {
+            return unavailable("This location request is not linked to the active chat on this phone. Ask again from that chat.", "denied")
+        }
+        val threadId = requireNotNull(job.locationChat).threadId
+        val chat = activeChatFor(id, threadId)
+            ?: return unavailable("Open the chat that asked for this location on the phone, then try again.", "foreground_required")
         val manager = context.getSystemService(LocationManager::class.java)
         if (!LocationManagerCompat.isLocationEnabled(manager)) {
             return unavailable("Turn on Location in Android Settings, then try again.", "location_disabled")
@@ -173,6 +224,9 @@ class PhoneLocation(
         val budget = (remaining - 1_000).coerceIn(0, 20_000)
         val location = withTimeoutOrNull(budget) { findPhoneLocation(manager, precise, context) }
             ?: return unavailable("Android did not provide a recent location. Keep MausBot open and try again where the phone can get a location fix.", "location_unavailable")
+        if (!boundToThisPhone(job) || activeChatFor(id, threadId) !== chat) {
+            return unavailable("The active chat changed before the phone could share its location. Ask again from that chat.", "foreground_required")
+        }
         return buildJsonObject {
             put("ok", true)
             put("result", buildJsonObject {

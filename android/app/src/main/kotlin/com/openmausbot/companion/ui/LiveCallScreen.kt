@@ -61,7 +61,7 @@ internal fun LiveCallScreen(bot: Bot, onDismiss: () -> Unit) {
     var muted by remember { mutableStateOf(false) }
     var heard by remember { mutableStateOf("") }
     var said by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf<String?>(null) }
+    var failure by remember { mutableStateOf<CallFailure?>(null) }
     val offer = remember(attempt) { CompletableDeferred<String>() }
     val ready = remember(attempt) { CompletableDeferred<Boolean>() }
     val ended = remember(attempt) { CompletableDeferred<Unit>() }
@@ -83,7 +83,7 @@ internal fun LiveCallScreen(bot: Bot, onDismiss: () -> Unit) {
             val sdp = withTimeoutOrNull(20_000) { offer.await() }
             if (ended.isCompleted) return@LaunchedEffect
             if (sdp == null) {
-                error = "Couldn’t prepare the microphone for this Live call."
+                failure = CallRules.mediaOfferFailed()
                 return@LaunchedEffect
             }
             // Read a successful start response even if the view is dismissed
@@ -97,7 +97,7 @@ internal fun LiveCallScreen(bot: Bot, onDismiss: () -> Unit) {
                 true -> if (started.transport["type"] == JsonPrimitive("webrtc")) {
                     while (withTimeoutOrNull(5_000) { ended.await() } == null) {
                         if (!started.isCurrent()) {
-                            error = "This call ended."
+                            failure = CallRules.mediaEnded("server_ended")
                             break
                         }
                     }
@@ -105,14 +105,14 @@ internal fun LiveCallScreen(bot: Bot, onDismiss: () -> Unit) {
                     ended.await()
                 }
                 false -> Unit
-                null -> error = "The provider didn’t establish an audio connection. Try the call again."
+                null -> failure = CallRules.connectionTimeout()
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: APIError.Status) {
-            error = e.serverMessage ?: "Couldn’t start the Live call (HTTP ${e.code})."
+            failure = CallRules.failure(e)
         } catch (e: Exception) {
-            error = e.message ?: "Couldn’t start the Live call."
+            failure = CallRules.failure(e)
         } finally {
             provider = null
             call = null
@@ -130,13 +130,13 @@ internal fun LiveCallScreen(bot: Bot, onDismiss: () -> Unit) {
 
     fun start() {
         starting = true
-        error = null
+        failure = null
         heard = ""
         said = ""
         muted = false
         environment.mic.ensure { granted ->
             if (granted) attempt += 1 else {
-                error = "Allow microphone access in Android settings to join the call."
+                failure = CallRules.microphoneDenied()
                 starting = false
             }
         }
@@ -165,7 +165,6 @@ internal fun LiveCallScreen(bot: Bot, onDismiss: () -> Unit) {
         val palette = studioPalette()
         val avatarSize = if (LocalDensity.current.fontScale >= 1.5f) 112.dp else 138.dp
         val statusText = when {
-            error != null -> error.orEmpty()
             connected -> if (muted) "Microphone muted" else "Live"
             else -> "Connecting…"
         }
@@ -200,13 +199,47 @@ internal fun LiveCallScreen(bot: Bot, onDismiss: () -> Unit) {
                     letterSpacing = (-0.9).sp,
                     textAlign = TextAlign.Center,
                 )
-                Text(
-                    text = statusText,
-                    color = if (error != null) palette.danger else palette.sub,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
-                    textAlign = TextAlign.Center,
-                )
+                val problem = failure
+                if (problem != null) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = problem.title,
+                            color = palette.danger,
+                            fontSize = 17.sp,
+                            lineHeight = 23.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center,
+                        )
+                        Text(
+                            text = problem.message,
+                            color = palette.ink,
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp,
+                            textAlign = TextAlign.Center,
+                        )
+                        problem.nextStep?.let { step ->
+                            Text(
+                                text = step,
+                                color = palette.sub,
+                                fontSize = 14.sp,
+                                lineHeight = 20.sp,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = statusText,
+                        color = palette.sub,
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                        textAlign = TextAlign.Center,
+                    )
+                }
                 if (connected && heard.isNotEmpty()) {
                     Text(
                         text = "You: $heard",
@@ -240,13 +273,7 @@ internal fun LiveCallScreen(bot: Bot, onDismiss: () -> Unit) {
                                     "heard" -> heard = text
                                     "said" -> said = text
                                     "ended" -> {
-                                        error = when (text) {
-                                            "server_ended" -> "This call ended."
-                                            "microphone_denied" -> "Allow microphone access to join the call."
-                                            "microphone_unavailable" -> "Android couldn’t open the microphone for this call."
-                                            "offer_failed" -> "Couldn’t prepare the Live audio connection."
-                                            else -> "The Live audio connection ended. Try the call again."
-                                        }
+                                        failure = CallRules.mediaEnded(text)
                                         ready.complete(false)
                                         ended.complete(Unit)
                                         offer.complete("")
@@ -292,6 +319,11 @@ internal fun LiveCallScreen(bot: Bot, onDismiss: () -> Unit) {
                         label = "Hang up",
                         onClick = onDismiss,
                         negative = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    failure != null && failure?.canRetry == false -> CallPillButton(
+                        label = "Close",
+                        onClick = onDismiss,
                         modifier = Modifier.weight(1f),
                     )
                     else -> {
