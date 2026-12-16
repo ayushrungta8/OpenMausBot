@@ -118,6 +118,7 @@ private val RoutineFieldShape = RoundedCornerShape(12.dp)
 @Composable
 internal fun RoutineEditorSheet(
     target: RoutineEditorTarget,
+    canWrite: Boolean,
     onSaved: (Routine) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -241,7 +242,7 @@ internal fun RoutineEditorSheet(
     LaunchedEffect(session, modelBot?.id) {
         if (modelBot != null) instances = session.modelInstances()
     }
-    val canSave = RoutineRules.canSave(
+    val canSave = canWrite && RoutineRules.canSave(
         saving = saving,
         kind = kind,
         name = name,

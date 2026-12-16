@@ -83,6 +83,8 @@ import com.openmausbot.companion.core.ConversationRouting
 import com.openmausbot.companion.core.EngineUsageLimit
 import com.openmausbot.companion.core.Instance
 import com.openmausbot.companion.core.ModelSelection
+import com.openmausbot.companion.core.RoutinesResponse
+import com.openmausbot.companion.core.Session
 import com.openmausbot.companion.core.Voice
 import com.openmausbot.companion.core.VoiceProvider
 import com.openmausbot.companion.core.displayTitle
@@ -179,17 +181,29 @@ internal fun AgentProfileSheet(
     }
     val chatMode by chatModeFlow.collectAsState()
     var usage by remember(connection) { mutableStateOf<List<EngineUsageLimit>>(emptyList()) }
-    var routineCount by remember { mutableStateOf<Int?>(null) }
-    var routineActiveCount by remember { mutableStateOf<Int?>(null) }
+    val connectionStatus by session.status.collectAsState()
+    val connectionId = connection?.id
+    val canShowRoutines = connectionId != null &&
+        connectionStatus != Session.Status.Unauthorized && connectionStatus != Session.Status.Unpaired
+    var routines by remember(session, connectionId) { mutableStateOf<RoutinesResponse?>(null) }
     LaunchedEffect(connection) {
         usage = session.engineUsageLimits().orEmpty()
-        val loaded = session.loadRoutines()
-        if (loaded != null) {
-            val matching = loaded.routines.filter { routine ->
-                routine.botId == opened.id || routine.botIds?.contains(opened.id) == true
-            }
-            routineCount = matching.size
-            routineActiveCount = matching.count { it.enabled }
+    }
+    LaunchedEffect(session, connectionId, connectionStatus) {
+        if (!canShowRoutines) {
+            routines = null
+            return@LaunchedEffect
+        }
+        if (routines == null) routines = session.cachedRoutines()
+        if (connectionStatus == Session.Status.Live) {
+            session.loadRoutines(reuseFresh = true) { code ->
+                if (code == 401 || code == 403) routines = null
+            }?.let { routines = it }
+        }
+    }
+    val matchingRoutines = remember(routines, opened.id, canShowRoutines) {
+        routines?.takeIf { canShowRoutines }?.routines?.filter { routine ->
+            routine.botId == opened.id || routine.botIds?.contains(opened.id) == true
         }
     }
     var savedModel by remember { mutableStateOf(opened.modelSelection) }
@@ -208,11 +222,10 @@ internal fun AgentProfileSheet(
                 ?: "Untitled thread"
         }
     }
-    val routinesSubtitle = if (routineCount == null) {
-        "Loading…"
-    } else {
-        ProfileRules.routineSummary(routineCount, routineActiveCount)
-    }
+    val routinesSubtitle = ProfileRules.routineSummary(
+        matchingRoutines?.size,
+        matchingRoutines?.count { it.enabled },
+    )
     val avatarCropOptions = listOf(AvatarCrop.CIRCLE, AvatarCrop.ROUNDED, AvatarCrop.SQUARE)
     val avatarTabIndex = when (avatarTab) {
         AVATAR_TAB_GENERATE -> 1

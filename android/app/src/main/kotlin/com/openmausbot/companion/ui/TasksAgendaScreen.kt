@@ -186,14 +186,18 @@ private data class TaskEditorTarget(
 internal fun TasksAgendaScreen(
     onBack: (() -> Unit)?,
     onOpenConnectedApps: (String) -> Unit = {},
-    homeAgenda: HomeAgenda? = null,
     onHome: (() -> Unit)? = null,
 ) {
     val session = LocalCompanion.current.session
     val connection by session.connection.collectAsState()
     val connectionStatus by session.status.collectAsState()
     val scope = rememberCoroutineScope()
-    val loadMutex = remember { Mutex() }
+    val connectionId = connection?.id
+    val canShowAgenda = connectionId != null &&
+        connectionStatus != Session.Status.Unauthorized && connectionStatus != Session.Status.Unpaired
+    var confirmed by remember(session, connectionId) { mutableStateOf(false) }
+    val canWriteAgenda = connectionId != null && connectionStatus == Session.Status.Live && confirmed
+    val loadMutex = remember(session, connectionId) { Mutex() }
 
     var selection by remember(session, connection?.id) {
         mutableStateOf(AgendaSelectionStore.get(session))
@@ -201,21 +205,15 @@ internal fun TasksAgendaScreen(
     fun updateSelection(next: AgendaSelection) {
         selection = next
         AgendaSelectionStore.set(session, next)
-        homeAgenda?.store(null)
     }
 
-    var selectedDate by rememberSaveable { mutableStateOf<String?>(null) }
-    val seed = remember(session, homeAgenda) {
-        if (selectedDate == null && connectionStatus == Session.Status.Live) {
-            homeAgenda?.take()
-        } else null
-    }
-    var timeZone by rememberSaveable { mutableStateOf(seed?.timeZone ?: "UTC") }
-    var snapshot by remember { mutableStateOf(seed) }
-    var loading by remember { mutableStateOf(true) }
-    var refreshing by remember { mutableStateOf(false) }
-    var loadFailed by remember { mutableStateOf(false) }
-    var loadNotice by remember { mutableStateOf<String?>(null) }
+    var selectedDate by rememberSaveable(connectionId) { mutableStateOf<String?>(null) }
+    var timeZone by rememberSaveable(connectionId) { mutableStateOf("UTC") }
+    var snapshot by remember(session, connectionId) { mutableStateOf<AgendaResponse?>(null) }
+    var loading by remember(session, connectionId) { mutableStateOf(true) }
+    var refreshing by remember(session, connectionId) { mutableStateOf(false) }
+    var loadFailed by remember(session, connectionId) { mutableStateOf(false) }
+    var loadNotice by remember(session, connectionId) { mutableStateOf<String?>(null) }
     var pickingDate by rememberSaveable { mutableStateOf(false) }
     var choicesOpen by rememberSaveable { mutableStateOf(false) }
     var taskScopeName by rememberSaveable { mutableStateOf(AgendaTaskScope.BY_DATE.name) }
@@ -231,20 +229,22 @@ internal fun TasksAgendaScreen(
     var taskErrors by remember { mutableStateOf<Map<Pair<String, String>, Triple<String, String, Boolean>>>(emptyMap()) }
 
     val taskScope = AgendaTaskScope.entries.firstOrNull { it.name == taskScopeName } ?: AgendaTaskScope.BY_DATE
-    val activeAgenda = snapshot
     val today = AgendaRules.today(timeZone)
     val activeDate = selectedDate?.let(AgendaRules::parseDate)
         ?: AgendaRules.parseDate(today)
         ?: LocalDate.now()
+    val activeAgenda = snapshot?.takeIf {
+        canShowAgenda && activeDate.toString() in it.from..it.to
+    }
     var createOpen by remember(activeDate) { mutableStateOf(false) }
     val calendarStatus = activeAgenda?.sources?.googlecalendar ?: AgendaSourceStatus()
     val tasksStatus = activeAgenda?.sources?.googletasks ?: AgendaSourceStatus()
     val calendarReadable = activeAgenda != null && AgendaRules.sourceReadable(calendarStatus)
     val tasksReadable = activeAgenda != null && AgendaRules.sourceReadable(tasksStatus)
-    val calendarCanWrite = activeAgenda != null && activeAgenda.calendars.any { it.writable } && calendarStatus.run {
+    val calendarCanWrite = canWriteAgenda && activeAgenda != null && activeAgenda.calendars.any { it.writable } && calendarStatus.run {
         canRead && canWrite && state == AgendaSourceState.READY
     }
-    val tasksCanWrite = activeAgenda != null && tasksStatus.run {
+    val tasksCanWrite = canWriteAgenda && activeAgenda != null && tasksStatus.run {
         canRead && canWrite && state == AgendaSourceState.READY
     }
     fun newTask() {
@@ -263,33 +263,54 @@ internal fun TasksAgendaScreen(
         eventEditor = EventEditorTarget.new(activeDate.toString())
     }
     val activeWeekStart = AgendaRules.weekStart(activeDate).toString()
-    val activeWeekEnd = AgendaRules.addDays(activeWeekStart, 6)
     val requestedWeek = if (selectedDate == null) null else activeWeekStart
-    val offlineNote = (connectionStatus as? Session.Status.Offline)?.message
+    val offlineNote = when (connectionStatus) {
+        is Session.Status.Offline -> (connectionStatus as Session.Status.Offline).message
+        Session.Status.Connecting -> "Connecting…"
+        else -> null
+    }
 
-    suspend fun fetchAgenda(weekStart: String?, showRefresh: Boolean = false) {
+    fun showAgenda(response: AgendaResponse) {
+        timeZone = response.timeZone
+        snapshot = response
+    }
+
+    suspend fun fetchAgenda(weekStart: String?, showRefresh: Boolean = false, automatic: Boolean = false) {
         loadMutex.withLock {
+            if (session.connection.value?.id != connectionId || !canShowAgenda) return@withLock
+            val weekEnd = weekStart?.let { AgendaRules.addDays(it, 6) ?: it }
             if (showRefresh) refreshing = true else loading = true
             try {
+                if (automatic) {
+                    val current = snapshot
+                    val covered = current != null && weekStart != null &&
+                        current.from <= weekStart && current.to >= (weekEnd ?: weekStart)
+                    if (!covered) {
+                        session.cachedAgenda(weekStart, weekEnd)?.let {
+                            confirmed = false
+                            showAgenda(it)
+                        }
+                    }
+                }
+                if (automatic && session.status.value != Session.Status.Live &&
+                    (session.status.value !is Session.Status.Offline || snapshot != null)) return@withLock
                 loadNotice = null
-                val loaded = session.loadAgenda(null, weekStart, weekStart?.let { AgendaRules.addDays(it, 6) ?: it }) { code ->
+                val loaded = session.loadAgenda(null, weekStart, weekEnd, reuseFresh = automatic) { code ->
                     loadNotice = when (code) {
                         404 -> "Update MausBot on your computer to see your personal calendar and tasks."
                         403 -> "This phone doesn’t have access to your personal calendar and tasks. Check your pairing on the computer."
                         else -> null
                     }
-                    if (code == 401 || code == 403) {
+                    if (code == 401 || code == 403 || code == 404) {
                         snapshot = null
-                        homeAgenda?.store(null)
+                        eventEditor = null
+                        taskEditor = null
                     }
                 }
-                if (loaded == null) {
-                    loadFailed = true
-                } else {
-                    loadFailed = false
-                    timeZone = loaded.timeZone
-                    snapshot = loaded
-                    if (selectedDate == null) selectedDate = loaded.from.takeIf(AgendaRules::isDateText)
+                loadFailed = loaded == null
+                if (loaded != null) {
+                    confirmed = session.status.value == Session.Status.Live
+                    showAgenda(loaded)
                 }
             } finally {
                 loading = false
@@ -298,19 +319,16 @@ internal fun TasksAgendaScreen(
         }
     }
 
-    LaunchedEffect(connection?.id, requestedWeek) {
-        if (connection == null) return@LaunchedEffect
-        if (requestedWeek == null) {
-            fetchAgenda(null)
+    LaunchedEffect(session, connectionId, requestedWeek, connectionStatus) {
+        if (connectionStatus != Session.Status.Live) confirmed = false
+        if (!canShowAgenda) {
+            snapshot = null
+            eventEditor = null
+            taskEditor = null
+            loading = false
             return@LaunchedEffect
         }
-        val current = snapshot
-        val covered = current != null &&
-            current.timeZone == timeZone &&
-            current.from <= requestedWeek &&
-            current.to >= (activeWeekEnd ?: requestedWeek)
-        if (covered) return@LaunchedEffect
-        fetchAgenda(requestedWeek)
+        fetchAgenda(requestedWeek, automatic = true)
     }
 
     val retry: () -> Unit = {
@@ -319,8 +337,12 @@ internal fun TasksAgendaScreen(
         }
     }
 
+    fun rememberChanges() {
+        val current = snapshot ?: return
+        session.rememberAgenda(connectionId, requestedWeek, requestedWeek?.let { AgendaRules.addDays(it, 6) }, current)
+    }
+
     fun applyEvent(saved: AgendaEvent) {
-        homeAgenda?.store(null)
         snapshot = snapshot?.let { response ->
             val exists = response.events.any { it.id == saved.id }
             val events = if (exists) {
@@ -330,6 +352,7 @@ internal fun TasksAgendaScreen(
             }
             response.copy(events = events.sortedBy { it.startMs })
         }
+        rememberChanges()
     }
 
     fun applyTask(saved: AgendaTask) {
@@ -347,11 +370,13 @@ internal fun TasksAgendaScreen(
             }
             response.copy(tasks = tasks, taskLists = lists)
         }
+        rememberChanges()
     }
 
     fun toggleTask(task: AgendaTask, completed: Boolean = !task.isCompleted) {
         val key = task.listId to task.id
-        if (key in taskPending) return
+        if (key in taskPending || session.connection.value?.id != connectionId ||
+            session.status.value != Session.Status.Live) return
         taskPending = taskPending + key
         taskErrors = taskErrors - key
         scope.launch {
@@ -421,7 +446,7 @@ internal fun TasksAgendaScreen(
                     modifier = Modifier
                         .heightIn(min = MIN_TOUCH_TARGET)
                         .clip(RoundedCornerShape(999.dp))
-                        .clickable(role = Role.Button) { selectedDate = today }
+                        .clickable(role = Role.Button) { selectedDate = null }
                         .padding(horizontal = 9.dp, vertical = 14.dp),
                 )
             }
@@ -530,7 +555,7 @@ internal fun TasksAgendaScreen(
                                         .selectable(
                                             selected = isSelected,
                                             role = Role.Tab,
-                                            onClick = { selectedDate = date.toString() },
+                                            onClick = { selectedDate = date.toString().takeUnless { it == today } },
                                         )
                                         .semantics {
                                             contentDescription = AgendaRules.accessibleDate(date) +
@@ -596,9 +621,9 @@ internal fun TasksAgendaScreen(
                     return@LazyColumn
                 }
 
-                if (loadFailed && !loading) {
+                if (offlineNote != null || (loadFailed && !loading)) {
                     item(key = "refresh-error") {
-                        AgendaLoadNotice(stale = true, offline = loadNotice ?: offlineNote, onRetry = retry)
+                        AgendaLoadNotice(stale = true, offline = offlineNote ?: loadNotice, onRetry = retry)
                     }
                 }
 
@@ -861,15 +886,13 @@ internal fun TasksAgendaScreen(
         }
     }
 
-    eventEditor?.let { target ->
+    eventEditor?.takeIf { canShowAgenda }?.let { target ->
         key(target.stateKey) {
             EventEditorSheet(
                 target = target,
                 timeZone = timeZone,
                 calendars = activeAgenda?.calendars.orEmpty().sortedByDescending { selection.isCalendarSelected(it.id) },
-                canWrite = activeAgenda?.sources?.googlecalendar?.let {
-                    it.canWrite && it.state != AgendaSourceState.READ_ONLY
-                } ?: false,
+                canWrite = calendarCanWrite,
                 onSaved = { saved ->
                     applyEvent(saved)
                     eventEditor = null
@@ -879,15 +902,13 @@ internal fun TasksAgendaScreen(
         }
     }
 
-    taskEditor?.let { target ->
+    taskEditor?.takeIf { canShowAgenda }?.let { target ->
         key(target.stateKey) {
             TaskEditorSheet(
                 target = target,
                 timeZone = timeZone,
                 taskLists = activeAgenda?.taskLists.orEmpty(),
-                canWrite = activeAgenda?.sources?.googletasks?.let {
-                    it.canWrite && it.state != AgendaSourceState.READ_ONLY
-                } ?: false,
+                canWrite = tasksCanWrite,
                 onSaved = { saved ->
                     applyTask(saved)
                     taskEditor = null
@@ -922,9 +943,7 @@ internal fun TasksAgendaScreen(
             task = detailTask,
             listName = detailListName,
             timeZone = timeZone,
-            canWrite = activeAgenda?.sources?.googletasks?.let {
-                it.canWrite && it.state != AgendaSourceState.READ_ONLY
-            } ?: false,
+            canWrite = tasksCanWrite,
             pending = key in taskPending,
             error = taskErrors[key]?.second,
             onToggle = { toggleTask(detailTask) },
@@ -1059,7 +1078,11 @@ private fun AgendaLoadNotice(stale: Boolean, offline: String?, onRetry: () -> Un
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
-            text = if (stale) "Couldn’t refresh tasks" else "Couldn’t load tasks",
+            text = when {
+                stale && offline != null -> "Saved calendar and tasks"
+                stale -> "Couldn’t refresh tasks"
+                else -> "Couldn’t load tasks"
+            },
             fontSize = 17.sp,
             lineHeight = 22.sp,
             fontWeight = FontWeight.SemiBold,

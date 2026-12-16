@@ -387,7 +387,6 @@ private fun PairedScreen(
 
     val destination = navigator.current
     val connection by LocalCompanion.current.session.connection.collectAsState()
-    val agenda = remember(bondGeneration, connection?.id) { HomeAgenda() }
     val tasksTab = destination == Destination.Tasks &&
         navigator.stack.size == 2 && navigator.stack.first() == Destination.Roster
     var requestedService by rememberSaveable(connection?.id) { mutableStateOf("") }
@@ -401,7 +400,7 @@ private fun PairedScreen(
     Box(Modifier.fillMaxSize()) {
         screenStates.SaveableStateProvider(keys.last()) {
             when (destination) {
-                Destination.Roster -> RosterScreen(navigator, botCreation, agenda)
+                Destination.Roster -> RosterScreen(navigator, botCreation)
                 Destination.Settings -> SettingsScreen(
                     onBack = navigator::pop,
                     onOpenRoutines = { navigator.push(Destination.Routines()) },
@@ -421,7 +420,6 @@ private fun PairedScreen(
                 Destination.Tasks -> TasksAgendaScreen(
                     onBack = if (tasksTab) null else navigator::pop,
                     onHome = if (tasksTab) navigator::pop else null,
-                    homeAgenda = agenda,
                     onOpenConnectedApps = { service ->
                         requestedService = service
                         navigator.push(Destination.ConnectedApps)
