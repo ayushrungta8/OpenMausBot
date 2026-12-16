@@ -21,10 +21,20 @@ export function parkTurnQuote(parked: Map<string, MessageQuote>, threadId: strin
 export function takeTurnQuote(parked: Map<string, MessageQuote>, threadId: string, turnId: string | undefined): MessageQuote | undefined {
   const own = parkedFilesKey(threadId, turnId);
   const quote = parked.get(own);
+  forgetThreadQuotes(parked, threadId);
+  return quote;
+}
+
+export function forgetThreadQuotes(parked: Map<string, MessageQuote>, threadId: string): void {
   for (const key of parked.keys()) {
     if (key.startsWith(`${threadId}:`)) parked.delete(key);
   }
-  return quote;
+}
+
+export function forgetTurnQuotes(parked: Map<string, MessageQuote>, turnId: string): void {
+  for (const key of parked.keys()) {
+    if (key.endsWith(`:${turnId}`)) parked.delete(key);
+  }
 }
 
 /** Lands a successful turn's quote on its final non-empty active-path bot reply. */
