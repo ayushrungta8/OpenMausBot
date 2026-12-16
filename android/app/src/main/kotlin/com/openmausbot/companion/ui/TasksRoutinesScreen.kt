@@ -3,19 +3,20 @@ package com.openmausbot.companion.ui
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -28,7 +29,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Warning
@@ -40,7 +40,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -66,12 +65,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.openmausbot.companion.R
@@ -89,6 +90,8 @@ import java.util.Locale
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+
+private val RoutinesGutter: Dp = 16.dp
 
 /**
  * A bot's routines — the schedule and run-history half of
@@ -117,6 +120,7 @@ internal fun RoutinesScreen(
     var loading by remember { mutableStateOf(true) }
     var refreshing by remember { mutableStateOf(false) }
     var tab by rememberSaveable(botId) { mutableIntStateOf(0) }
+    var scopeBotId by rememberSaveable(botId) { mutableStateOf(botId) }
     var filterRoutineId by rememberSaveable(botId) { mutableStateOf<String?>(null) }
     var showingHelp by rememberSaveable { mutableStateOf(false) }
     var editor by rememberSaveable(stateSaver = RoutineEditorTarget.Saver) {
@@ -196,15 +200,14 @@ internal fun RoutinesScreen(
     LaunchedEffect(Unit) { reload() }
 
     val displayedSnapshot = snapshot
-    val routines = remember(displayedSnapshot, botId) {
-        RoutineRules.sorted(
-            displayedSnapshot?.routines.orEmpty().filter { routine ->
-                botId == null || routine.botId == botId || routine.botIds?.contains(botId) == true
-            },
-        )
+    val allRoutines = remember(displayedSnapshot) {
+        RoutineRules.sorted(displayedSnapshot?.routines.orEmpty())
     }
-    val scopedRuns = remember(displayedSnapshot, botId) {
-        displayedSnapshot?.runs.orEmpty().filter { run -> botId == null || run.botId == botId }
+    val routines = remember(allRoutines, scopeBotId) {
+        allRoutines.filter { routineInScope(it, scopeBotId) }
+    }
+    val scopedRuns = remember(displayedSnapshot, scopeBotId) {
+        displayedSnapshot?.runs.orEmpty().filter { run -> scopeBotId == null || run.botId == scopeBotId }
     }
     val filterOptions = remember(routines, scopedRuns) {
         val names = LinkedHashMap<String, String>()
@@ -224,8 +227,20 @@ internal fun RoutinesScreen(
     }
     val offlineNote = (connectionStatus as? Session.Status.Offline)?.message
     val retry: () -> Unit = { scope.launch { reload() } }
-    val selectedBotName = botId?.let { state.bot(it)?.name }
     val palette = studioPalette()
+    val zone = remember { ZoneId.systemDefault() }
+    val today = remember(zone) { Instant.now().atZone(zone).toLocalDate() }
+    val historyDays = remember(receipts, today, zone) {
+        routineHistoryDays(receipts, today, zone)
+    }
+    val scopeBot = scopeBotId?.let { state.bot(it) }
+    val scopeBots = remember(state.bots) { state.bots.filter { it.hidden != true } }
+    val scopeName = when {
+        scopeBotId == null -> "All bots"
+        scopeBot != null -> scopeBot.name
+        else -> RoutineRules.DELETED_AGENT
+    }
+    val scopeSummary = displayedSnapshot?.let { routineScopeSummary(routines) }
     val listState = rememberLazyListState()
     LaunchedEffect(tab) { listState.scrollToItem(0) }
 
@@ -234,7 +249,7 @@ internal fun RoutinesScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
-                    start = if (onBack == null) PlannerGutter else 4.dp,
+                    start = if (onBack == null) RoutinesGutter else 4.dp,
                     end = 4.dp,
                     top = 10.dp,
                     bottom = 4.dp,
@@ -250,32 +265,17 @@ internal fun RoutinesScreen(
                     glyph = 22.dp,
                 )
             }
-            Column(
+            Text(
+                text = "Routines",
+                fontSize = 20.sp,
+                lineHeight = 25.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.4).sp,
+                color = palette.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f).padding(start = if (onBack == null) 0.dp else 2.dp),
-            ) {
-                Text(
-                    text = if (selectedBotName != null) "$selectedBotName routines" else "Routines",
-                    fontSize = 20.sp,
-                    lineHeight = 25.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.4).sp,
-                    color = palette.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = if (selectedBotName != null) {
-                        "Bot settings · Schedules and run history"
-                    } else {
-                        "All bots · Schedules and run history"
-                    },
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
-                    color = palette.sub,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            )
             PlannerIconAction(
                 painter = R.drawable.ic_studio_overview,
                 contentDescription = "How routines work",
@@ -285,16 +285,36 @@ internal fun RoutinesScreen(
             PlannerIconAction(
                 icon = Icons.Filled.Add,
                 contentDescription = "New routine",
-                onClick = { editor = RoutineEditorTarget.new(botId) },
+                onClick = { editor = RoutineEditorTarget.new(scopeBotId) },
                 glyph = 22.dp,
             )
         }
+
+        RoutineScopeHeader(
+            selectedBot = scopeBot,
+            scopeBotId = scopeBotId,
+            scopeName = scopeName,
+            summary = scopeSummary,
+            bots = scopeBots,
+            routineCountFor = { id -> allRoutines.count { routineInScope(it, id) } },
+            onSelect = { next ->
+                if (next != scopeBotId) {
+                    scopeBotId = next
+                    filterRoutineId = null
+                }
+            },
+        )
 
         SettingsStudioSegment(
             options = listOf("Schedule", "History"),
             selectedIndex = tab,
             onSelect = { tab = it },
-            modifier = Modifier.padding(start = PlannerGutter, end = PlannerGutter, top = 4.dp, bottom = 8.dp),
+            modifier = Modifier.padding(
+                start = RoutinesGutter,
+                end = RoutinesGutter,
+                top = 2.dp,
+                bottom = 6.dp,
+            ),
         )
 
         PullToRefreshBox(
@@ -317,7 +337,7 @@ internal fun RoutinesScreen(
                     item(key = "initial-state") {
                         if (loading) {
                             Row(
-                                modifier = Modifier.padding(horizontal = PlannerGutter, vertical = 14.dp),
+                                modifier = Modifier.padding(horizontal = RoutinesGutter, vertical = 14.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -348,22 +368,20 @@ internal fun RoutinesScreen(
                             )
                         }
                     } else {
-                        item(key = "routines-header") { RoutineScheduleHead() }
-                        itemsIndexed(routines, key = { _, routine -> routine.id }) { index, routine ->
+                        item(key = "routines-header") { RoutineScheduleHead(zone) }
+                        itemsIndexed(routines, key = { _, routine -> "schedule:${routine.id}" }) { index, routine ->
                             Column {
                                 if (index > 0) {
                                     HorizontalDivider(
                                         color = palette.line,
-                                        modifier = Modifier.padding(
-                                            start = PlannerGutter + 52.dp,
-                                            end = PlannerGutter,
-                                        ),
+                                        modifier = Modifier.padding(horizontal = RoutinesGutter),
                                     )
                                 }
                                 RoutineRow(
                                     routine = routine,
                                     bot = state.bot(routine.botId),
-                                    showBot = botId == null,
+                                    zone = zone,
+                                    showBot = scopeBotId == null,
                                     actionsEnabled = pending == null,
                                     progress = pending?.takeIf {
                                         it.routineId == routine.id && it.action != RoutineAction.DELETE
@@ -377,6 +395,41 @@ internal fun RoutinesScreen(
                                         deleting = routine
                                     },
                                 )
+                            }
+                        }
+                        scopedRuns.maxByOrNull { it.scheduledFor }?.let { latest ->
+                            item(key = "last-receipt") {
+                                val status = RoutineRules.runStatus(latest.status)
+                                val date = Instant.ofEpochMilli(latest.scheduledFor.toLong()).atZone(zone).toLocalDate()
+                                val stamp = if (date == today) routineRunTime(latest, zone)
+                                else routineHistoryDayLabel(date, today)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 56.dp)
+                                        .clickable(role = Role.Button, onClickLabel = "Open run history") {
+                                            filterRoutineId = null
+                                            tab = 1
+                                        }
+                                        .padding(horizontal = RoutinesGutter),
+                                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    RunStatusIcon(status, palette.plannerToneForeground(runStatusTone(status)), 18.dp)
+                                    Text(
+                                        "Last run · $stamp · ${RoutineRules.runStatusLabel(latest.status)}",
+                                        modifier = Modifier.weight(1f),
+                                        fontSize = 14.sp,
+                                        lineHeight = 19.sp,
+                                        color = palette.sub,
+                                    )
+                                    Icon(
+                                        painterResource(R.drawable.ic_studio_chevron_right),
+                                        contentDescription = null,
+                                        tint = palette.sub,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -400,19 +453,48 @@ internal fun RoutinesScreen(
                             )
                         }
                     }
-                    items(receipts, key = { it.id }) { run ->
-                        RoutineRunRow(
-                            run = run,
-                            bot = state.bot(run.botId),
-                            onOpenTask = { target ->
-                                scope.launch {
-                                    // The same resolver a notification tap uses: it
-                                    // hydrates when needed and switches the bot to
-                                    // the task the run created.
-                                    session.openNotification(target)?.let(onOpenChat)
+                    historyDays.forEach { day ->
+                        item(key = "history-day-${day.date}") {
+                            Text(
+                                text = day.label,
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.sub,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(
+                                        start = RoutinesGutter,
+                                        end = RoutinesGutter,
+                                        top = 12.dp,
+                                        bottom = 6.dp,
+                                    ),
+                            )
+                        }
+                        itemsIndexed(day.runs, key = { _, run -> run.id }) { index, run ->
+                            Column {
+                                if (index > 0) {
+                                    HorizontalDivider(
+                                        color = palette.line,
+                                        modifier = Modifier.padding(horizontal = RoutinesGutter),
+                                    )
                                 }
-                            },
-                        )
+                                RoutineRunRow(
+                                    run = run,
+                                    bot = state.bot(run.botId),
+                                    zone = zone,
+                                    showBot = scopeBotId == null,
+                                    onOpenTask = { target ->
+                                        scope.launch {
+                                            // The same resolver a notification tap uses: it
+                                            // hydrates when needed and switches the bot to
+                                            // the task the run created.
+                                            session.openNotification(target)?.let(onOpenChat)
+                                        }
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -539,17 +621,20 @@ private enum class RoutineAction {
     }
 }
 
+private fun routineInScope(routine: Routine, botId: String?): Boolean =
+    botId == null || routine.botId == botId || routine.botIds?.contains(botId) == true
+
 @Composable
 private fun RoutinesLoadNotice(stale: Boolean, offline: String?, onRetry: () -> Unit) {
     val palette = studioPalette()
     Column(
-        modifier = Modifier.padding(horizontal = PlannerGutter, vertical = 10.dp),
+        modifier = Modifier.padding(horizontal = RoutinesGutter, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
             text = if (stale) "Couldn’t refresh routines" else "Couldn’t load routines",
-            fontSize = 17.sp,
-            lineHeight = 22.sp,
+            fontSize = 16.sp,
+            lineHeight = 21.sp,
             fontWeight = FontWeight.SemiBold,
             color = palette.ink,
         )
@@ -637,12 +722,166 @@ internal data class RoutineEditorTarget(
 }
 
 @Composable
-private fun RoutineScheduleHead() {
+private fun RoutineScopeHeader(
+    selectedBot: Bot?,
+    scopeBotId: String?,
+    scopeName: String,
+    summary: String?,
+    bots: List<Bot>,
+    routineCountFor: (String?) -> Int,
+    onSelect: (String?) -> Unit,
+) {
+    val palette = studioPalette()
+    var menuOpen by remember { mutableStateOf(false) }
+    val canSwitch = bots.isNotEmpty() || scopeBotId != null
+    val description = if (summary == null) {
+        "Bot scope: $scopeName"
+    } else {
+        "Bot scope: $scopeName, $summary"
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = RoutinesGutter, vertical = 6.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .clickable(enabled = canSwitch, role = Role.Button) { menuOpen = true }
+                .semantics { contentDescription = description }
+                .padding(vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (selectedBot != null) {
+                BotAvatar(
+                    bot = selectedBot,
+                    size = 54.dp,
+                    animated = false,
+                )
+            } else {
+                StudioIconTile(
+                    icon = if (scopeBotId == null) R.drawable.ic_home_users else R.drawable.ic_planner_warning,
+                    tone = if (scopeBotId == null) StudioTone.VIOLET else StudioTone.ORANGE,
+                    size = 54.dp,
+                    iconSize = 25.dp,
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clearAndSetSemantics {},
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = scopeName,
+                        fontSize = 20.sp,
+                        lineHeight = 25.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.4).sp,
+                        color = palette.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (canSwitch) {
+                        Icon(
+                            imageVector = Icons.Filled.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = palette.sub,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                summary?.let {
+                    Text(
+                        text = it,
+                        fontSize = 14.sp,
+                        lineHeight = 19.sp,
+                        color = palette.sub,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        CompanionDropdownMenu(expanded = menuOpen && canSwitch, onDismissRequest = { menuOpen = false }) {
+            DropdownMenuItem(
+                text = {
+                    RoutineScopeMenuLabel(
+                        label = "All bots",
+                        count = routineCountFor(null),
+                        selected = scopeBotId == null,
+                    )
+                },
+                modifier = Modifier.semantics { contentDescription = "Switch to all bots" },
+                onClick = {
+                    menuOpen = false
+                    onSelect(null)
+                },
+            )
+            bots.forEach { bot ->
+                DropdownMenuItem(
+                    text = {
+                        RoutineScopeMenuLabel(
+                            label = bot.name,
+                            count = routineCountFor(bot.id),
+                            selected = bot.id == scopeBotId,
+                        )
+                    },
+                    leadingIcon = {
+                        BotAvatar(
+                            bot = bot,
+                            size = 32.dp,
+                            animated = false,
+                        )
+                    },
+                    modifier = Modifier.semantics { contentDescription = "Switch to ${bot.name}" },
+                    onClick = {
+                        menuOpen = false
+                        onSelect(bot.id)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RoutineScopeMenuLabel(label: String, count: Int, selected: Boolean) {
+    val palette = studioPalette()
+    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Text(
+            text = label,
+            fontSize = 15.sp,
+            lineHeight = 20.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) palette.violet else palette.ink,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = "$count ${if (count == 1) "routine" else "routines"}",
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            color = palette.sub,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun RoutineScheduleHead(zone: ZoneId) {
     val palette = studioPalette()
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = PlannerGutter, end = PlannerGutter, top = 10.dp, bottom = 2.dp),
+            .padding(start = RoutinesGutter, end = RoutinesGutter, top = 12.dp, bottom = 2.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -652,13 +891,19 @@ private fun RoutineScheduleHead() {
             lineHeight = 18.sp,
             fontWeight = FontWeight.Medium,
             color = palette.sub,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
         )
         Text(
-            text = "Next run",
+            text = "Next · ${zoneCityLabel(zone)}",
             fontSize = 13.sp,
             lineHeight = 18.sp,
             fontWeight = FontWeight.Medium,
             color = palette.sub,
+            textAlign = TextAlign.End,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -672,15 +917,14 @@ private fun RoutineHistoryFilter(
     val palette = studioPalette()
     var open by remember { mutableStateOf(false) }
     val label = options.firstOrNull { it.first == selectedId }?.second ?: "All routines"
-    Box(modifier = Modifier.fillMaxWidth().padding(horizontal = PlannerGutter)) {
+    Box(modifier = Modifier.fillMaxWidth().padding(horizontal = RoutinesGutter)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = MIN_TOUCH_TARGET)
                 .clip(RoundedCornerShape(999.dp))
                 .clickable(role = Role.Button) { open = true }
-                .semantics { contentDescription = "Filter history by routine: $label" }
-                .padding(horizontal = 8.dp),
+                .semantics { contentDescription = "Filter history by routine: $label" },
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -793,18 +1037,11 @@ private fun RoutineNextRunColumn(next: RoutineNextRun) {
     }
 }
 
-/**
- * One routine.
- *
- * iOS puts Run now / Pause / Resume / Edit / Delete on swipes and repeats every
- * one of them in a context menu. Android has no swipe idiom in a Material list,
- * so the row's overflow carries that same menu, in the same order — the row
- * itself still opens the editor.
- */
 @Composable
 private fun RoutineRow(
     routine: Routine,
     bot: Bot?,
+    zone: ZoneId,
     showBot: Boolean,
     actionsEnabled: Boolean,
     progress: String?,
@@ -819,31 +1056,44 @@ private fun RoutineRow(
     val largeText = LocalDensity.current.fontScale >= 1.5f
     val canToggle = routine.canToggle(now)
     val badge = RoutineRules.pausedBadge(routine, now)
-    val next = remember(routine.id, routine.nextRunAt) {
+    val next = remember(routine.id, routine.nextRunAt, zone) {
         routine.nextRunAt
             ?.takeIf { it > 0.0 && it.isFinite() }
-            ?.let { routineNextRun(it, now.toLong()) }
+            ?.let { routineNextRun(it, now.toLong(), zone) }
     }
     var menuOpen by remember { mutableStateOf(false) }
-    val visual = plannerRoutineVisual(routine, missingBot = bot == null)
+    val visual = routineTileVisual(routine, missingBot = bot == null)
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 68.dp)
-            .clickable(enabled = actionsEnabled, role = Role.Button, onClick = onEdit)
-            .padding(horizontal = PlannerGutter, vertical = 10.dp),
+            .heightIn(min = 72.dp)
+            .combinedClickable(
+                enabled = actionsEnabled,
+                role = Role.Button,
+                onClick = onEdit,
+                onLongClick = { if (actionsEnabled) menuOpen = true },
+            )
+            .padding(horizontal = RoutinesGutter, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        StudioIconTile(
-            icon = visual.icon,
-            tone = visual.tone,
-            size = 40.dp,
-            iconSize = 20.dp,
-        )
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(palette.plannerToneBackground(visual.tone)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painter = painterResource(visual.icon),
+                contentDescription = null,
+                tint = palette.plannerToneForeground(visual.tone),
+                modifier = Modifier.size(20.dp),
+            )
+        }
 
-        val scheduleText = RoutineRules.scheduleSummary(routine.schedule)
+        val scheduleText = RoutineRules.scheduleSummary(routine.schedule, zone)
         val subtitle = if (showBot) {
             val extraCount = routine.botIds.orEmpty().count { it != routine.botId }
             val owner = (bot?.name ?: RoutineRules.DELETED_AGENT) +
@@ -860,7 +1110,8 @@ private fun RoutineRow(
             Text(
                 text = routine.name,
                 fontSize = 15.sp,
-                lineHeight = 20.sp,
+                letterSpacing = (-0.45).sp,
+                lineHeight = 21.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = palette.ink,
                 maxLines = if (largeText) Int.MAX_VALUE else 2,
@@ -868,10 +1119,10 @@ private fun RoutineRow(
             )
             Text(
                 text = subtitle,
-                fontSize = 12.5.sp,
-                lineHeight = 17.sp,
+                fontSize = 14.sp,
+                lineHeight = 19.sp,
                 color = palette.sub,
-                maxLines = if (largeText) Int.MAX_VALUE else 1,
+                maxLines = if (largeText) Int.MAX_VALUE else 2,
                 overflow = TextOverflow.Ellipsis,
             )
             val feedback = progress ?: error
@@ -886,60 +1137,59 @@ private fun RoutineRow(
             }
         }
 
-        when (badge) {
-            RoutineRules.PausedBadge.PAUSED -> Row(
-                modifier = Modifier.semantics { contentDescription = "Paused" },
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_pause_circle),
-                    contentDescription = null,
-                    tint = palette.amber,
-                    modifier = Modifier.size(15.dp),
-                )
-                Text(
-                    text = "Paused",
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.amber,
-                    maxLines = 1,
-                )
+        Box(
+            modifier = Modifier
+                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                .clickable(enabled = actionsEnabled, role = Role.Button) { menuOpen = true }
+                .semantics { contentDescription = "Actions for ${routine.name}" },
+            contentAlignment = Alignment.CenterEnd,
+        ) {
+            when (badge) {
+                RoutineRules.PausedBadge.PAUSED -> Row(
+                    modifier = Modifier.semantics { contentDescription = "Paused" },
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_pause_circle),
+                        contentDescription = null,
+                        tint = palette.amber,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Text(
+                        text = "Paused",
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.amber,
+                        maxLines = 1,
+                    )
+                }
+                RoutineRules.PausedBadge.COMPLETED -> Row(
+                    modifier = Modifier.semantics { contentDescription = "Completed" },
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.CheckCircle,
+                        contentDescription = null,
+                        tint = palette.sub,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Text(
+                        text = "Completed",
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.sub,
+                        maxLines = 1,
+                    )
+                }
+                null -> next?.let { RoutineNextRunColumn(it) }
             }
-            RoutineRules.PausedBadge.COMPLETED -> Row(
-                modifier = Modifier.semantics { contentDescription = "Completed" },
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.CheckCircle,
-                    contentDescription = null,
-                    tint = palette.sub,
-                    modifier = Modifier.size(15.dp),
-                )
-                Text(
-                    text = "Completed",
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.sub,
-                    maxLines = 1,
-                )
+            if (badge == null && next == null) {
+                Icon(Icons.Filled.MoreVert, contentDescription = null, tint = palette.sub)
             }
-            null -> next?.let { RoutineNextRunColumn(it) }
-        }
-
-        Box {
-            PlannerIconAction(
-                icon = Icons.Filled.MoreVert,
-                contentDescription = "Actions for ${routine.name}",
-                enabled = actionsEnabled,
-                modifier = Modifier.alpha(if (actionsEnabled) 1f else 0.45f),
-                onClick = { menuOpen = true },
-                glyph = 20.dp,
-                tint = palette.sub,
-            )
             CompanionDropdownMenu(expanded = menuOpen && actionsEnabled, onDismissRequest = { menuOpen = false }) {
                 DropdownMenuItem(
                     text = { Text("Run now") },
@@ -981,6 +1231,8 @@ private fun RoutineRow(
 private fun RoutineRunRow(
     run: RoutineRun,
     bot: Bot?,
+    zone: ZoneId,
+    showBot: Boolean,
     onOpenTask: (NotificationTarget) -> Unit,
 ) {
     val palette = studioPalette()
@@ -989,68 +1241,67 @@ private fun RoutineRunRow(
     val tone = runStatusTone(status)
     val tint = palette.plannerToneForeground(tone)
     val largeText = LocalDensity.current.fontScale >= 1.5f
-    val statusLabel = RoutineRules.runStatusLabel(run.status)
+    val time = routineRunTime(run, zone)
+    val subtitle = routineRunHistorySubtitle(run, bot?.name, showBot)
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = MIN_TOUCH_TARGET)
-                .clickable(role = Role.Button) { expanded = !expanded }
-                .padding(horizontal = PlannerGutter, vertical = 7.dp),
+                .heightIn(min = 66.dp)
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = if (expanded) "Hide run details" else "Show run details",
+                ) { expanded = !expanded }
+                .padding(horizontal = RoutinesGutter, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(palette.plannerToneBackground(tone)),
-                contentAlignment = Alignment.Center,
-            ) {
-                RunStatusIcon(status = status, tint = tint)
-            }
+            Text(
+                text = time,
+                fontSize = 15.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.ink,
+                maxLines = 1,
+                modifier = Modifier.widthIn(min = 46.dp),
+            )
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(1.dp),
             ) {
                 Text(
                     text = run.routineName,
-                    fontSize = 15.sp,
-                    lineHeight = 20.sp,
-                    fontWeight = FontWeight.Medium,
+                    fontSize = 16.sp,
+                    lineHeight = 21.sp,
+                    fontWeight = FontWeight.SemiBold,
                     color = palette.ink,
+                    maxLines = if (largeText) Int.MAX_VALUE else 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = RoutineRules.runSubtitle(run, bot?.name),
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
+                    text = subtitle,
+                    fontSize = 14.sp,
+                    lineHeight = 19.sp,
                     color = palette.sub,
+                    maxLines = if (largeText) Int.MAX_VALUE else 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                if (largeText) {
-                    Text(statusLabel, fontSize = 12.sp, color = tint)
-                }
             }
-            if (!largeText) {
-                Text(statusLabel, fontSize = 12.sp, color = tint)
+            Box(modifier = Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+                RunStatusIcon(status = status, tint = tint, size = 20.dp)
             }
-            Icon(
-                imageVector = if (expanded) {
-                    Icons.Filled.KeyboardArrowUp
-                } else {
-                    Icons.Filled.KeyboardArrowDown
-                },
-                contentDescription = null,
-                tint = palette.sub,
-                modifier = Modifier.size(20.dp),
-            )
         }
 
         AnimatedVisibility(visible = expanded) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = PlannerGutter + 46.dp, end = PlannerGutter, bottom = 10.dp),
+                    .padding(
+                        start = RoutinesGutter + 46.dp + 12.dp,
+                        end = RoutinesGutter,
+                        bottom = 12.dp,
+                    ),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 // `.textSelection(.enabled)` on both, in the Swift: a long answer
@@ -1084,44 +1335,44 @@ private fun RoutineRunRow(
 }
 
 @Composable
-private fun RunStatusIcon(status: RoutineRules.RunStatus, tint: Color) {
-    val size = Modifier.size(18.dp)
+private fun RunStatusIcon(status: RoutineRules.RunStatus, tint: Color, size: Dp = 18.dp) {
+    val modifier = Modifier.size(size)
     when (status) {
         RoutineRules.RunStatus.RUNNING -> Icon(
             imageVector = Icons.Filled.PlayArrow,
             contentDescription = null,
             tint = tint,
-            modifier = size,
+            modifier = modifier,
         )
         RoutineRules.RunStatus.COMPLETED -> Icon(
-            imageVector = Icons.Filled.CheckCircle,
+            painter = painterResource(R.drawable.ic_planner_check_circle),
             contentDescription = null,
             tint = tint,
-            modifier = size,
+            modifier = modifier,
         )
         RoutineRules.RunStatus.WAITING -> Icon(
             painter = painterResource(R.drawable.ic_pan_tool),
             contentDescription = null,
             tint = tint,
-            modifier = size,
+            modifier = modifier,
         )
         RoutineRules.RunStatus.FAILED -> Icon(
             imageVector = Icons.Filled.Warning,
             contentDescription = null,
             tint = tint,
-            modifier = size,
+            modifier = modifier,
         )
         RoutineRules.RunStatus.CANCELLED -> Icon(
             imageVector = Icons.Filled.Clear,
             contentDescription = null,
             tint = tint,
-            modifier = size,
+            modifier = modifier,
         )
         RoutineRules.RunStatus.PENDING -> Icon(
             painter = painterResource(R.drawable.ic_schedule),
             contentDescription = null,
             tint = tint,
-            modifier = size,
+            modifier = modifier,
         )
     }
 }
@@ -1144,7 +1395,7 @@ internal fun SectionHeading(text: String, painter: Int? = null) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = PlannerGutter, end = PlannerGutter, top = 14.dp, bottom = 4.dp),
+            .padding(start = RoutinesGutter, end = RoutinesGutter, top = 14.dp, bottom = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1172,22 +1423,24 @@ internal fun SectionHeading(text: String, painter: Int? = null) {
 private fun SectionNote(title: String, description: String) {
     val palette = studioPalette()
     Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = PlannerGutter, vertical = 12.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = RoutinesGutter, vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Text(
             title,
-            fontSize = 15.sp,
-            lineHeight = 20.sp,
+            fontSize = 16.sp,
+            lineHeight = 21.sp,
             fontWeight = FontWeight.SemiBold,
             color = palette.ink,
+            textAlign = TextAlign.Center,
         )
         Text(
             description,
-            fontSize = 13.sp,
-            lineHeight = 18.sp,
+            fontSize = 14.sp,
+            lineHeight = 19.sp,
             color = palette.sub,
+            textAlign = TextAlign.Center,
         )
     }
 }

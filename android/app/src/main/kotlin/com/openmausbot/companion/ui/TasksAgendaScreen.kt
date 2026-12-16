@@ -191,12 +191,29 @@ private data class TaskEditorTarget(
     }
 }
 
+internal object AgendaBotSelection {
+    private val remembered = java.util.WeakHashMap<Session, Pair<String?, String>>()
+
+    fun get(session: Session): String? = synchronized(remembered) {
+        remembered[session]?.takeIf { it.first == session.connection.value?.id }?.second
+    }
+
+    fun set(session: Session, botId: String?) {
+        synchronized(remembered) {
+            if (botId.isNullOrBlank()) remembered.remove(session)
+            else remembered[session] = session.connection.value?.id to botId
+        }
+    }
+}
+
 /** Workspace → Tasks: the day's Google Calendar events and Google Tasks agenda. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun TasksAgendaScreen(
     onBack: (() -> Unit)?,
     onOpenConnectedApps: () -> Unit = {},
+    homeAgenda: HomeAgenda? = null,
+    onHome: (() -> Unit)? = null,
 ) {
     val session = LocalCompanion.current.session
     val state by session.state.collectAsState()
@@ -205,13 +222,22 @@ internal fun TasksAgendaScreen(
     val loadMutex = remember { Mutex() }
 
     val bots = remember(state.bots) { state.bots.filter { it.hidden != true } }
-    var selectedBotId by rememberSaveable { mutableStateOf<String?>(null) }
+    val rememberedBotId = remember(session) { AgendaBotSelection.get(session) }
+    var selectedBotId by rememberSaveable(session) {
+        mutableStateOf(rememberedBotId)
+    }
     val activeBot = bots.firstOrNull { it.id == selectedBotId } ?: bots.firstOrNull()
     var botsMenu by remember { mutableStateOf(false) }
 
     var selectedDate by rememberSaveable { mutableStateOf<String?>(null) }
-    var timeZone by rememberSaveable { mutableStateOf("UTC") }
-    var snapshot by remember { mutableStateOf<Pair<String, AgendaResponse>?>(null) }
+    val seed = remember(session, homeAgenda) {
+        val bot = activeBot
+        if (bot != null && selectedDate == null && connectionStatus == Session.Status.Live) {
+            homeAgenda?.take(bot.id)?.let { bot.id to it }
+        } else null
+    }
+    var timeZone by rememberSaveable { mutableStateOf(seed?.second?.timeZone ?: "UTC") }
+    var snapshot by remember { mutableStateOf(seed) }
     var loading by remember { mutableStateOf(true) }
     var refreshing by remember { mutableStateOf(false) }
     var loadFailed by remember { mutableStateOf(false) }
@@ -220,6 +246,7 @@ internal fun TasksAgendaScreen(
     var readOnlyExpanded by rememberSaveable { mutableStateOf(false) }
     var sourceFilterName by rememberSaveable { mutableStateOf(AgendaSourceFilter.ALL.name) }
     var taskListFilter by rememberSaveable { mutableStateOf("") }
+    var taskScopeName by rememberSaveable { mutableStateOf(AgendaTaskScope.BY_DATE.name) }
     var eventEditor by rememberSaveable(stateSaver = EventEditorTarget.Saver) {
         mutableStateOf<EventEditorTarget?>(null)
     }
@@ -232,11 +259,33 @@ internal fun TasksAgendaScreen(
     var taskErrors by remember { mutableStateOf<Map<Pair<String, String>, Triple<String, String, Boolean>>>(emptyMap()) }
 
     val sourceFilter = AgendaSourceFilter.entries.firstOrNull { it.name == sourceFilterName } ?: AgendaSourceFilter.ALL
+    val taskScope = AgendaTaskScope.entries.firstOrNull { it.name == taskScopeName } ?: AgendaTaskScope.BY_DATE
     val activeAgenda = snapshot?.takeIf { it.first == activeBot?.id }?.second
     val today = AgendaRules.today(timeZone)
     val activeDate = selectedDate?.let(AgendaRules::parseDate)
         ?: AgendaRules.parseDate(today)
         ?: LocalDate.now()
+    var createOpen by remember(activeBot?.id, activeDate, sourceFilter) { mutableStateOf(false) }
+    val selectedListId = taskListFilter.takeIf { value ->
+        value.isNotBlank() && activeAgenda?.taskLists?.any { it.id == value } == true
+    }
+    val calendarCanWrite = activeAgenda?.sources?.googlecalendar?.run {
+        canRead && canWrite && this.state == AgendaSourceState.READY
+    } == true
+    val tasksCanWrite = activeAgenda?.sources?.googletasks?.run {
+        canRead && canWrite && this.state == AgendaSourceState.READY
+    } == true
+    fun newTask() {
+        createOpen = false
+        val lists = activeAgenda?.taskLists.orEmpty()
+        val defaultList = selectedListId ?: lists.firstOrNull { it.id == "@default" }?.id
+            ?: lists.firstOrNull()?.id ?: "@default"
+        taskEditor = TaskEditorTarget.new(activeDate.toString(), defaultList)
+    }
+    fun newEvent() {
+        createOpen = false
+        eventEditor = EventEditorTarget.new(activeDate.toString())
+    }
     val activeWeekStart = AgendaRules.weekStart(activeDate).toString()
     val activeWeekEnd = AgendaRules.addDays(activeWeekStart, 6)
     val requestedWeek = if (selectedDate == null) null else activeWeekStart
@@ -266,6 +315,10 @@ internal fun TasksAgendaScreen(
         }
     }
 
+    LaunchedEffect(session, activeBot?.id) {
+        activeBot?.let { AgendaBotSelection.set(session, it.id) }
+    }
+
     LaunchedEffect(activeBot?.id, requestedWeek) {
         val bot = activeBot ?: return@LaunchedEffect
         if (requestedWeek == null) {
@@ -290,6 +343,7 @@ internal fun TasksAgendaScreen(
     }
 
     fun applyEvent(saved: AgendaEvent, botId: String) {
+        homeAgenda?.store(botId, null)
         snapshot = snapshot?.let { (id, response) ->
             if (id != botId) return@let id to response
             val exists = response.events.any { it.id == saved.id }
@@ -416,11 +470,11 @@ internal fun TasksAgendaScreen(
                     scope.launch { fetchAgenda(bot.id, requestedWeek, showRefresh = true) }
                 }
             },
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxWidth().weight(1f),
         ) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 2.dp, bottom = 88.dp),
+                contentPadding = PaddingValues(top = 2.dp, bottom = 16.dp),
             ) {
                 item(key = "planner-top") {
                     Column(modifier = Modifier.fillMaxWidth()) {
@@ -603,8 +657,6 @@ internal fun TasksAgendaScreen(
                     val calendarReadable = calendarStatus.canRead &&
                         (calendarStatus.state == AgendaSourceState.READY ||
                             calendarStatus.state == AgendaSourceState.READ_ONLY)
-                    val calendarCanWrite = calendarStatus.canWrite &&
-                        calendarStatus.state != AgendaSourceState.READ_ONLY
                     val dayEvents = if (calendarReadable) {
                         AgendaRules.eventsForDay(
                             activeAgenda.events,
@@ -618,7 +670,7 @@ internal fun TasksAgendaScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = PlannerGutter, end = PlannerGutter, top = 8.dp, bottom = 2.dp),
+                                .padding(start = PlannerGutter, end = PlannerGutter, top = 6.dp, bottom = 0.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -628,8 +680,8 @@ internal fun TasksAgendaScreen(
                             ) {
                                 Text(
                                     text = "Google Calendar",
-                                    fontSize = 13.sp,
-                                    lineHeight = 17.sp,
+                                    fontSize = 14.sp,
+                                    lineHeight = 18.sp,
                                     color = palette.sub,
                                 )
                                 if (bots.size > 1) {
@@ -645,9 +697,9 @@ internal fun TasksAgendaScreen(
                                 }
                             }
                             Text(
-                                text = AgendaRules.TIME_ZONE_NOTE_PREFIX + activeAgenda.timeZone,
-                                fontSize = 12.sp,
-                                lineHeight = 16.sp,
+                                text = AgendaRules.shortTimeZone(activeAgenda.timeZone),
+                                fontSize = 14.sp,
+                                lineHeight = 18.sp,
                                 color = palette.sub,
                                 textAlign = TextAlign.End,
                                 maxLines = 1,
@@ -696,14 +748,12 @@ internal fun TasksAgendaScreen(
                                 },
                             )
                         }
-                        if (calendarCanWrite) {
+                        if (calendarCanWrite && onHome == null) {
                             item(key = "add-event") {
-                                Box(modifier = Modifier.padding(horizontal = 11.dp, vertical = 2.dp)) {
+                                Box(modifier = Modifier.padding(horizontal = 11.dp)) {
                                     PlannerLinkAction(
                                         text = "Add event",
-                                        onClick = {
-                                            eventEditor = EventEditorTarget.new(activeDate.toString())
-                                        },
+                                        onClick = ::newEvent,
                                     )
                                 }
                             }
@@ -715,13 +765,17 @@ internal fun TasksAgendaScreen(
                     val tasksReadable = tasksStatus.canRead &&
                         (tasksStatus.state == AgendaSourceState.READY ||
                             tasksStatus.state == AgendaSourceState.READ_ONLY)
-                    val tasksCanWrite = tasksStatus.canWrite &&
-                        tasksStatus.state != AgendaSourceState.READ_ONLY
-                    val selectedListId = taskListFilter.takeIf { value ->
-                        value.isNotBlank() && activeAgenda.taskLists.any { it.id == value }
-                    }
+                    val selectedListLabel = selectedListId?.let { id ->
+                        activeAgenda.taskLists.firstOrNull { it.id == id }?.title?.trim().orEmpty()
+                            .ifEmpty { "Tasks" }
+                    } ?: AgendaRules.ALL_LISTS_LABEL
                     val dayTasks = if (tasksReadable) {
-                        AgendaRules.tasksForDay(activeAgenda.tasks, activeDate.toString(), selectedListId)
+                        AgendaRules.tasksForScope(
+                            activeAgenda.tasks,
+                            activeDate.toString(),
+                            selectedListId,
+                            taskScope,
+                        )
                     } else {
                         emptyList()
                     }
@@ -731,7 +785,7 @@ internal fun TasksAgendaScreen(
                             listOf(
                                 VoiceChoice(
                                     id = "",
-                                    label = "All task lists",
+                                    label = AgendaRules.ALL_LISTS_LABEL,
                                     detail = null,
                                     enabled = true,
                                 ),
@@ -748,7 +802,7 @@ internal fun TasksAgendaScreen(
                         }
                         AgendaTasksHeader(
                             pendingCount = pendingCount,
-                            showCount = tasksReadable,
+                            showCount = tasksReadable && dayTasks.isNotEmpty(),
                             listChoices = listChoices,
                             selectedListId = selectedListId ?: "",
                             onSelectList = { taskListFilter = it },
@@ -764,17 +818,24 @@ internal fun TasksAgendaScreen(
                             )
                         }
                     } else if (tasksReadable) {
+                        item(key = "tasks-scope") {
+                            AgendaTaskScopeSelector(
+                                selected = taskScope,
+                                onSelect = { taskScopeName = it.name },
+                            )
+                        }
                         if (dayTasks.isEmpty()) {
                             item(key = "tasks-empty") {
                                 AgendaNote(
                                     title = AgendaRules.NO_TASKS_TITLE,
-                                    description = AgendaRules.NO_TASKS_DESCRIPTION,
+                                    description = AgendaRules.emptyTasksDescription(taskScope, selectedListLabel),
                                 )
                             }
                         }
                         items(dayTasks, key = { "task-${it.id}" }) { task ->
                             AgendaTaskRow(
                                 task = task,
+                                taskScope = taskScope,
                                 listName = activeAgenda.taskLists.firstOrNull { it.id == task.listId }?.title,
                                 pending = activeBot?.id?.let { (it to task.id) in taskPending } == true,
                                 error = activeBot?.id?.let { taskErrors[it to task.id] }?.second,
@@ -787,18 +848,12 @@ internal fun TasksAgendaScreen(
                                 onOpen = { detailTaskId = task.id },
                             )
                         }
-                        if (tasksCanWrite) {
+                        if (tasksCanWrite && onHome == null) {
                             item(key = "add-task") {
-                                Box(modifier = Modifier.padding(horizontal = 11.dp, vertical = 2.dp)) {
+                                Box(modifier = Modifier.padding(horizontal = 11.dp)) {
                                     PlannerLinkAction(
                                         text = "Add task",
-                                        onClick = {
-                                            val defaultList = selectedListId
-                                                ?: activeAgenda.taskLists.firstOrNull { it.id == "@default" }?.id
-                                                ?: activeAgenda.taskLists.firstOrNull()?.id
-                                                ?: "@default"
-                                            taskEditor = TaskEditorTarget.new(activeDate.toString(), defaultList)
-                                        },
+                                        onClick = ::newTask,
                                     )
                                 }
                             }
@@ -806,6 +861,23 @@ internal fun TasksAgendaScreen(
                     }
                 }
             }
+        }
+        if (onHome != null) {
+            val addEvent = calendarCanWrite && sourceFilter != AgendaSourceFilter.TASKS
+            val addTask = tasksCanWrite && sourceFilter != AgendaSourceFilter.CALENDAR
+            WorkspaceTabs(
+                tasksSelected = true,
+                onHome = onHome,
+                onTasks = {},
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+                createExpanded = createOpen,
+                onCreateClick = if (addEvent || addTask) ({ createOpen = true }) else null,
+                onCreateMenuChange = { createOpen = it },
+                createMenu = {
+                    if (addTask) DropdownMenuItem(text = { Text("Add task") }, onClick = ::newTask)
+                    if (addEvent) DropdownMenuItem(text = { Text("Add event") }, onClick = ::newEvent)
+                },
+            )
         }
     }
 
@@ -816,6 +888,7 @@ internal fun TasksAgendaScreen(
             onSelectBot = { botId ->
                 filtersOpen = false
                 selectedBotId = botId
+                AgendaBotSelection.set(session, botId)
                 taskListFilter = ""
                 detailTaskId = null
                 detailEventId = null
@@ -1190,7 +1263,7 @@ private fun AgendaTasksHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = PlannerGutter, end = 11.dp, top = 10.dp, bottom = 2.dp),
+            .padding(start = PlannerGutter, end = 11.dp, top = 4.dp, bottom = 0.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
@@ -1207,10 +1280,11 @@ private fun AgendaTasksHeader(
             )
             if (showCount) {
                 Text(
-                    text = "$pendingCount pending",
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
+                    text = AgendaRules.tasksCountLabel(pendingCount),
+                    fontSize = 14.sp,
+                    lineHeight = 18.sp,
                     color = palette.sub,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 )
             }
         }
@@ -1222,15 +1296,15 @@ private fun AgendaTasksHeader(
                     modifier = Modifier
                         .heightIn(min = MIN_TOUCH_TARGET)
                         .clip(RoundedCornerShape(999.dp))
-                        .clickable(role = Role.Button) { menuOpen = true }
+                        .clickable(role = Role.Button, onClickLabel = "Filter by task list") { menuOpen = true }
                         .padding(start = 8.dp, end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
                         text = selectedLabel,
-                        fontSize = 12.5.sp,
-                        lineHeight = 17.sp,
+                        fontSize = 14.sp,
+                        lineHeight = 18.sp,
                         color = palette.sub,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1240,7 +1314,7 @@ private fun AgendaTasksHeader(
                         imageVector = Icons.Filled.KeyboardArrowDown,
                         contentDescription = null,
                         tint = palette.sub,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(17.dp),
                     )
                 }
                 CompanionDropdownMenu(
@@ -1270,6 +1344,52 @@ private fun AgendaTasksHeader(
 }
 
 @Composable
+private fun AgendaTaskScopeSelector(
+    selected: AgendaTaskScope,
+    onSelect: (AgendaTaskScope) -> Unit,
+) {
+    val palette = studioPalette()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = PlannerGutter, vertical = 6.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(palette.wash)
+            .padding(4.dp)
+            .selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AgendaTaskScope.entries.forEach { option ->
+            val isSelected = option == selected
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = MIN_TOUCH_TARGET)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(if (isSelected) palette.ink else Color.Transparent)
+                    .selectable(
+                        selected = isSelected,
+                        role = Role.RadioButton,
+                        onClick = { onSelect(option) },
+                    )
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = option.label,
+                    fontSize = 14.sp,
+                    lineHeight = 18.sp,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (isSelected) palette.canvas else palette.sub,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun AgendaNote(title: String, description: String) {
     val palette = studioPalette()
     Column(
@@ -1278,15 +1398,15 @@ private fun AgendaNote(title: String, description: String) {
     ) {
         Text(
             text = title,
-            fontSize = 15.sp,
-            lineHeight = 20.sp,
+            fontSize = 16.sp,
+            lineHeight = 21.sp,
             fontWeight = FontWeight.SemiBold,
             color = palette.ink,
         )
         Text(
             text = description,
-            fontSize = 13.sp,
-            lineHeight = 18.sp,
+            fontSize = 14.sp,
+            lineHeight = 19.sp,
             color = palette.sub,
         )
     }
@@ -1412,9 +1532,7 @@ private fun AgendaEventRow(
     val palette = studioPalette()
     val title = event.title.ifBlank { "Untitled event" }
     val time = plannerEventTime(event, serverTimeZone)
-    val subtitle = event.location?.takeIf { it.isNotBlank() }
-        ?: event.calendarName?.takeIf { it.isNotBlank() }
-        ?: "Google Calendar"
+    val subtitle = plannerEventSubtitle(event)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1476,8 +1594,8 @@ private fun AgendaEventRow(
             ) {
                 Text(
                     text = title,
-                    fontSize = 15.sp,
-                    lineHeight = 20.sp,
+                    fontSize = 16.sp,
+                    lineHeight = 21.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.ink,
                     maxLines = 3,
@@ -1485,8 +1603,8 @@ private fun AgendaEventRow(
                 )
                 Text(
                     text = subtitle,
-                    fontSize = 12.5.sp,
-                    lineHeight = 17.sp,
+                    fontSize = 14.sp,
+                    lineHeight = 18.sp,
                     color = palette.plannerToneForeground(tone),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -1499,6 +1617,7 @@ private fun AgendaEventRow(
 @Composable
 private fun AgendaTaskRow(
     task: AgendaTask,
+    taskScope: AgendaTaskScope,
     listName: String?,
     pending: Boolean,
     error: String?,
@@ -1511,7 +1630,7 @@ private fun AgendaTaskRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = PlannerGutter),
+            .padding(start = 9.dp, end = PlannerGutter),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
@@ -1601,8 +1720,8 @@ private fun AgendaTaskRow(
             ) {
                 Text(
                     text = task.title.ifBlank { "Untitled task" },
-                    fontSize = 15.sp,
-                    lineHeight = 20.sp,
+                    fontSize = 16.sp,
+                    lineHeight = 21.sp,
                     fontWeight = FontWeight.Medium,
                     color = if (task.isCompleted) palette.sub else palette.ink,
                     textDecoration = if (task.isCompleted) {
@@ -1613,15 +1732,12 @@ private fun AgendaTaskRow(
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val subtitle = listOfNotNull(
-                    task.notes?.takeIf { it.isNotBlank() }?.lineSequence()?.firstOrNull(),
-                    listName?.takeIf { it.isNotBlank() && it != "Tasks" },
-                ).joinToString(" · ")
+                val subtitle = AgendaRules.taskRowMeta(task, taskScope, listName)
                 if (subtitle.isNotEmpty()) {
                     Text(
                         text = subtitle,
-                        fontSize = 12.sp,
-                        lineHeight = 16.sp,
+                        fontSize = 14.sp,
+                        lineHeight = 18.sp,
                         color = palette.sub,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
