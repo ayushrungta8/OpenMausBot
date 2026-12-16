@@ -6,6 +6,11 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextStyle
@@ -147,15 +152,15 @@ private val DarkColors = darkColorScheme(
  * that would otherwise take the shade's base direction.
  */
 private val StudioFontFamily = FontFamily(
-    Font(R.font.geist_regular, FontWeight.Normal),
-    Font(R.font.geist_medium, FontWeight.Medium),
-    Font(R.font.geist_semibold, FontWeight.SemiBold),
-    Font(R.font.geist_bold, FontWeight.Bold),
+    Font(R.font.inter_regular, FontWeight.Normal),
+    Font(R.font.inter_medium, FontWeight.Medium),
+    Font(R.font.inter_semibold, FontWeight.SemiBold),
+    Font(R.font.inter_bold, FontWeight.Bold),
 )
 
 private fun TextStyle.companionStyle(): TextStyle = copy(
     fontFamily = StudioFontFamily,
-    letterSpacing = 0.sp,
+    letterSpacing = (-0.026).em,
     textDirection = TextDirection.ContentOrLtr,
 )
 
@@ -184,11 +189,22 @@ fun CompanionTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit,
 ) {
-    MaterialTheme(
-        colorScheme = if (darkTheme) DarkColors else LightColors,
-        typography = CompanionTypography,
-        content = content,
-    )
+    StudioTextScale {
+        MaterialTheme(
+            colorScheme = if (darkTheme) DarkColors else LightColors,
+            typography = CompanionTypography,
+            content = content,
+        )
+    }
+}
+
+@Composable
+internal fun StudioTextScale(content: @Composable () -> Unit) {
+    val device = LocalDensity.current
+    val typeDensity = remember(device) {
+        if (device.fontScale >= 1f) device else Density(device.density, 1f)
+    }
+    CompositionLocalProvider(LocalDensity provides typeDensity, content = content)
 }
 
 /** SwiftUI's `Color.secondary` — the muted foreground everything quiet uses. */

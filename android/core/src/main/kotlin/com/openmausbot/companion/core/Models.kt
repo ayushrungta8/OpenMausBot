@@ -292,6 +292,54 @@ object ResolvedQuoteSerializer : KSerializer<ResolvedQuote> {
     }
 }
 
+/** A bot line a routine run wrote into the chat it reports to. */
+@Serializable
+data class AutomationLine(
+    val routineId: String = "",
+    val runId: String = "",
+    val name: String = "",
+    val trigger: String = "",
+    val executionThreadId: String = "",
+    val scheduledFor: Double = 0.0,
+    val needsYou: Boolean? = null,
+    val question: String? = null,
+    val failed: Boolean? = null,
+    val partial: Boolean? = null,
+    val recovered: Boolean? = null,
+    val copyOf: String? = null,
+)
+
+/** The status card a routine run keeps in its source conversation. */
+@Serializable
+data class RoutineRunCardData(
+    val runId: String = "",
+    val routineId: String = "",
+    val routineName: String = "",
+    val scheduledFor: Double? = null,
+    val status: String = "",
+    val goalStatus: String? = null,
+    val deferredAt: Double? = null,
+    val executionThreadId: String? = null,
+    val useLentComputer: Boolean? = null,
+    val summary: String? = null,
+    val error: String? = null,
+)
+
+/** The progress receipt for one goal-driven channel run. */
+@Serializable
+data class GoalRunCardData(
+    val runId: String = "",
+    val goal: String = "",
+    val status: String = "",
+    val coordinatorBotId: String = "",
+    val coordinatorName: String = "",
+    val turnCount: Int = 0,
+    val maxTurns: Int = 0,
+    val detail: String? = null,
+    val startedAt: Double = 0.0,
+    val finishedAt: Double? = null,
+)
+
 @Serializable
 data class Message(
     val id: String,
@@ -329,6 +377,10 @@ data class Message(
     val turnTerminal: Boolean? = null,
     val widget: JsonElement? = null,
     val quote: MessageQuote? = null,
+    val automated: Boolean? = null,
+    val automation: AutomationLine? = null,
+    val routineRun: RoutineRunCardData? = null,
+    val goalRun: GoalRunCardData? = null,
 ) {
     @Serializable(with = MessageKindSerializer::class)
     enum class Kind { TEXT, OPTIONS, ACTIVITY, SCREEN, DIGEST, COMPACTION, WIDGET, UNKNOWN }

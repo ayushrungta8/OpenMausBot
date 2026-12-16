@@ -18,6 +18,27 @@ import kotlin.test.assertTrue
 
 class HomeUpcomingTest {
     @Test
+    fun `home passes a fresh snapshot once to the same bot only`() {
+        val agenda = HomeAgenda()
+        val now = Instant.parse("2026-12-16T10:00:00Z")
+        val data = AgendaResponse(
+            timeZone = "UTC",
+            sources = readable(),
+            events = listOf(event("later", "Later", start = "2026-12-16T12:00:00Z")),
+        )
+        agenda.store("a", data, now)
+        assertNull(agenda.take("b", now))
+        agenda.store("a", data, now)
+        assertNull(agenda.take("a", now.plusSeconds(60)))
+        agenda.store("a", data, now)
+        assertEquals(data, agenda.take("a", now.plusSeconds(30)))
+        assertNull(agenda.take("a", now.plusSeconds(31)))
+        assertEquals("Later", agenda.upcoming("a", now.plusSeconds(31))?.title)
+        assertNull(agenda.upcoming("a", now.plusSeconds(60)))
+        assertNull(agenda.upcoming("b", now))
+    }
+
+    @Test
     fun `next keeps only future timed events later today`() {
         val zone = "Asia/Bangkok"
         val now = Instant.parse("2026-12-16T10:00:00Z")

@@ -43,7 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.openmausbot.companion.R
 
-internal val SettingsStudioGutter = 19.dp
+internal val SettingsStudioGutter = StudioGutter
 
 internal fun StudioPalette.settingsToneBackground(tone: StudioTone): Color = when (tone) {
     StudioTone.VIOLET -> lilac

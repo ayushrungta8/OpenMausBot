@@ -19,10 +19,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -71,7 +71,6 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -143,6 +142,7 @@ internal fun rememberHomeBotCreation(bondGeneration: Int = 0): HomeBotCreation {
 internal fun RosterScreen(
     navigator: CompanionNavigator,
     botCreation: HomeBotCreation = rememberHomeBotCreation(),
+    homeAgenda: HomeAgenda? = null,
 ) {
     val palette = studioPalette()
     val environment = LocalCompanion.current
@@ -173,10 +173,13 @@ internal fun RosterScreen(
 
     val query = bar.query.trim()
     val connectionId = connection?.id
-    val defaultAgendaBotId = remember(state.bots) { HomeUpcoming.defaultBot(state.bots)?.id }
+    val listState = rememberLazyListState()
+    val defaultAgendaBotId = remember(state.bots, session, connectionId) {
+        HomeUpcoming.defaultBot(state.bots, AgendaBotSelection.get(session))?.id
+    }
     val canLoadUpcoming = HomeUpcoming.canLoad(status, connectionId, bar.searchOpen)
     var upcoming by remember(session, connectionId, defaultAgendaBotId) {
-        mutableStateOf<HomeUpcomingEvent?>(null)
+        mutableStateOf(homeAgenda?.upcoming(defaultAgendaBotId))
     }
     var upcomingLoaded by remember(session, connectionId, defaultAgendaBotId) {
         mutableStateOf(false)
@@ -191,8 +194,10 @@ internal fun RosterScreen(
         val loaded = session.loadAgenda(defaultAgendaBotId)
         val stillActive = session.connection.value?.id == connectionId &&
             session.status.value == Session.Status.Live &&
-            HomeUpcoming.defaultBot(session.state.value.bots)?.id == defaultAgendaBotId
+            HomeUpcoming.defaultBot(session.state.value.bots, AgendaBotSelection.get(session))?.id == defaultAgendaBotId
         if (stillActive) {
+            homeAgenda?.store(defaultAgendaBotId, loaded)
+            if (!listState.canScrollBackward && !listState.isScrollInProgress) listState.requestScrollToItem(0)
             upcoming = loaded?.let { HomeUpcoming.next(it) }
             upcomingLoaded = true
         }
@@ -403,8 +408,9 @@ internal fun RosterScreen(
                 }
 
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
+                    contentPadding = PaddingValues(top = 0.dp, bottom = 18.dp),
                 ) {
                     if (bar.searchOpen) {
                         if (query.isNotEmpty() && hits.isNotEmpty()) {
@@ -412,7 +418,7 @@ internal fun RosterScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 19.dp, vertical = 6.dp),
+                                        .padding(horizontal = StudioGutter, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     HomeSectionLabel("Messages")
@@ -447,7 +453,7 @@ internal fun RosterScreen(
                                 item(key = "chats-label") {
                                     HomeSectionLabel(
                                         "Threads",
-                                        modifier = Modifier.padding(start = 19.dp, end = 19.dp, top = 14.dp, bottom = 4.dp),
+                                        modifier = Modifier.padding(start = StudioGutter, end = StudioGutter, top = 14.dp, bottom = 4.dp),
                                     )
                                 }
                             }
@@ -461,7 +467,7 @@ internal fun RosterScreen(
                                 HomeSectionLabel(
                                     "Needs attention",
                                     icon = R.drawable.ic_home_bell,
-                                    modifier = Modifier.padding(start = 19.dp, end = 19.dp, top = 2.dp, bottom = 4.dp),
+                                    modifier = Modifier.padding(start = StudioGutter, end = StudioGutter, top = 2.dp, bottom = 4.dp),
                                 )
                             }
                             items(attention, key = { "attention-${it.id}" }) { attentionEntry ->
@@ -503,7 +509,7 @@ internal fun RosterScreen(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 19.dp, vertical = 4.dp)
+                                            .padding(horizontal = StudioGutter, vertical = 4.dp)
                                             .height(IntrinsicSize.Min),
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
@@ -534,8 +540,8 @@ internal fun RosterScreen(
                         }
                         if (state.unsectionedChannels.isNotEmpty()) {
                             item(key = "channels") {
-                                GroupsStrip(
-                                    title = "Groups",
+                                HomeGroupSection(
+                                    title = RosterLayout.groupLabel(state.unsectionedChannels.size),
                                     rooms = state.unsectionedChannels,
                                     onOpen = { navigator.open(Chat.RoomChat(it)) },
                                 )
@@ -543,7 +549,7 @@ internal fun RosterScreen(
                         }
                         if (state.botChats.isNotEmpty()) {
                             item(key = "bot-chats") {
-                                GroupsStrip(
+                                HomeGroupSection(
                                     title = "Bot threads",
                                     rooms = state.botChats,
                                     onOpen = { navigator.open(Chat.RoomChat(it)) },
@@ -557,7 +563,7 @@ internal fun RosterScreen(
                                 HomeSectionLabel(
                                     section.name,
                                     icon = R.drawable.ic_home_chat,
-                                    modifier = Modifier.padding(start = 19.dp, end = 19.dp, top = 18.dp, bottom = 4.dp),
+                                    modifier = Modifier.padding(start = StudioGutter, end = StudioGutter, top = 18.dp, bottom = 4.dp),
                                 )
                             }
                             val sectionChiefs = section.chiefs.mapNotNull { summariesById[it.id] }
@@ -567,8 +573,8 @@ internal fun RosterScreen(
                             }
                             if (section.channels.isNotEmpty()) {
                                 item(key = "section-${section.id}-channels") {
-                                    GroupsStrip(
-                                        title = "Groups",
+                                    HomeGroupSection(
+                                        title = RosterLayout.groupLabel(section.channels.size),
                                         rooms = section.channels,
                                         onOpen = { navigator.open(Chat.RoomChat(it)) },
                                     )
@@ -690,19 +696,19 @@ private fun HomeAppBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 74.dp)
-            .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp),
+            .heightIn(min = 70.dp)
+            .padding(start = StudioGutter, end = 4.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = "Home",
             color = palette.ink,
-            fontSize = 28.sp,
-            lineHeight = 32.sp,
+            fontSize = 29.sp,
+            lineHeight = 33.sp,
             fontWeight = FontWeight.Bold,
-            letterSpacing = (-0.8).sp,
+            letterSpacing = (-1.7).sp,
             maxLines = 1,
-            modifier = Modifier.weight(1f).padding(start = 7.dp),
+            modifier = Modifier.weight(1f),
         )
         HomeBarIcon(
             icon = R.drawable.ic_home_search,
@@ -758,7 +764,7 @@ private fun HomeSearchHeader(onCancel: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 74.dp)
+            .heightIn(min = 70.dp)
             .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -773,10 +779,10 @@ private fun HomeSearchHeader(onCancel: () -> Unit) {
         Text(
             text = "Search",
             color = palette.ink,
-            fontSize = 28.sp,
-            lineHeight = 32.sp,
+            fontSize = 29.sp,
+            lineHeight = 33.sp,
             fontWeight = FontWeight.Bold,
-            letterSpacing = (-0.8).sp,
+            letterSpacing = (-1.7).sp,
             maxLines = 1,
             modifier = Modifier.weight(1f).padding(start = 4.dp),
         )
@@ -798,7 +804,7 @@ private fun HomeSearchField(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 19.dp, end = 19.dp, top = 2.dp, bottom = 8.dp)
+            .padding(start = StudioGutter, end = StudioGutter, top = 2.dp, bottom = 8.dp)
             .clip(RoundedCornerShape(16.dp))
             .background(palette.wash)
             .heightIn(min = 50.dp)
@@ -858,18 +864,26 @@ private fun HomeSectionHeader(
     onOpenHistory: () -> Unit,
 ) {
     val palette = studioPalette()
-    Row(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 19.dp, end = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(start = StudioGutter, end = 4.dp)
+            .height(22.dp),
     ) {
         HomeSectionLabel(
             title,
             icon = icon,
-            modifier = Modifier.weight(1f).padding(bottom = 2.dp),
+            modifier = Modifier.align(Alignment.TopStart),
         )
-        TouchTarget(onClick = onOpenHistory, size = 48.dp, contentDescription = "History") {
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .requiredSize(48.dp)
+                .clip(CircleShape)
+                .clickable(role = Role.Button, onClick = onOpenHistory)
+                .semantics { contentDescription = "History" },
+            contentAlignment = Alignment.Center,
+        ) {
             Icon(
                 painter = painterResource(R.drawable.ic_home_history),
                 contentDescription = null,
@@ -918,7 +932,7 @@ private fun NewBotFeedback(failure: String?, onRetry: () -> Unit, onDismiss: () 
     val palette = studioPalette()
     Row(
         modifier = Modifier.fillMaxWidth()
-            .padding(horizontal = 19.dp, vertical = 4.dp)
+            .padding(horizontal = StudioGutter, vertical = 4.dp)
             .background(palette.wash, RoundedCornerShape(16.dp))
             .heightIn(min = MIN_TOUCH_TARGET)
             .padding(start = 14.dp, end = 4.dp),
@@ -954,9 +968,9 @@ private fun NewBotFeedback(failure: String?, onRetry: () -> Unit, onDismiss: () 
     }
 }
 
-/** Group shortcuts shown below the bot chats. */
+/** Group shortcuts shown below the bot chats as full-width rows. */
 @Composable
-private fun GroupsStrip(
+private fun HomeGroupSection(
     title: String,
     rooms: List<Room>,
     onOpen: (Room) -> Unit,
@@ -965,83 +979,91 @@ private fun GroupsStrip(
         HomeSectionLabel(
             title,
             icon = R.drawable.ic_home_users,
-            modifier = Modifier.padding(start = 19.dp, end = 19.dp, bottom = 2.dp),
+            modifier = Modifier.padding(start = StudioGutter, end = StudioGutter, bottom = 4.dp),
         )
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            contentPadding = PaddingValues(start = 19.dp, end = 19.dp, top = 4.dp, bottom = 4.dp),
-        ) {
-            items(rooms, key = { it.id }) { room ->
-                GroupTile(
-                    room = room,
-                    onClick = { onOpen(room) },
-                )
+        rooms.forEach { room ->
+            key(room.id) {
+                HomeGroupRow(room = room, onClick = { onOpen(room) })
             }
         }
     }
 }
 
-/**
- * A room as a tinted tile with its name beneath.
- */
 @Composable
-private fun GroupTile(room: Room, onClick: () -> Unit) {
+private fun HomeGroupRow(room: Room, onClick: () -> Unit) {
     val palette = studioPalette()
-    val toneIndex = ((room.id.hashCode() % StudioTone.entries.size) + StudioTone.entries.size) % StudioTone.entries.size
-    val tone = StudioTone.entries[toneIndex]
-    Column(
-        modifier = Modifier
-            .width(84.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(vertical = 6.dp, horizontal = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(7.dp),
-    ) {
-        Box(modifier = Modifier.size(46.dp), contentAlignment = Alignment.Center) {
-            Box(
-                modifier = Modifier
-                    .size(46.dp)
-                    .background(palette.toneBackground(tone), RoundedCornerShape(16.dp)),
-                contentAlignment = Alignment.Center,
+    Box(modifier = Modifier.fillMaxWidth().padding(horizontal = StudioGutter)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 72.dp)
+                .clickable(role = Role.Button, onClick = onClick)
+                .padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            StudioIconTile(
+                icon = R.drawable.ic_home_users,
+                tone = StudioTone.MINT,
+                size = 46.dp,
+                iconSize = 23.dp,
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_home_users),
-                    contentDescription = null,
-                    tint = palette.toneForeground(tone),
-                    modifier = Modifier.size(22.dp),
-                )
-            }
-            if (room.unread) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .size(11.dp)
-                        .background(palette.canvas, CircleShape)
-                        .padding(2.dp)
-                        .background(palette.homeFocus(), CircleShape),
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = room.name,
+                        color = palette.ink,
+                        fontSize = 16.sp,
+                        lineHeight = 22.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = (-0.55).sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        painter = painterResource(R.drawable.ic_studio_chevron_right),
+                        contentDescription = null,
+                        tint = palette.sub,
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val members = room.memberIds.size
+                    Text(
+                        text = "$members ${if (members == 1) "member" else "members"}",
+                        color = palette.sub,
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp,
+                        fontWeight = FontWeight.Normal,
+                        letterSpacing = (-0.3).sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (room.unread) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .background(palette.homeFocus(), CircleShape)
+                                .semantics { contentDescription = "Unread" },
+                        )
+                    }
+                }
             }
         }
-        Text(
-            text = room.name,
-            color = palette.ink,
-            fontSize = 12.sp,
-            lineHeight = 16.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 2,
-            textAlign = TextAlign.Center,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
-}
-
-private fun StudioPalette.toneBackground(tone: StudioTone): Color = when (tone) {
-    StudioTone.VIOLET -> lilac
-    StudioTone.PINK -> blush
-    StudioTone.BLUE -> sky
-    StudioTone.MINT -> foam
-    StudioTone.ORANGE -> peach
 }
 
 @Composable
@@ -1120,7 +1142,7 @@ private fun HomeAttentionRow(entry: AttentionEntry, onClick: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 19.dp, vertical = 8.dp),
+            .padding(horizontal = StudioGutter, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -1160,8 +1182,7 @@ private fun RosterChatRow(
     val chat = summary.chat
     val now = remember(summary.lastActivity) { System.currentTimeMillis() }
     val preview = remember(summary.preview, chat.subtitle, draft) {
-        val base = plainRosterPreview(summary.preview).ifBlank { chat.subtitle }
-        if (draft != null) "Draft: $draft" else base
+        RosterLayout.rowPreview(summary.preview, chat.subtitle, draft)
     }
     val stampAt = remember(summary.lastActivity, chat) {
         if (summary.lastActivity > 0.0) summary.lastActivity
@@ -1169,19 +1190,19 @@ private fun RosterChatRow(
             chat.bot.tasks?.firstOrNull { it.threadId == chat.threadId }?.listStamp ?: 0.0
         } else 0.0
     }
-    val time = RelativeStamp.list(stampAt, now, locale = Locale.getDefault())
+    val time = RosterLayout.rowStamp(stampAt, now, locale = Locale.getDefault())
     val quiet = compact || density == ListDensity.COMPACT
     val spacious = !quiet && density == ListDensity.COMFORTABLE
     val rowHeight = when {
         quiet -> 62.dp
-        spacious -> 86.dp
-        else -> 74.dp
+        spacious -> 78.dp
+        else -> 72.dp
     }
     val avatarSize = if (quiet) 38.dp else 46.dp
     val verticalPadding = when {
         quiet -> 8.dp
-        spacious -> 16.dp
-        else -> 10.dp
+        spacious -> 12.dp
+        else -> 8.dp
     }
     val rowSpacing = if (quiet) 12.dp else 13.dp
     val textSpacing = when {
@@ -1189,10 +1210,23 @@ private fun RosterChatRow(
         spacious -> 4.dp
         else -> 3.dp
     }
+    val titleSize = if (quiet) 15.sp else 16.sp
+    val titleLine = if (quiet) 20.sp else 22.sp
+    val previewSize = when {
+        quiet -> 13.sp
+        spacious -> 14.sp
+        else -> 13.sp
+    }
+    val previewLine = when {
+        quiet -> 18.sp
+        spacious -> 20.sp
+        else -> 19.sp
+    }
+    val hasTrailingLine = preview.isNotBlank() || waiting || chat.busy || chat.unread
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 19.dp),
+            .padding(horizontal = StudioGutter),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
@@ -1214,65 +1248,77 @@ private fun RosterChatRow(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(textSpacing),
             ) {
-                Text(
-                    text = chat.name,
-                    color = palette.ink,
-                    fontSize = if (quiet) 15.sp else 16.sp,
-                    lineHeight = if (quiet) 20.sp else 21.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = (-0.4).sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (preview.isNotBlank()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
-                        text = preview,
-                        color = palette.sub,
-                        fontSize = if (quiet) 13.sp else 14.sp,
-                        lineHeight = if (quiet) 18.sp else 20.sp,
-                        fontWeight = FontWeight.Normal,
+                        text = chat.name,
+                        color = palette.ink,
+                        fontSize = titleSize,
+                        lineHeight = titleLine,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = if (quiet) (-0.5).sp else (-0.55).sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
+                    if (time.isNotEmpty()) {
+                        Text(
+                            text = time,
+                            color = palette.sub,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            fontWeight = FontWeight.Normal,
+                            letterSpacing = (-0.2).sp,
+                            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                            maxLines = 1,
+                        )
+                    }
                 }
-            }
-            Column(
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                if (time.isNotEmpty()) {
-                    Text(
-                        text = time,
-                        color = palette.sub,
-                        fontSize = 12.sp,
-                        lineHeight = 16.sp,
-                        fontWeight = FontWeight.Normal,
-                        maxLines = 1,
-                    )
-                }
-                when {
-                    waiting -> Text(
-                        text = "Needs you",
-                        color = palette.amber,
-                        fontSize = 11.sp,
-                        lineHeight = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                    )
-                    chat.busy -> Text(
-                        text = "Working",
-                        color = palette.sub,
-                        fontSize = 11.sp,
-                        lineHeight = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                    )
-                    chat.unread -> Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .background(palette.homeFocus(), CircleShape)
-                            .semantics { contentDescription = "Unread" },
-                    )
+                if (hasTrailingLine) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = preview,
+                            color = palette.sub,
+                            fontSize = previewSize,
+                            lineHeight = previewLine,
+                            fontWeight = FontWeight.Normal,
+                            letterSpacing = (-0.3).sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        when {
+                            waiting -> Text(
+                                text = "Needs you",
+                                color = palette.amber,
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
+                            chat.busy -> Text(
+                                text = "Working",
+                                color = palette.sub,
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                            chat.unread -> Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .background(palette.homeFocus(), CircleShape)
+                                    .semantics { contentDescription = "Unread" },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1301,7 +1347,7 @@ private fun SearchHitRow(hit: SearchHit, onClick: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 19.dp, vertical = 10.dp),
+            .padding(horizontal = StudioGutter, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.Top,
     ) {
@@ -1375,7 +1421,7 @@ private fun RosterConnectionIssue(status: Session.Status) {
         fontWeight = FontWeight.SemiBold,
         color = foreground,
         modifier = Modifier
-            .padding(horizontal = 19.dp, vertical = 4.dp)
+            .padding(horizontal = StudioGutter, vertical = 4.dp)
             .fillMaxWidth()
             .background(background, RoundedCornerShape(14.dp))
             .padding(horizontal = 14.dp, vertical = 10.dp),

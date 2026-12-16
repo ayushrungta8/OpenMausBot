@@ -54,7 +54,7 @@ internal fun WorkspaceTabs(
     val palette = studioPalette()
     val largeText = LocalDensity.current.fontScale >= 1.5f
     Row(
-        modifier = modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
+        modifier = modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 17.dp),
         horizontalArrangement = Arrangement.spacedBy(13.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -80,15 +80,15 @@ internal fun WorkspaceTabs(
                 icon = R.drawable.ic_home_house,
                 selected = !tasksSelected,
                 onClick = onHome,
-                horizontalPadding = if (largeText) 12.dp else 18.dp,
+                horizontalPadding = if (largeText) 12.dp else 16.dp,
                 largeText = largeText,
             )
             WorkspaceTab(
                 label = "Tasks",
-                icon = R.drawable.ic_home_tasks,
+                icon = R.drawable.ic_home_calendar_clock,
                 selected = tasksSelected,
                 onClick = onTasks,
-                horizontalPadding = if (largeText) 12.dp else 18.dp,
+                horizontalPadding = if (largeText) 12.dp else 16.dp,
                 largeText = largeText,
             )
         }
@@ -107,7 +107,7 @@ internal fun WorkspaceTabs(
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                painter = painterResource(R.drawable.ic_home_plus),
+                                painter = painterResource(if (tasksSelected) R.drawable.ic_home_plus else R.drawable.ic_home_compose),
                                 contentDescription = null,
                                 tint = palette.canvas,
                                 modifier = Modifier.size(22.dp),

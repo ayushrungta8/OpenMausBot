@@ -18,6 +18,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -26,6 +27,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import com.openmausbot.companion.core.Bot
 import com.openmausbot.companion.core.Chat
 import com.openmausbot.companion.core.ChatTarget
@@ -42,6 +44,7 @@ import com.openmausbot.companion.core.Session
 import com.openmausbot.companion.core.StreamFrame
 import java.io.IOException
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -241,13 +244,13 @@ class RoutinesScreenTest {
 
         mountRoutines(botId = "bot-1")
 
-        waitForText("Scout routines")
-        compose.onNodeWithText("Bot settings · Schedules and run history").assertIsDisplayed()
+        waitForText("Daily schedule")
+        compose.onNodeWithText("Routines").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Bot scope: Scout, 7 routines · 7 runs per day").assertIsDisplayed()
         compose.onNodeWithText("Schedule").assertIsDisplayed()
         compose.onNodeWithText("History").assertIsDisplayed()
-        waitForText("Daily schedule")
         compose.onNodeWithText("Daily schedule").assertIsDisplayed()
-        compose.onNodeWithText("Next run").assertIsDisplayed()
+        compose.onNodeWithText("Next · ${zoneCityLabel(ZoneId.systemDefault())}").assertIsDisplayed()
         compose.onNodeWithText("Other bot routine").assertDoesNotExist()
         (1..7).forEach { index ->
             val name = "Daily block $index"
@@ -317,7 +320,7 @@ class RoutinesScreenTest {
         mountRoutines(botId = null)
         waitForText("Morning check")
         compose.onNodeWithText("Routines").assertIsDisplayed()
-        compose.onNodeWithText("All bots · Schedules and run history").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Bot scope: All bots, 1 routine · 1 run per day").assertIsDisplayed()
         compose.onNodeWithText("Morning check").performClick()
         waitForText("Edit routine")
         compose.onNodeWithText("Scout").assertIsDisplayed()
@@ -359,7 +362,8 @@ class RoutinesScreenTest {
         )
         mountRoutines(botId = "bot-1")
         waitForText("Morning check")
-        compose.onNodeWithText("Scout routines").assertIsDisplayed()
+        compose.onNodeWithText("Routines").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Bot scope: Scout, 1 routine · 1 run per day").assertIsDisplayed()
 
         failWrites.set(1)
         openAction("Morning check", "Pause")
@@ -388,8 +392,8 @@ class RoutinesScreenTest {
         )
 
         openAction("Morning check", "Run now")
-        waitForText("Running")
-        compose.onNodeWithText("Running").assertIsDisplayed()
+        waitForNode(hasText("Running", substring = true))
+        compose.onNodeWithText("Running", substring = true).assertIsDisplayed()
         compose.onNodeWithContentDescription("Filter history by routine: All routines").assertIsDisplayed()
         assertEquals(
             1,
@@ -414,8 +418,8 @@ class RoutinesScreenTest {
         assertEquals(1, requests.count { it.method == "DELETE" && it.path == "/api/routines/r-1" })
         waitForText("No routines")
         compose.onNodeWithText("History").performClick()
-        waitForText("Running")
-        compose.onNodeWithText("Running").assertIsDisplayed()
+        waitForNode(hasText("Running", substring = true))
+        compose.onNodeWithText("Running", substring = true).assertIsDisplayed()
     }
 
     @Test
@@ -536,7 +540,7 @@ class RoutinesScreenTest {
         compose.onNodeWithText("Morning check").performClick()
         waitForText("Detailed run output")
         compose.onNodeWithText("Detailed run output").assertIsDisplayed()
-        compose.onNodeWithText("Failed").assertIsDisplayed()
+        compose.onNodeWithText("Failed · Manual").assertIsDisplayed()
         compose.onNodeWithText("Open thread").assertIsDisplayed()
         compose.onNodeWithText("Open thread").performClick()
         compose.waitUntil(5_000) { openedChat != null }
@@ -758,6 +762,105 @@ class RoutinesScreenTest {
         compose.onNodeWithText("Routines").assertDoesNotExist()
     }
 
+    @Test
+    fun `scope header switches between a bot, another bot and all bots`() {
+        routines.set(
+            listOf(
+                routine(id = "r-1", name = "Morning check", botId = "bot-1", time = "07:00"),
+                routine(id = "r-2", name = "Evening review", botId = "bot-2", time = "19:00"),
+            ),
+        )
+        runs.set(
+            listOf(
+                run(id = "run-1", routineName = "Morning check", botId = "bot-1", status = "completed"),
+                run(id = "run-2", routineName = "Evening review", botId = "bot-2", status = "completed"),
+            ),
+        )
+        mountRoutines(botId = "bot-1")
+        waitForText("Morning check")
+        compose.onNodeWithContentDescription("Bot scope: Scout, 1 routine · 1 run per day").assertIsDisplayed()
+        compose.onNodeWithText("Evening review").assertDoesNotExist()
+
+        compose.onNodeWithContentDescription("Bot scope: Scout, 1 routine · 1 run per day").performClick()
+        waitForNode(hasContentDescription("Switch to Editor"))
+        compose.onNodeWithContentDescription("Switch to Editor").performClick()
+        waitForText("Evening review")
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText("Morning check").fetchSemanticsNodes().isEmpty()
+        }
+        compose.onNodeWithContentDescription("Bot scope: Editor, 1 routine · 1 run per day").assertIsDisplayed()
+
+        compose.onNodeWithContentDescription("Bot scope: Editor, 1 routine · 1 run per day").performClick()
+        waitForNode(hasContentDescription("Switch to all bots"))
+        compose.onNodeWithContentDescription("Switch to all bots").performClick()
+        waitForText("Morning check")
+        compose.onNodeWithText("Evening review").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Bot scope: All bots, 2 routines · 2 runs per day").assertIsDisplayed()
+        compose.onNodeWithText("Scout · Every day at 07:00").assertIsDisplayed()
+
+        compose.onNodeWithText("History").performClick()
+        waitForText("Scout · Completed")
+        compose.onNodeWithText("Editor · Completed").assertIsDisplayed()
+    }
+
+    @Test
+    fun `history groups runs by day with time duration and manual status`() {
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        val todayAt = today.atTime(8, 0).atZone(zone).toInstant().toEpochMilli().toDouble()
+        val yesterday = today.minusDays(1)
+        val yesterdayAt = yesterday.atTime(22, 0).atZone(zone).toInstant().toEpochMilli().toDouble()
+        routines.set(listOf(routine(id = "r-1", name = "Morning check", botId = "bot-1", time = "08:00")))
+        runs.set(
+            listOf(
+                run(
+                    id = "run-today",
+                    routineName = "Morning check",
+                    botId = "bot-1",
+                    status = "completed",
+                    scheduledFor = todayAt,
+                    startedAt = todayAt + 1_000.0,
+                    finishedAt = todayAt + 59_000.0,
+                ),
+                run(
+                    id = "run-yesterday",
+                    routineName = "Morning check",
+                    botId = "bot-1",
+                    status = "completed",
+                    scheduledFor = yesterdayAt,
+                    startedAt = yesterdayAt + 1_000.0,
+                    finishedAt = yesterdayAt + 66_000.0,
+                    manual = true,
+                ),
+            ),
+        )
+        mountRoutines(botId = "bot-1")
+        waitForText("Morning check")
+        compose.onNodeWithText("History").performClick()
+        waitForText("Today")
+        compose.onNodeWithText("Today").assertIsDisplayed()
+        compose.onNodeWithText(routineHistoryDayLabel(yesterday, today)).assertIsDisplayed()
+        compose.onNodeWithText("08:00").assertIsDisplayed()
+        compose.onNodeWithText("22:00").assertIsDisplayed()
+        compose.onNodeWithText("Completed · 58s").assertIsDisplayed()
+        compose.onNodeWithText("Completed · 1m 5s · Manual").assertIsDisplayed()
+        assertEquals(2, compose.onAllNodesWithText("Morning check").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun `long press opens routine actions and overflow stays available`() {
+        routines.set(listOf(routine(id = "r-1", name = "Morning check", botId = "bot-1", time = "07:00")))
+        mountRoutines(botId = "bot-1")
+        waitForText("Morning check")
+        compose.onNodeWithContentDescription("Actions for Morning check").assertIsDisplayed()
+        compose.onNodeWithText("Morning check").performTouchInput { longClick() }
+        waitForText("Pause")
+        compose.onNodeWithText("Pause").assertIsDisplayed()
+        compose.onNodeWithText("Edit").assertIsDisplayed()
+        compose.onNodeWithText("Edit").performClick()
+        waitForText("Edit routine")
+    }
+
     private fun mountRoutines(
         botId: String?,
         events: (Int) -> Flow<StreamFrame> = {
@@ -839,6 +942,8 @@ class RoutinesScreenTest {
         error: String? = null,
         manual: Boolean = false,
         scheduledFor: Double = 1_700_000_000_000.0,
+        startedAt: Double? = null,
+        finishedAt: Double? = null,
     ) = RoutineRun(
         id = id,
         routineId = routineId,
@@ -851,6 +956,8 @@ class RoutinesScreenTest {
         threadId = threadId,
         output = output,
         error = error,
+        startedAt = startedAt,
+        finishedAt = finishedAt,
         createdAt = scheduledFor,
     )
 

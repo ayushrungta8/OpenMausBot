@@ -20,6 +20,7 @@ import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -65,17 +66,7 @@ internal fun MausAvatar(
     val engine = remember { MausFaceEngine() }
     val geometry = remember { MausFaceGeometry() }
     val clock = remember { MausFrameClock() }
-    val body = remember(color, bodyId) {
-        // The gradient runs corner to corner of the body's own bounds.
-        val bounds = MausSilhouette.faceBoxBounds(bodyId)
-        Brush.linearGradient(
-            colorStops = MausPalette.gradient(color)
-                .map { (position, argb) -> position to Color(argb) }
-                .toTypedArray(),
-            start = Offset(bounds.right, bounds.top),
-            end = Offset(bounds.left, bounds.bottom),
-        )
-    }
+    val body = remember(color, bodyId) { MascotPaint(color, bodyId) }
 
     var moving by remember { mutableStateOf(false) }
     // A lazy list keeps rows composed past the edge of what it shows, and a face
@@ -203,10 +194,45 @@ private class MausFaceGeometry {
 /** One instance, shared: the mouth is the same 7.5-unit round stroke every frame. */
 private val mouthStroke = Stroke(width = MausFaceData.MOUTH_STROKE, cap = StrokeCap.Round)
 
+private val faceInk = Color(0xFF23103C)
+
+private class MascotPaint(color: String, bodyId: String?) {
+    private val bounds = MausSilhouette.faceBoxBounds(bodyId)
+    private val base = Color(MausPalette.argb(color))
+    private val radius = max(bounds.width, bounds.height)
+    private val warm = color in setOf("red", "coral", "orange", "pink", "yellow")
+    private val light = if (warm) Color(0xFFFFCE58) else Color(0xFF2EFFDD)
+    private val shade = if (warm) Color(0xFFBD005D) else Color(0xFF3215B8)
+    val fill = Brush.radialGradient(
+        0f to lerp(base, light, .65f),
+        .46f to lerp(base, light, .17f),
+        .78f to lerp(base, shade, .52f),
+        1f to lerp(base, shade, .8f),
+        center = Offset(bounds.left + bounds.width * .43f, bounds.top + bounds.height * .29f),
+        radius = radius * .81f,
+    )
+    val reflection = Brush.radialGradient(
+        0f to Color.White.copy(alpha = .86f),
+        .35f to Color.White.copy(alpha = .35f),
+        1f to Color.White.copy(alpha = 0f),
+        center = Offset(bounds.left + bounds.width * .29f, bounds.top + bounds.height * .12f),
+        radius = radius * .18f,
+    )
+    val rim = Brush.verticalGradient(
+        0f to Color.White,
+        .33f to light.copy(alpha = .09f),
+        .6f to shade.copy(alpha = .08f),
+        1f to light,
+        startY = bounds.top,
+        endY = bounds.bottom,
+    )
+    val edges = listOf(.25f, .16f, .09f, .045f, .018f).map { Stroke(width = radius * it) }
+}
+
 private fun DrawScope.drawMaus(
     engine: MausFaceEngine,
     geometry: MausFaceGeometry,
-    body: Brush,
+    body: MascotPaint,
     bodyId: String?,
     live: Boolean,
     nowNanos: Long,
@@ -231,7 +257,8 @@ private fun DrawScope.drawMaus(
         // The body in its own transform, so the rings are not under it. Comet
         // states sit back a little, so the rings clear them.
         withTransform({
-            if (trail != null) scale(trail.bodyScale, trail.bodyScale, Offset(centre, centre))
+            val bodyScale = trail?.bodyScale ?: 1.1f
+            scale(bodyScale, bodyScale, Offset(centre, centre))
             if (live) {
                 translate(pose.dx, pose.dy)
                 rotate(pose.rotationDegrees, Offset(centre, centre))
@@ -249,18 +276,22 @@ private fun DrawScope.drawMaus(
 private fun DrawScope.drawBody(
     engine: MausFaceEngine,
     geometry: MausFaceGeometry,
-    body: Brush,
+    body: MascotPaint,
     bodyId: String?,
     nowNanos: Long,
 ) {
     // Parsed and placed once per body, inside [MausSilhouette]; this is a lookup.
     val silhouette = MausSilhouette.inFaceBox(bodyId)
     val anchor = MausSilhouette.anchor(bodyId)
-    drawPath(silhouette, body)
+    drawPath(silhouette, body.fill)
 
     // The face is painted on the body: clipped to it, anchored in it — where the
     // generator solved the anchor for this body.
     clipPath(silhouette) {
+        for (i in body.edges.indices) {
+            drawPath(silhouette, body.rim, alpha = .2f, style = body.edges[i])
+        }
+        drawPath(silhouette, body.reflection)
         withTransform({
             translate(anchor.x, anchor.y)
             scale(anchor.scale, anchor.scale, Offset.Zero)
@@ -287,7 +318,7 @@ private fun DrawScope.drawEye(ring: FloatArray, path: Path, blink: Float) {
         index += 2
     }
     path.close()
-    drawPath(path, Color.White)
+    drawPath(path, faceInk)
 }
 
 /**
@@ -318,7 +349,7 @@ private fun DrawScope.drawMouth(left: FloatArray, right: FloatArray, mouth: Floa
         originX + halfWidth * cosAngle,
         originY + halfWidth * sinAngle,
     )
-    drawPath(path = path, color = Color.White, style = mouthStroke)
+    drawPath(path = path, color = faceInk, style = mouthStroke)
 }
 
 /**

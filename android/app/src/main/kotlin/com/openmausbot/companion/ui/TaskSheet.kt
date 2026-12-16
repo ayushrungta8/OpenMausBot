@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -17,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -26,7 +28,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -57,6 +58,7 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -165,8 +167,12 @@ fun TaskSheet(
     }
 
     val mainThreadId = (current as? Chat.BotChat)?.let { ConversationRouting.resolveMainThreadId(it.bot) }
+    val threadCount = groups.sumOf { it.tasks.size } + archived.size
+    val sheetHeight = (180 + threadCount * 49).coerceIn(300, 556).dp
     val matches: (BotTask) -> Boolean = { task ->
-        search.isEmpty() || task.displayTitle.contains(search, ignoreCase = true)
+        search.isEmpty() ||
+            task.displayTitle.contains(search, ignoreCase = true) ||
+            (task.threadId == mainThreadId && "Main chat".contains(search, ignoreCase = true))
     }
     val mainTask = mainThreadId
         ?.let { id -> (groups.flatMap { it.tasks } + archived).firstOrNull { it.threadId == id } }
@@ -259,245 +265,258 @@ fun TaskSheet(
             onDismissRequest = { if (!saving) onDismiss() },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             sheetGesturesEnabled = !saving,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             containerColor = surfaceColor,
             contentColor = palette.ink,
             dragHandle = null,
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 19.dp)
-                    .padding(top = 14.dp, bottom = 22.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().heightIn(min = MIN_TOUCH_TARGET),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+            StudioTextScale {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(sheetHeight)
+                        .border(1.dp, palette.line, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                        .padding(horizontal = StudioGutter)
+                        .padding(top = 8.dp),
                 ) {
-                    Text(
-                        text = "Threads",
-                        color = palette.ink,
-                        fontSize = 18.sp,
-                        lineHeight = 23.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.72).sp,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .heightIn(min = MIN_TOUCH_TARGET)
-                            .clip(CircleShape)
-                            .clickable(
-                                enabled = !saving && TaskRules.canCreate(current),
-                                role = Role.Button,
-                                onClick = createThread,
-                            )
-                            .semantics { contentDescription = "New thread" },
-                        contentAlignment = Alignment.Center,
+                    Row(
+                        modifier = Modifier.fillMaxWidth().heightIn(min = MIN_TOUCH_TARGET),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
+                        Text(
+                            text = "Threads",
+                            color = palette.ink,
+                            fontSize = 20.sp,
+                            lineHeight = 25.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.5).sp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        val canCreate = !saving && TaskRules.canCreate(current)
                         Row(
                             modifier = Modifier
-                                .clip(CircleShape)
-                                .background(palette.wash)
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                .heightIn(min = MIN_TOUCH_TARGET)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(
+                                    enabled = canCreate,
+                                    role = Role.Button,
+                                    onClick = createThread,
+                                )
+                                .semantics { contentDescription = "New thread" }
+                                .padding(horizontal = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Add,
                                 contentDescription = null,
-                                tint = palette.ink,
-                                modifier = Modifier.size(15.dp),
+                                tint = if (canCreate) palette.violet else palette.sub,
+                                modifier = Modifier.size(19.dp),
                             )
                             Text(
                                 text = "New",
-                                color = palette.ink,
-                                fontSize = 13.sp,
-                                lineHeight = 17.sp,
+                                color = if (canCreate) palette.violet else palette.sub,
+                                fontSize = 14.sp,
+                                lineHeight = 18.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
+                        TouchTarget(onClick = onDismiss, enabled = !saving, contentDescription = "Close") {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = null,
+                                tint = palette.sub,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                     }
-                    TouchTarget(onClick = onDismiss, enabled = !saving, contentDescription = "Close") {
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp)
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(palette.wash)
+                            .padding(start = 14.dp, end = if (query.isNotEmpty()) 4.dp else 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Icon(
-                            imageVector = Icons.Filled.Close,
+                            imageVector = Icons.Filled.Search,
                             contentDescription = null,
-                            tint = palette.ink,
-                            modifier = Modifier.size(20.dp),
+                            tint = palette.sub,
+                            modifier = Modifier.size(19.dp),
                         )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp, bottom = 10.dp)
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(palette.wash)
-                        .padding(horizontal = 14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Search,
-                        contentDescription = null,
-                        tint = palette.sub,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Box(modifier = Modifier.weight(1f)) {
-                        if (query.isEmpty()) {
-                            Text(
-                                text = "Search threads",
-                                color = palette.sub,
-                                fontSize = 14.sp,
-                                lineHeight = 19.sp,
-                            )
-                        }
-                        BasicTextField(
-                            value = query,
-                            onValueChange = { query = it },
-                            enabled = !saving,
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                color = palette.ink,
-                                fontSize = 14.sp,
-                                lineHeight = 19.sp,
-                            ),
-                            cursorBrush = SolidColor(palette.violet),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .semantics {
-                                    if (query.isEmpty()) text = AnnotatedString("Search threads")
-                                },
-                        )
-                    }
-                }
-
-                error?.let {
-                    Text(
-                        it,
-                        color = palette.danger,
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp,
-                        modifier = Modifier.padding(vertical = 6.dp),
-                    )
-                }
-
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false).drawWithCache {
-                        val edge = 20.dp.toPx().coerceAtMost(size.height)
-                        val top = size.height - edge
-                        val fade = Brush.verticalGradient(
-                            colors = listOf(surfaceColor.copy(alpha = 0f), surfaceColor),
-                            startY = top,
-                            endY = size.height,
-                        )
-                        onDrawWithContent {
-                            drawContent()
-                            if (listState.canScrollForward && edge > 0f) {
-                                drawRect(fade, topLeft = Offset(0f, top), size = Size(size.width, edge))
-                            }
-                        }
-                    },
-                    state = listState,
-                    contentPadding = PaddingValues(bottom = 8.dp),
-                ) {
-                    if (mainTask == null && visibleGroups.isEmpty() && visibleArchived.isEmpty() && search.isNotEmpty()) {
-                        item(key = "no-threads") {
-                            Text(
-                                "No threads found",
-                                color = palette.sub,
-                                fontSize = 14.sp,
-                                modifier = Modifier.padding(vertical = 12.dp),
-                            )
-                        }
-                    }
-                    mainTask?.let { task ->
-                        item(key = task.threadId) {
-                            TaskRow(
-                                task = task,
-                                chat = current,
-                                enabled = !saving,
-                                now = now,
-                                main = true,
-                                queued = task.threadId in state.queuedThreadIds,
-                                hasDraft = chatDrafts.get(task.threadId)?.text?.isNotBlank() == true,
-                                onSwitch = { switchTo(task) },
-                                onRename = { renameTask(task) },
-                                onSnooze = if (!mainIsArchived) {
-                                    { snoozeTask(task) }
-                                } else {
-                                    null
-                                },
-                                onDelete = { deleteTask(task) },
-                                onArchive = (current as? Chat.BotChat)?.let { archiveHandler },
-                                onPin = pinHandler,
-                            )
-                        }
-                    }
-                    visibleGroups.forEach { group ->
-                        group.project?.let { project ->
-                            item(key = group.id) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (query.isEmpty()) {
                                 Text(
-                                    text = "${project.emoji ?: "📁"} ${project.name}",
+                                    text = "Search $threadCount ${if (threadCount == 1) "thread" else "threads"}",
                                     color = palette.sub,
-                                    fontSize = 12.sp,
-                                    lineHeight = 16.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
+                                    fontSize = 14.sp,
+                                    lineHeight = 19.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            BasicTextField(
+                                value = query,
+                                onValueChange = { query = it },
+                                enabled = !saving,
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    color = palette.ink,
+                                    fontSize = 14.sp,
+                                    lineHeight = 19.sp,
+                                ),
+                                cursorBrush = SolidColor(palette.violet),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .semantics {
+                                        if (query.isEmpty()) text = AnnotatedString("Search threads")
+                                    },
+                            )
+                        }
+                        if (query.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .size(MIN_TOUCH_TARGET)
+                                    .clip(CircleShape)
+                                    .clickable(enabled = !saving) { query = "" }
+                                    .semantics { contentDescription = "Clear search" },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = null,
+                                    tint = palette.sub,
+                                    modifier = Modifier.size(17.dp),
                                 )
                             }
                         }
-                        items(group.tasks, key = { it.threadId }) { task ->
-                            TaskRow(
-                                task = task,
-                                chat = current,
-                                enabled = !saving,
-                                now = now,
-                                main = task.threadId == mainThreadId,
-                                queued = task.threadId in state.queuedThreadIds,
-                                hasDraft = chatDrafts.get(task.threadId)?.text?.isNotBlank() == true,
-                                onSwitch = { switchTo(task) },
-                                onRename = { renameTask(task) },
-                                onSnooze = if (current is Chat.BotChat) {
-                                    { snoozeTask(task) }
-                                } else {
-                                    null
-                                },
-                                onDelete = { deleteTask(task) },
-                                onArchive = (current as? Chat.BotChat)?.let { archiveHandler },
-                                onPin = pinHandler,
-                            )
-                        }
                     }
-                    if (visibleArchived.isNotEmpty()) {
-                        item(key = "archived") {
-                            Text(
-                                "Archived",
-                                fontSize = 12.sp,
-                                lineHeight = 16.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = palette.sub,
-                                modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
-                            )
+
+                    error?.let {
+                        Text(
+                            it,
+                            color = palette.danger,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
+
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(top = 10.dp)
+                            .drawWithCache {
+                                val edge = 20.dp.toPx().coerceAtMost(size.height)
+                                val top = size.height - edge
+                                val fade = Brush.verticalGradient(
+                                    colors = listOf(surfaceColor.copy(alpha = 0f), surfaceColor),
+                                    startY = top,
+                                    endY = size.height,
+                                )
+                                onDrawWithContent {
+                                    drawContent()
+                                    if (listState.canScrollForward && edge > 0f) {
+                                        drawRect(fade, topLeft = Offset(0f, top), size = Size(size.width, edge))
+                                    }
+                                }
+                            },
+                        state = listState,
+                        contentPadding = PaddingValues(bottom = 15.dp),
+                    ) {
+                        if (mainTask == null && visibleGroups.isEmpty() && visibleArchived.isEmpty() && search.isNotEmpty()) {
+                            item(key = "no-threads") {
+                                Text(
+                                    "No threads found",
+                                    color = palette.sub,
+                                    fontSize = 14.sp,
+                                    modifier = Modifier.padding(12.dp),
+                                )
+                            }
                         }
-                        items(visibleArchived, key = { it.threadId }) { task ->
-                            TaskRow(
-                                task = task,
-                                chat = current,
-                                enabled = !saving,
-                                now = now,
-                                main = task.threadId == mainThreadId,
-                                queued = task.threadId in state.queuedThreadIds,
-                                hasDraft = chatDrafts.get(task.threadId)?.text?.isNotBlank() == true,
-                                onSwitch = { switchTo(task) },
-                                onRename = { renameTask(task) },
-                                onSnooze = null,
-                                onDelete = { deleteTask(task) },
-                                onArchive = (current as? Chat.BotChat)?.let { archiveHandler },
-                                onPin = pinHandler,
-                            )
+                        mainTask?.let { task ->
+                            item(key = "thread:${task.threadId}") {
+                                TaskRow(
+                                    task = task,
+                                    chat = current,
+                                    enabled = !saving,
+                                    now = now,
+                                    main = true,
+                                    search = search,
+                                    queued = task.threadId in state.queuedThreadIds,
+                                    hasDraft = chatDrafts.get(task.threadId)?.text?.isNotBlank() == true,
+                                    onSwitch = { switchTo(task) },
+                                    onRename = { renameTask(task) },
+                                    onSnooze = if (!mainIsArchived) {
+                                        { snoozeTask(task) }
+                                    } else {
+                                        null
+                                    },
+                                    onDelete = { deleteTask(task) },
+                                    onArchive = (current as? Chat.BotChat)?.let { archiveHandler },
+                                    onPin = pinHandler,
+                                )
+                            }
+                        }
+                        visibleGroups.forEach { group ->
+                            group.project?.let { project ->
+                                item(key = "group:${group.id}") {
+                                    TaskSectionLabel("${project.emoji ?: "📁"} ${project.name}")
+                                }
+                            } ?: run {
+                                if (mainTask != null && group.tasks.isNotEmpty()) {
+                                    item(key = "recent:${group.id}") { TaskSectionLabel("Recent") }
+                                }
+                            }
+                            items(group.tasks, key = { "thread:${it.threadId}" }) { task ->
+                                TaskRow(
+                                    task = task,
+                                    chat = current,
+                                    enabled = !saving,
+                                    now = now,
+                                    main = task.threadId == mainThreadId,
+                                    search = search,
+                                    queued = task.threadId in state.queuedThreadIds,
+                                    hasDraft = chatDrafts.get(task.threadId)?.text?.isNotBlank() == true,
+                                    onSwitch = { switchTo(task) },
+                                    onRename = { renameTask(task) },
+                                    onSnooze = if (current is Chat.BotChat) {
+                                        { snoozeTask(task) }
+                                    } else {
+                                        null
+                                    },
+                                    onDelete = { deleteTask(task) },
+                                    onArchive = (current as? Chat.BotChat)?.let { archiveHandler },
+                                    onPin = pinHandler,
+                                )
+                            }
+                        }
+                        if (visibleArchived.isNotEmpty()) {
+                            item(key = "archived") { TaskSectionLabel("Archived") }
+                            items(visibleArchived, key = { "thread:${it.threadId}" }) { task ->
+                                TaskRow(
+                                    task = task,
+                                    chat = current,
+                                    enabled = !saving,
+                                    now = now,
+                                    main = task.threadId == mainThreadId,
+                                    search = search,
+                                    queued = task.threadId in state.queuedThreadIds,
+                                    hasDraft = chatDrafts.get(task.threadId)?.text?.isNotBlank() == true,
+                                    onSwitch = { switchTo(task) },
+                                    onRename = { renameTask(task) },
+                                    onSnooze = null,
+                                    onDelete = { deleteTask(task) },
+                                    onArchive = (current as? Chat.BotChat)?.let { archiveHandler },
+                                    onPin = pinHandler,
+                                )
+                            }
                         }
                     }
                 }
@@ -657,6 +676,19 @@ internal fun snoozeTarget(bot: Bot?, threadId: String): BotTask? =
     bot?.tasks.orEmpty().firstOrNull { it.threadId == threadId && it.routineRunId == null }
 
 @Composable
+private fun TaskSectionLabel(text: String) {
+    val palette = studioPalette()
+    Text(
+        text = text,
+        color = palette.sub,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 16.dp, bottom = 2.dp),
+    )
+}
+
+@Composable
 private fun TaskRow(
     task: BotTask,
     chat: Chat,
@@ -664,6 +696,7 @@ private fun TaskRow(
     now: Long,
     queued: Boolean,
     main: Boolean = false,
+    search: String = "",
     hasDraft: Boolean = false,
     onSwitch: () -> Unit,
     onRename: () -> Unit,
@@ -674,7 +707,12 @@ private fun TaskRow(
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val palette = studioPalette()
-    val title = TaskRules.title(task)
+    val actualTitle = TaskRules.title(task)
+    val title = when {
+        !main -> actualTitle
+        search.isNotEmpty() && actualTitle.contains(search, ignoreCase = true) -> actualTitle
+        else -> "Main chat"
+    }
     val selected = TaskRules.isCurrent(task, chat)
     val canDelete = enabled && TaskRules.canDelete(task, chat)
     val runtime = task.runtimeLabel(queued)
@@ -687,24 +725,18 @@ private fun TaskRow(
         else -> null
     }
     val stamp = RelativeStamp.list(task.listStamp, now)
-    val meta = when {
-        main && stamp.isNotEmpty() -> "Main · $stamp"
-        main -> "Main ·"
-        else -> stamp
-    }
     fun runAction(action: () -> Unit) {
         menuOpen = false
         action()
     }
 
-    Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    Box(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
-                .weight(1f)
-                .heightIn(min = 52.dp)
+                .fillMaxWidth()
+                .heightIn(min = 49.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(if (selected) palette.lilac else Color.Transparent)
                 .semantics {
                     this.selected = selected
                     if (dimmed) foldedState?.let { stateDescription = it }
@@ -712,20 +744,25 @@ private fun TaskRow(
                 .combinedClickable(
                     enabled = enabled,
                     role = Role.Button,
+                    onLongClickLabel = "Thread actions",
                     onClick = { if (TaskRules.canSwitch(task, chat)) onSwitch() },
                     onLongClick = { if (enabled) menuOpen = true },
                 )
-                .padding(vertical = 6.dp),
+                .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
         ) {
             Text(
                 text = title,
-                color = if (dimmed) palette.sub else palette.ink,
-                fontSize = 15.sp,
-                lineHeight = 20.sp,
+                color = when {
+                    selected -> palette.violet
+                    dimmed -> palette.sub
+                    else -> palette.ink
+                },
+                fontSize = 16.sp,
+                lineHeight = 21.sp,
                 letterSpacing = (-0.3).sp,
-                fontWeight = if (task.unread == true || selected) FontWeight.SemiBold else FontWeight.Normal,
+                fontWeight = if (task.unread == true || selected) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
@@ -742,8 +779,8 @@ private fun TaskRow(
                             "Working" -> palette.aqua
                             else -> palette.sub
                         },
-                        fontSize = 11.sp,
-                        lineHeight = 14.sp,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                     )
@@ -752,8 +789,8 @@ private fun TaskRow(
                     Text(
                         text = "Unread",
                         color = palette.violet,
-                        fontSize = 11.sp,
-                        lineHeight = 14.sp,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                     )
@@ -762,84 +799,73 @@ private fun TaskRow(
                     Text(
                         text = "Draft",
                         color = palette.amber,
-                        fontSize = 11.sp,
-                        lineHeight = 14.sp,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                     )
                 }
-                if (meta.isNotEmpty()) {
-                    Text(
-                        text = meta,
-                        color = palette.sub,
-                        fontSize = 11.sp,
-                        lineHeight = 14.sp,
-                        maxLines = 1,
-                    )
-                }
-                if (task.pinned == true) {
+                if (task.pinned == true && !main) {
                     Icon(
                         painter = painterResource(R.drawable.ic_studio_pin),
                         contentDescription = "Pinned",
                         tint = palette.sub,
-                        modifier = Modifier.size(13.dp),
+                        modifier = Modifier.size(15.dp),
                     )
                 }
-                if (selected) {
-                    Icon(
+                when {
+                    selected -> Icon(
                         imageVector = Icons.Filled.Check,
                         contentDescription = null,
-                        tint = palette.ink,
-                        modifier = Modifier.size(16.dp),
+                        tint = palette.violet,
+                        modifier = Modifier.size(17.dp),
+                    )
+                    main -> Icon(
+                        painter = painterResource(R.drawable.ic_studio_pin),
+                        contentDescription = null,
+                        tint = palette.sub,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    stamp.isNotEmpty() -> Text(
+                        text = stamp,
+                        color = palette.sub,
+                        fontSize = 14.sp,
+                        lineHeight = 18.sp,
+                        maxLines = 1,
                     )
                 }
             }
         }
-
-        Box {
-            TouchTarget(
-                onClick = { menuOpen = true },
+        CompanionDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            DropdownMenuItem(
+                text = { Text(if (task.pinned == true) "Unpin" else "Pin") },
                 enabled = enabled,
-                contentDescription = "Actions for $title",
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.MoreVert,
-                    contentDescription = null,
-                    tint = palette.sub,
-                    modifier = Modifier.size(18.dp),
+                onClick = { runAction { onPin(task) } },
+            )
+            if (onArchive != null) {
+                DropdownMenuItem(
+                    text = { Text(if (task.isArchived) "Unarchive" else "Archive") },
+                    enabled = enabled && TaskRules.canArchive(task, chat),
+                    onClick = { runAction { onArchive(task) } },
                 )
             }
-            CompanionDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            DropdownMenuItem(
+                text = { Text("Rename") },
+                enabled = enabled && TaskRules.canRename(chat),
+                onClick = { runAction(onRename) },
+            )
+            if (onSnooze != null) {
                 DropdownMenuItem(
-                    text = { Text(if (task.pinned == true) "Unpin" else "Pin") },
-                    enabled = enabled,
-                    onClick = { runAction { onPin(task) } },
-                )
-                if (onArchive != null) {
-                    DropdownMenuItem(
-                        text = { Text(if (task.isArchived) "Unarchive" else "Archive") },
-                        enabled = enabled && TaskRules.canArchive(task, chat),
-                        onClick = { runAction { onArchive(task) } },
-                    )
-                }
-                DropdownMenuItem(
-                    text = { Text("Rename") },
-                    enabled = enabled && TaskRules.canRename(chat),
-                    onClick = { runAction(onRename) },
-                )
-                if (onSnooze != null) {
-                    DropdownMenuItem(
-                        text = { Text("Snooze") },
-                        enabled = enabled && !TaskRules.isWorking(task),
-                        onClick = { runAction(onSnooze) },
-                    )
-                }
-                DropdownMenuItem(
-                    text = { Text("Delete", color = if (canDelete) palette.danger else palette.sub) },
-                    enabled = canDelete,
-                    onClick = { runAction(onDelete) },
+                    text = { Text("Snooze") },
+                    enabled = enabled && !TaskRules.isWorking(task),
+                    onClick = { runAction(onSnooze) },
                 )
             }
+            DropdownMenuItem(
+                text = { Text("Delete", color = if (canDelete) palette.danger else palette.sub) },
+                enabled = canDelete,
+                onClick = { runAction(onDelete) },
+            )
         }
     }
 }
