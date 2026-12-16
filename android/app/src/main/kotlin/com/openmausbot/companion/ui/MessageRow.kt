@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -33,6 +34,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.PlayArrow
@@ -71,6 +74,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.ClipEntry
@@ -112,6 +116,20 @@ import kotlinx.coroutines.withContext
 /** What the clipboard shows this came from. */
 private const val MESSAGE_CLIP_LABEL = "OpenMausMobile message"
 
+/** Maps a bot's stored palette name onto the shared Studio tones. */
+internal fun studioAccent(palette: StudioPalette, color: String): Color = when (color.lowercase()) {
+    "purple", "violet" -> palette.violet
+    "pink", "red" -> palette.berry
+    "green", "teal", "cyan" -> palette.aqua
+    "orange", "yellow", "coral" -> palette.amber
+    "blue" -> palette.blue
+    else -> palette.violet
+}
+
+/** The Studio card/paper tone on the flat canvas: flush in light, lifted in dark. */
+internal fun studioRaised(palette: StudioPalette): Color =
+    if (palette.canvas.luminance() < 0.5f) lerp(palette.canvas, palette.wash, 0.62f) else palette.canvas
+
 /**
  * One row of the transcript — the port of `MessageRow` in `ios/App/ChatView.swift`.
  *
@@ -124,12 +142,14 @@ fun MessageRow(
     chat: Chat,
     message: Message,
     endsRun: Boolean = true,
+    startsRun: Boolean = true,
     /** Where a tapped link in a bot reply goes; null leaves it to the system. */
     openLink: ((String, Message) -> Unit)? = null,
     /** Open one exact user attachment through the authenticated computer route. */
     openAttachment: ((DisplayedMessageAttachment, Message, DownloadedFile?) -> Unit)? = null,
     /** Where an "Opened thread" chip goes; null leaves the chip a receipt. */
     openThread: ((ThreadRef) -> Unit)? = null,
+    onOpenQuote: ((Message) -> Unit)? = null,
 ) {
     val session = LocalCompanion.current.session
     val scope = rememberCoroutineScope()
@@ -167,6 +187,9 @@ fun MessageRow(
             horizontalAlignment = if (mine) Alignment.End else Alignment.Start,
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            if (!mine && startsRun && (message.kind == Message.Kind.TEXT || message.kind == Message.Kind.UNKNOWN)) {
+                MessageClusterHeader(chat, message)
+            }
             MessageContent(
                 chat = chat,
                 message = message,
@@ -175,6 +198,7 @@ fun MessageRow(
                 openLink = openLink,
                 openAttachment = openAttachment,
                 openThread = openThread,
+                onOpenQuote = onOpenQuote,
             )
 
             message.comm?.let {
@@ -356,6 +380,46 @@ fun MessageRow(
     }
 }
 
+/** The small face and coloured name above a cluster of replies. */
+@Composable
+internal fun MessageClusterHeader(chat: Chat, message: Message? = null) {
+    val palette = studioPalette()
+    val bot = (chat as? Chat.BotChat)?.bot
+    val from = (chat as? Chat.RoomChat)?.let { message?.from }
+    if (bot == null && from == null) return
+    val label = bot?.name ?: from?.name.orEmpty()
+    val tint = if (bot != null) {
+        studioAccent(palette, bot.color)
+    } else {
+        val accent = Color(MausPalette.argb(from?.color.orEmpty()))
+        BubbleColor.senderLabel(accent, palette.canvas, palette.ink)
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (bot != null) {
+            BotAvatar(
+                bot = bot,
+                size = 22.dp,
+                state = MausState.IDLE,
+                animated = false,
+            )
+        }
+        Text(
+            text = label,
+            color = tint,
+            fontSize = 14.sp,
+            lineHeight = 18.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = (-0.35).sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
 /**
  * Raw message text in a separate surface where Android can own the long-press
  * selection gesture. The bubble's long press is intentionally reserved for
@@ -415,9 +479,10 @@ private fun MessageContent(
     openLink: ((String, Message) -> Unit)?,
     openAttachment: ((DisplayedMessageAttachment, Message, DownloadedFile?) -> Unit)?,
     openThread: ((ThreadRef) -> Unit)?,
+    onOpenQuote: ((Message) -> Unit)?,
 ) {
     when (message.kind) {
-        Message.Kind.TEXT -> TextBubble(chat, message, endsRun, openLink, openAttachment)
+        Message.Kind.TEXT -> TextBubble(chat, message, endsRun, openLink, openAttachment, onOpenQuote)
         // A structured ask draws its own card: its answers are the model's
         // questions, not an allow/deny a tap could stand for.
         Message.Kind.OPTIONS -> if (QuestionCardRules.drawsQuestionCard(message)) {
@@ -451,7 +516,7 @@ private fun MessageContent(
         // show, show nothing — a placeholder saying "unsupported" is a worse gap
         // than the gap.
         Message.Kind.UNKNOWN -> if (!message.text.isNullOrEmpty()) {
-            TextBubble(chat, message, endsRun, openLink, openAttachment)
+            TextBubble(chat, message, endsRun, openLink, openAttachment, onOpenQuote)
         }
     }
 }
@@ -463,18 +528,22 @@ private fun TextBubble(
     endsRun: Boolean,
     openLink: ((String, Message) -> Unit)?,
     openAttachment: ((DisplayedMessageAttachment, Message, DownloadedFile?) -> Unit)?,
+    onOpenQuote: ((Message) -> Unit)?,
 ) {
     val threadId = chat.threadId
     val mine = message.role == Message.Role.USER
+    val palette = studioPalette()
+    val colorMyMessages by LocalCompanion.current.chatPreferences.colorMyMessages.collectAsState()
     val outgoing = if (mine) {
-        val colors = MaterialTheme.colorScheme
-        val colorMyMessages by LocalCompanion.current.chatPreferences.colorMyMessages.collectAsState()
-        val dark = colors.surface.luminance() < 0.5f
-        if (colorMyMessages) remember(chat.color, dark) { BubbleColor.outgoing(chat.color, dark) }
-        else BubbleColor.Outgoing(colors.surfaceContainerHigh, colors.onSurface)
+        if (colorMyMessages) BubbleColor.Outgoing(palette.ink, palette.canvas)
+        else BubbleColor.Outgoing(palette.wash, palette.ink)
     } else null
-    val foreground = outgoing?.text ?: MaterialTheme.colorScheme.onSurface
-    val tail = TranscriptLayout.tail(message, endsRun)
+    val foreground = outgoing?.text ?: palette.ink
+    val bubbleShape = if (mine) {
+        RoundedCornerShape(topStart = 21.dp, topEnd = 21.dp, bottomEnd = 6.dp, bottomStart = 21.dp)
+    } else {
+        RoundedCornerShape(topStart = 6.dp, topEnd = 21.dp, bottomEnd = 21.dp, bottomStart = 21.dp)
+    }
     // A reply that is *entirely* a patch or a table is drawn as one. The gate is
     // in `:core` and it is strict: anything with a sentence in it stays a
     // paragraph, because a card around a paragraph hides the paragraph.
@@ -483,11 +552,11 @@ private fun TextBubble(
     // prose, and a server-controlled path must never be presented as a link.
     val attached = remember(message.id, message.text) { AttachedMessageContent.parse(message.text.orEmpty()) }
     val webhook = remember(message) { message.webhookContent }
-    // A card brings its own surface, so it drops the bubble — and with it the
-    // tail, which is a bubble's chin and not a card's.
+    // A card brings its own surface, so it drops the bubble.
     val bubble = card == null
-    // No face beside the bubble: the bot's face is in the header, and in a room
-    // the name line says who spoke. The bubble sits at the edge.
+    val quoted = bubble && !mine && message.quote != null
+    // The face and name sit in their own cluster line above the bubble; the
+    // bubble itself stays at the edge.
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
@@ -495,43 +564,32 @@ private fun TextBubble(
     ) {
         // iOS spaces the far side with `Spacer(minLength:)`; a non-filling weight
         // lets the bubble shrink to its text while never crossing that gutter.
-        if (mine) Spacer(Modifier.width(56.dp))
+        if (mine) Spacer(Modifier.width(26.dp))
         Column(
             modifier = Modifier
                 .weight(1f, fill = false)
                 .widthIn(max = 640.dp)
-                // Room for the tail below, so the next row does not sit on it.
-                .padding(bottom = if (bubble && endsRun) SpeechBubble.tailDrop() else 0.dp)
                 .then(
                     if (bubble) {
                         Modifier
-                            .background(
-                                outgoing?.fill ?: BubbleColor.theirs,
-                                SpeechBubbleShape.of(tail),
+                            .background(outgoing?.fill ?: palette.wash, bubbleShape)
+                            .padding(
+                                if (quoted) PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                                else PaddingValues(horizontal = 15.dp, vertical = 12.dp),
                             )
-                            .padding(horizontal = 14.dp, vertical = 10.dp)
                     } else {
                         Modifier
                     },
                 ),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(if (quoted) 9.dp else 4.dp),
         ) {
-            // Rooms attribute each line to the member who said it. Only theirs:
-            // your own bubble is already on your side.
             if (!mine) {
-                message.from?.let {
-                    val accent = Color(MausPalette.argb(it.color))
-                    val labelColor = if (chat is Chat.RoomChat) {
-                        val background = if (bubble) BubbleColor.theirs else MaterialTheme.colorScheme.background
-                        remember(accent, background, foreground) {
-                            BubbleColor.senderLabel(accent, background, foreground)
-                        }
-                    } else accent
-                    Text(
-                        text = it.name,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = labelColor,
+                message.quote?.let { quote ->
+                    QuoteChip(
+                        threadId = chat.threadId,
+                        messageId = message.id,
+                        quote = quote,
+                        onOpen = onOpenQuote?.let { open -> { open(message) } },
                     )
                 }
             }
@@ -569,7 +627,9 @@ private fun TextBubble(
                             SelectionContainer {
                                 Text(
                                     text = attached.text,
-                                    fontSize = 17.sp,
+                                    fontSize = 15.5.sp,
+                                    lineHeight = 22.5.sp,
+                                    letterSpacing = (-0.4).sp,
                                     color = foreground,
                                 )
                             }
@@ -585,7 +645,7 @@ private fun TextBubble(
                 }
             }
         }
-        if (!mine) Spacer(Modifier.width(44.dp))
+        if (!mine) Spacer(Modifier.width(8.dp))
     }
 }
 
@@ -989,11 +1049,12 @@ private fun ActivityChip(
     openThread: ((ThreadRef) -> Unit)? = null,
 ) {
     if (tool == null) return
+    val palette = studioPalette()
     val status = ActivityReceipt.status(tool.ok)
     val tint = when (status) {
-        ActivityStatus.RUNNING -> MaterialTheme.colorScheme.tertiary
-        ActivityStatus.SUCCESS -> secondaryTint
-        ActivityStatus.ERROR -> MaterialTheme.colorScheme.error
+        ActivityStatus.RUNNING -> palette.amber
+        ActivityStatus.SUCCESS -> palette.sub
+        ActivityStatus.ERROR -> palette.danger
     }
     val haptics = rememberHaptics()
     val linked = if (threadRef != null && openThread != null) {
@@ -1034,7 +1095,7 @@ private fun ActivityChip(
             text = tool.name,
             fontSize = 13.sp,
             maxLines = 1,
-            color = if (status == ActivityStatus.ERROR) tint else secondaryTint,
+            color = if (status == ActivityStatus.ERROR) tint else palette.sub,
         )
         if (ActivityReceipt.showsLabel(status)) {
             Text(
@@ -1058,6 +1119,7 @@ private fun ReceiptChip(label: String, detail: String) {
     if (label.isEmpty()) return
     var expanded by remember(label) { mutableStateOf(false) }
     val haptics = rememberHaptics()
+    val palette = studioPalette()
     Column(
         modifier = Modifier
             .padding(start = 4.dp)
@@ -1076,12 +1138,12 @@ private fun ReceiptChip(label: String, detail: String) {
             Box(
                 modifier = Modifier
                     .size(ACTIVITY_DOT)
-                    .background(secondaryTint, CircleShape),
+                    .background(palette.sub, CircleShape),
             )
-            Text(text = label, fontSize = 13.sp, maxLines = 1, color = secondaryTint)
+            Text(text = label, fontSize = 13.sp, maxLines = 1, color = palette.sub)
         }
         if (expanded && detail.isNotEmpty() && detail != label) {
-            Text(text = detail, fontSize = 12.sp, color = secondaryTint)
+            Text(text = detail, fontSize = 12.sp, color = palette.sub)
         }
     }
 }
@@ -1096,15 +1158,13 @@ fun ActivityRunChip(items: List<Message>, openThread: ((ThreadRef) -> Unit)? = n
     // too would throw the reader's disclosure away on every receipt that lands
     // while the run is still going. iOS holds a `@State` with no key at all.
     var expanded by remember(items.first().id) { mutableStateOf(false) }
+    val palette = studioPalette()
     val running = items.any { it.tool?.ok == null }
     val summary = if (running) "Running ${items.size} steps" else "Ran ${items.size} steps"
     Column(
         modifier = Modifier.padding(start = 4.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        // The pill is ~30 dp tall; the target around it is MIN_TOUCH_TARGET, the
-        // way TouchTarget does it for the round buttons. Not TouchTarget itself:
-        // that helper is a square box, which would clip a capsule this wide.
         Box(
             modifier = Modifier
                 .heightIn(min = MIN_TOUCH_TARGET)
@@ -1118,24 +1178,31 @@ fun ActivityRunChip(items: List<Message>, openThread: ((ThreadRef) -> Unit)? = n
             contentAlignment = Alignment.CenterStart,
         ) {
             Row(
-                modifier = Modifier
-                    .background(secondaryTint.copy(alpha = 0.10f), RoundedCornerShape(18.dp))
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(horizontal = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (running) {
-                    CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.5.dp)
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(13.dp),
+                        strokeWidth = 1.5.dp,
+                        color = palette.sub,
+                    )
                 } else {
                     Icon(
                         imageVector = Icons.Filled.Check,
                         contentDescription = null,
-                        tint = Color(0xFF22C55E),
-                        modifier = Modifier.size(14.dp),
+                        tint = palette.sub,
+                        modifier = Modifier.size(15.dp),
                     )
                 }
-                Text(summary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                Text(if (expanded) "Hide" else "Show", fontSize = 12.sp, color = secondaryTint)
+                Text(summary, fontSize = 13.sp, color = palette.sub)
+                Icon(
+                    imageVector = if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = palette.sub,
+                    modifier = Modifier.size(15.dp),
+                )
             }
         }
         if (expanded) {
@@ -1160,16 +1227,17 @@ private fun CardView(chat: Chat, message: Message, haptics: Haptics) {
     val scope = rememberCoroutineScope()
     var answering by remember(message.id) { mutableStateOf(false) }
     val skillRequest = card.skillRequest
+    val palette = studioPalette()
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(secondaryTint.copy(alpha = 0.13f), RoundedCornerShape(22.dp))
+            .background(studioRaised(palette), RoundedCornerShape(22.dp))
             .then(
                 if (card.isPending) {
                     Modifier.border(
                         1.5.dp,
-                        MaterialTheme.colorScheme.primary,
+                        palette.violet,
                         RoundedCornerShape(22.dp),
                     )
                 } else {
@@ -1179,14 +1247,14 @@ private fun CardView(chat: Chat, message: Message, haptics: Haptics) {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(card.title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Text(card.title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = palette.ink)
         // The detail of what is being approved is the thing worth copying.
         SelectionContainer {
-            Text(card.subtitle, fontSize = 15.sp, color = secondaryTint)
+            Text(card.subtitle, fontSize = 15.sp, lineHeight = 22.sp, color = palette.sub)
         }
 
         card.held?.let {
-            Text(it, fontSize = 13.sp, color = Color(MausPalette.argb("orange")))
+            Text(it, fontSize = 13.sp, color = palette.amber)
         }
 
         skillRequest?.let { skill ->
@@ -1239,13 +1307,13 @@ private fun CardView(chat: Chat, message: Message, haptics: Haptics) {
                     Icon(
                         imageVector = Icons.Filled.Warning,
                         contentDescription = null,
-                        tint = Color(MausPalette.argb("orange")),
+                        tint = palette.amber,
                     )
                     Text(
                         "This proposal was created by an older build and cannot be safely enabled. " +
                             "Deny it and ask the bot to create it again.",
                         fontSize = 12.sp,
-                        color = Color(MausPalette.argb("orange")),
+                        color = palette.amber,
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -1280,9 +1348,15 @@ private fun CardView(chat: Chat, message: Message, haptics: Haptics) {
                         // weight, so the most sensible action on the most
                         // sensitive screen is not the same shape as the refusal.
                         colors = if (refusal) {
-                            ButtonDefaults.filledTonalButtonColors()
+                            ButtonDefaults.filledTonalButtonColors(
+                                containerColor = palette.wash,
+                                contentColor = palette.ink,
+                            )
                         } else {
-                            ButtonDefaults.buttonColors()
+                            ButtonDefaults.buttonColors(
+                                containerColor = palette.ink,
+                                contentColor = palette.canvas,
+                            )
                         },
                     ) {
                         Text(option)
@@ -1319,10 +1393,10 @@ private fun CardView(chat: Chat, message: Message, haptics: Haptics) {
                     Icon(
                         imageVector = Icons.Filled.Check,
                         contentDescription = null,
-                        tint = secondaryTint,
+                        tint = palette.sub,
                         modifier = Modifier.size(16.dp),
                     )
-                    Text(it, fontSize = 14.sp, color = secondaryTint)
+                    Text(it, fontSize = 14.sp, color = palette.sub)
                 }
             }
         }
@@ -1417,13 +1491,16 @@ private sealed interface ScreenShotState {
  */
 @Composable
 fun StreamingBubble(text: String?, reasoning: String?) {
+    val palette = studioPalette()
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
         Column(
             modifier = Modifier
                 .weight(1f, fill = false)
-                .padding(bottom = SpeechBubble.tailDrop())
-                .background(BubbleColor.theirs, SpeechBubbleShape.of(BubbleTail.LEADING))
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .background(
+                    palette.wash,
+                    RoundedCornerShape(topStart = 6.dp, topEnd = 21.dp, bottomEnd = 21.dp, bottomStart = 21.dp),
+                )
+                .padding(horizontal = 15.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (!reasoning.isNullOrEmpty() && text.isNullOrEmpty()) {
@@ -1441,7 +1518,7 @@ fun StreamingBubble(text: String?, reasoning: String?) {
                 MarkdownText(source = text, caret = true)
             }
         }
-        Spacer(Modifier.width(44.dp))
+        Spacer(Modifier.width(8.dp))
     }
 }
 
@@ -1481,14 +1558,17 @@ fun WorkingBubble(name: String, color: String) {
             }
     }
 
-    val dots = Color(MausPalette.argb(color))
+    val palette = studioPalette()
+    val dots = studioAccent(palette, color)
     val label = LiveTail.workingLabel(name)
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
         Box(
             modifier = Modifier
-                .padding(bottom = SpeechBubble.tailDrop())
-                .background(BubbleColor.theirs, SpeechBubbleShape.of(BubbleTail.LEADING))
-                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .background(
+                    palette.wash,
+                    RoundedCornerShape(topStart = 6.dp, topEnd = 21.dp, bottomEnd = 21.dp, bottomStart = 21.dp),
+                )
+                .padding(horizontal = 15.dp, vertical = 12.dp)
                 .semantics {
                     contentDescription = label
                     liveRegion = LiveRegionMode.Polite
@@ -1511,7 +1591,7 @@ fun WorkingBubble(name: String, color: String) {
                 }
             }
         }
-        Spacer(Modifier.width(44.dp))
+        Spacer(Modifier.width(8.dp))
     }
 }
 

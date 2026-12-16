@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
@@ -77,6 +78,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
@@ -107,7 +109,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.openmausbot.companion.R
 import com.openmausbot.companion.core.AttachmentPolicy
 import com.openmausbot.companion.core.Chat
+import com.openmausbot.companion.core.ChatMode
 import com.openmausbot.companion.core.ChatTarget
+import com.openmausbot.companion.core.ConversationRouting
 import com.openmausbot.companion.core.LocalMessageLink
 import com.openmausbot.companion.core.PendingMessageAttachment
 import com.openmausbot.companion.core.QueuedSend
@@ -116,6 +120,7 @@ import com.openmausbot.companion.core.Dictation
 import com.openmausbot.companion.core.DisplayedMessageAttachment
 import com.openmausbot.companion.core.DownloadedFile
 import com.openmausbot.companion.core.Message
+import com.openmausbot.companion.core.QuoteReturnState
 import com.openmausbot.companion.core.ThreadRef
 import com.openmausbot.companion.core.TranscriptRow
 import com.openmausbot.companion.core.target
@@ -155,6 +160,14 @@ fun ChatScreen(
     retainsDraft: (chatId: String) -> Boolean = { false },
     /** An "Opened thread" chip pointing at another bot pushes that chat. */
     onOpenChat: (Chat) -> Unit = {},
+    /** An "Opened thread" chip pointing at this bot switches to that thread as a destination. */
+    onSelectDestination: (ChatTarget) -> Unit = onResolved,
+    /** How this chat was reached; explicit destinations show a return-to-main banner. */
+    origin: ChatOrigin = ChatOrigin.ENTRY,
+    /** Bot settings → Routines for the given bot. */
+    onOpenRoutines: (String) -> Unit = {},
+    /** Switches the open destination to the bot's main chat. */
+    onReturnToMain: (ChatTarget) -> Unit = {},
 ) {
     val session = LocalCompanion.current.session
     val state by session.state.collectAsState()
@@ -183,6 +196,10 @@ fun ChatScreen(
                 retainsDraft,
                 onResolved,
                 onOpenChat,
+                onSelectDestination,
+                origin,
+                onOpenRoutines,
+                onReturnToMain,
             )
         }
     }
@@ -191,17 +208,22 @@ fun ChatScreen(
 /** The transcript is on its way. Leaving is still possible while it is. */
 @Composable
 private fun OpeningThread(onBack: () -> Unit) {
-    Column(modifier = Modifier.fillMaxSize()) {
+    val palette = studioPalette()
+    Column(modifier = Modifier.fillMaxSize().background(palette.canvas)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 4.dp),
+                .padding(horizontal = 6.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            BackPill(unreadElsewhere = 0, onBack = onBack)
+            ChatBackButton(unreadElsewhere = 0, onBack = onBack)
         }
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+            CircularProgressIndicator(
+                modifier = Modifier.size(22.dp),
+                strokeWidth = 2.dp,
+                color = palette.sub,
+            )
         }
     }
 }
@@ -216,6 +238,10 @@ private fun LoadedChat(
     retainsDraft: (chatId: String) -> Boolean,
     onSelectTask: (ChatTarget) -> Unit,
     onOpenChat: (Chat) -> Unit,
+    onSelectDestination: (ChatTarget) -> Unit,
+    origin: ChatOrigin,
+    onOpenRoutines: (String) -> Unit,
+    onReturnToMain: (ChatTarget) -> Unit,
 ) {
     // This screen's selected task, independent of the desktop's selection.
     val threadId = chat.threadId
@@ -223,14 +249,23 @@ private fun LoadedChat(
     val draftKey = chat.threadId
     val environment = LocalCompanion.current
     val session = environment.session
+    val connection by session.connection.collectAsState()
+    val chatModeFlow = remember(environment.chatPreferences, connection?.id, chatId) {
+        environment.chatPreferences.chatModeFlow(connection?.id, chatId)
+    }
+    val chatMode by chatModeFlow.collectAsState()
     val dictation = environment.dictation
     val chatDrafts = environment.chatDrafts
     val haptics = rememberHaptics()
     val scope = rememberCoroutineScope()
     var threadOpenJob by remember { mutableStateOf<Job?>(null) }
     DisposableEffect(threadId) {
-        onDispose { threadOpenJob?.cancel() }
+        onDispose {
+            threadOpenJob?.cancel()
+            session.closeQuotePreview()
+        }
     }
+    LaunchedEffect(threadId) { session.closeQuotePreview() }
     val lifecycleOwner = LocalLifecycleOwner.current
     // Words this computer is holding until the running turn settles.
     val queuedSends = state.pendingQueued[threadId].orEmpty()
@@ -436,10 +471,15 @@ private fun LoadedChat(
         threadOpenJob?.cancel()
         threadOpenJob = scope.launch {
             val bot = session.openThread(ref) ?: return@launch
-            if (bot.id == chatId) onSelectTask(ChatTarget.Bot(bot.id, bot.threadId)) else onOpenChat(Chat.BotChat(bot))
+            if (bot.id == chatId) {
+                onSelectDestination(ChatTarget.Bot(bot.id, bot.threadId))
+            } else {
+                onOpenChat(Chat.BotChat(bot))
+            }
         }
     }
     val focusedMessageId by session.focusedMessageId.collectAsState()
+    val quotePreview by session.quotePreview.collectAsState()
 
     val dictationListening by dictation.isListening.collectAsState()
     val dictationStarting by dictation.isStarting.collectAsState()
@@ -555,9 +595,10 @@ private fun LoadedChat(
     LaunchedEffect(showingTasks) { if (showingTasks) dictation.stop() }
     LaunchedEffect(showingProfile) { if (showingProfile) dictation.stop() }
 
-    val connection by session.connection.collectAsState()
-    LaunchedEffect(chatId, threadId, connection?.id) {
-        environment.chatPreferences.rememberThread(chat, connection?.id)
+    LaunchedEffect(chatId, threadId, connection?.id, origin) {
+        if (origin == ChatOrigin.PICKER) {
+            environment.chatPreferences.rememberThread(chat, connection?.id)
+        }
     }
 
     // Opening a chat is what marks it read, exactly as on the desktop — and a
@@ -582,6 +623,7 @@ private fun LoadedChat(
 
     var settled by remember(threadId) { mutableStateOf(false) }
     var followingLatest by remember(threadId) { mutableStateOf(true) }
+    var restoringQuoteReturn by remember(threadId) { mutableStateOf(false) }
     var viewportHeight by remember(threadId) { mutableStateOf(0) }
     var headerHeight by remember { mutableStateOf(0) }
     var composerHeight by remember { mutableStateOf(0) }
@@ -607,14 +649,16 @@ private fun LoadedChat(
     // The composer or queued messages can resize the transcript while the
     // reply itself is unchanged. Follow its end through layout changes too.
     LaunchedEffect(
-        threadId, itemCount, transcript.lastOrNull()?.id, tail, liveText?.length, viewportHeight, headerHeight, composerHeight, followingLatest,
+        threadId, itemCount, transcript.lastOrNull()?.id, tail, liveText?.length, viewportHeight, headerHeight, composerHeight, followingLatest, quotePreview == null,
     ) {
+        if (quotePreview != null || restoringQuoteReturn) return@LaunchedEffect
         if (itemCount == 0 || !followingLatest || focusedMessageId != null) return@LaunchedEffect
         listState.scrollToItem(itemCount)
         settled = true
     }
     // A search hit lands on its message.
-    LaunchedEffect(focusedMessageId, transcript.size) {
+    LaunchedEffect(focusedMessageId, transcript.size, quotePreview == null) {
+        if (quotePreview != null || restoringQuoteReturn) return@LaunchedEffect
         val target = focusedMessageId ?: return@LaunchedEffect
         val index = transcript.indexOfFirst { row ->
             row.id == target || row.containsMessage(target)
@@ -634,7 +678,59 @@ private fun LoadedChat(
         settled = true
     }
 
+    fun openQuotePreview(message: Message) {
+        val quote = message.quote ?: return
+        focusManager.clearFocus()
+        val firstRowIndex = listState.firstVisibleItemIndex - headerCount
+        val anchorMessageId = transcript.getOrNull(firstRowIndex)?.id
+        val returnState = QuoteReturnState(
+            threadId = threadId,
+            anchorMessageId = anchorMessageId,
+            firstVisibleItemIndex = listState.firstVisibleItemIndex,
+            firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
+            followingLatest = followingLatest,
+        )
+        scope.launch {
+            session.openQuotePreview(threadId, message.id, quote, returnState)
+        }
+    }
+
+    fun closeQuotePreview() {
+        val returnState = session.closeQuotePreview()
+        if (returnState?.threadId != threadId) return
+        restoringQuoteReturn = true
+        followingLatest = returnState.followingLatest
+        scope.launch {
+            try {
+                val anchorIndex = returnState.anchorMessageId?.let { anchor ->
+                    transcript.indexOfFirst { row -> row.id == anchor || row.containsMessage(anchor) }
+                } ?: -1
+                if (anchorIndex >= 0) {
+                    val itemIndex = headerCount + anchorIndex
+                    val offset = if (itemIndex == returnState.firstVisibleItemIndex) {
+                        returnState.firstVisibleItemScrollOffset
+                    } else {
+                        0
+                    }
+                    listState.scrollToItem(itemIndex, offset)
+                } else if (itemCount > 0) {
+                    listState.scrollToItem(
+                        returnState.firstVisibleItemIndex.coerceIn(0, itemCount - 1),
+                        returnState.firstVisibleItemScrollOffset,
+                    )
+                }
+                settled = true
+            } finally {
+                restoringQuoteReturn = false
+            }
+        }
+    }
+
     val bot = (chat as? Chat.BotChat)?.bot
+    val mainTarget = remember(bot) { bot?.let(ConversationRouting::resolveMainTarget) }
+    val destinationTitle = remember(chat, threadId) { chat.threadTitle }
+    val showingDestinationBanner = origin == ChatOrigin.DESTINATION
+    val resolvedMain = mainTarget
     // The computer is bot-only; a non-DM room exposes task navigation when the
     // paired desktop supplied a task list. Both answers are constants.
     val commands = SlashCommands.forChat(chat)
@@ -805,7 +901,14 @@ private fun LoadedChat(
     BackHandler(enabled = !showingPlus && hudOpen) { closeHud() }
     BackHandler(enabled = !showingPlus && !hudOpen) { leaveToRoster() }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    val palette = studioPalette()
+    val liveStartsRun = chat is Chat.BotChat && transcript.lastOrNull()?.let { row ->
+        row is TranscriptRow.Single &&
+            row.message.role == Message.Role.BOT &&
+            row.message.kind == Message.Kind.TEXT
+    } != true
+
+    Box(modifier = Modifier.fillMaxSize().background(palette.canvas)) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -825,12 +928,11 @@ private fun LoadedChat(
                     .widthIn(max = CHAT_CONTENT_MAX_WIDTH)
                     .fillMaxSize()
                     .onSizeChanged { viewportHeight = it.height }
-                    .chatFrost(top = headerInset + 12.dp, bottom = inputInset + 20.dp)
                     .nestedScroll(transcriptScroll),
                 contentPadding = PaddingValues(
-                    start = 17.dp,
-                    end = 17.dp,
-                    top = headerInset + 18.dp,
+                    start = 19.dp,
+                    end = 19.dp,
+                    top = headerInset + 6.dp,
                     bottom = composerInset + 16.dp,
                 ),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -863,7 +965,7 @@ private fun LoadedChat(
                             },
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text("Load earlier messages", fontSize = 13.sp)
+                            Text("Load earlier messages", fontSize = 13.sp, color = palette.violet)
                         }
                     }
                 }
@@ -879,11 +981,12 @@ private fun LoadedChat(
                                     System.currentTimeMillis(),
                                     locale = Locale.getDefault(),
                                 ),
-                                fontSize = 13.sp,
-                                color = secondaryTint,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                                color = palette.sub,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(top = 6.dp),
+                                    .padding(top = 10.dp, bottom = 10.dp),
                                 textAlign = TextAlign.Center,
                             )
                         }
@@ -891,12 +994,19 @@ private fun LoadedChat(
                             is TranscriptRow.Single -> MessageRow(
                                 chat = chat,
                                 message = message.message,
-                                // One tail per run of bubbles from the same author,
-                                // not one per bubble.
+                                // One bubble per run keeps the corner, but a new
+                                // cluster brings back the bot's face and name.
                                 endsRun = TranscriptLayout.endsRowRun(transcript, index),
+                                startsRun = index == 0 ||
+                                    transcript[index - 1].let { previous ->
+                                        previous !is TranscriptRow.Single ||
+                                            previous.message.kind != Message.Kind.TEXT ||
+                                            TranscriptLayout.endsRowRun(transcript, index - 1)
+                                    },
                                 openLink = ::openLink,
                                 openAttachment = ::openAttachment,
                                 openThread = ::openThread,
+                                onOpenQuote = ::openQuotePreview,
                             )
                             is TranscriptRow.ActivityRun -> ActivityRunChip(message.items, ::openThread)
                             is TranscriptRow.Plan -> TurnPlanCard(message, active = chat.busy && message.latestTurn)
@@ -916,6 +1026,7 @@ private fun LoadedChat(
                                 openLink = ::openLink,
                                 openAttachment = ::openAttachment,
                                 openThread = ::openThread,
+                                onOpenQuote = ::openQuotePreview,
                             )
                         }
                     }
@@ -923,22 +1034,49 @@ private fun LoadedChat(
 
                 if (liveCount == 1) {
                     item(key = LIVE_BUBBLE_KEY) {
-                        if (tail == TranscriptTail.WORKING) {
-                            WorkingBubble(name = chat.name, color = chat.color)
-                        } else {
-                            StreamingBubble(text = liveText, reasoning = liveReasoning)
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (liveStartsRun) MessageClusterHeader(chat)
+                            if (tail == TranscriptTail.WORKING) {
+                                WorkingBubble(name = chat.name, color = chat.color)
+                            } else {
+                                StreamingBubble(text = liveText, reasoning = liveReasoning)
+                            }
                         }
                     }
                 }
                 item(key = "latest-anchor") { Spacer(Modifier.height(1.dp)) }
             }
             if (settled && !followingLatest && listState.canScrollForward) {
-                ChromeButton(
-                    icon = Icons.Filled.KeyboardArrowDown,
-                    contentDescription = "Jump to latest message",
+                TouchTarget(
                     onClick = { followingLatest = true },
+                    contentDescription = "Jump to latest message",
                     modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = composerInset + 8.dp),
-                    size = 38.dp,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .background(studioRaised(palette), CircleShape)
+                            .border(1.dp, palette.line, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = palette.ink,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+            quotePreview?.let { preview ->
+                QuotePreview(
+                    preview = preview,
+                    contextLabel = QuoteFormatting.sourceContext(state, preview.quote.threadId, chat),
+                    onLoadEarlier = { scope.launch { session.loadEarlierPreview() } },
+                    onClose = ::closeQuotePreview,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(top = headerInset, bottom = composerInset),
                 )
             }
         }
@@ -951,10 +1089,23 @@ private fun LoadedChat(
                 unreadElsewhere = remember(state, chat) {
                     (state.unreadCount - if (chat.unread) 1 else 0).coerceAtLeast(0)
                 },
+                chatMode = chatMode,
+                onOpenThreads = {
+                    focusManager.clearFocus()
+                    dictation.stop()
+                    showingTasks = true
+                },
                 onBack = { leaveToRoster() },
                 actions = conversationActions,
                 onAction = onAction,
                 onOpenShare = ::openTranscriptShare,
+                onOpenCall = bot?.let {
+                    {
+                        focusManager.clearFocus()
+                        dictation.stop()
+                        showingCall = true
+                    }
+                },
                 onOpenTitle = {
                     focusManager.clearFocus()
                     when {
@@ -970,104 +1121,121 @@ private fun LoadedChat(
             )
             Spacer(Modifier.weight(1f))
 
-            Composer(
+            Column(
                 modifier = Modifier
                     .align(Alignment.CenterHorizontally)
                     .widthIn(max = CHAT_CONTENT_MAX_WIDTH)
+                    .background(palette.canvas)
                     .onSizeChanged { composerHeight = it.height },
-                onInputHeight = { inputHeight = it },
-                name = chat.name,
-                draft = draft,
-                accessory = ComposerAccessories.accessory(
-                    hudOpen = hudOpen,
+            ) {
+                if (showingDestinationBanner) {
+                    DestinationBanner(
+                        title = destinationTitle,
+                        onReturnToMain = resolvedMain?.let { target ->
+                            {
+                                focusManager.clearFocus()
+                                dictation.stop()
+                                onReturnToMain(target)
+                            }
+                        },
+                    )
+                }
+                Composer(
+                    modifier = Modifier.fillMaxWidth(),
+                    onInputHeight = { inputHeight = it },
+                    name = chat.name,
                     draft = draft,
+                    accessory = ComposerAccessories.accessory(
+                        hudOpen = hudOpen,
+                        draft = draft,
+                        busy = chat.busy,
+                        pendingApproval = pendingApproval,
+                        hasQuickReplies = predictiveChips.isNotEmpty(),
+                        hasAttachments = attachments.isNotEmpty(),
+                    ),
+                    commands = commands,
+                    chips = predictiveChips,
+                    plusOpen = showingPlus,
+                    dictationListening = dictationListening,
+                    dictationLocked = dictationLocked,
+                    dictationError = dictationError,
+                    attachments = attachments,
+                    sending = sendingMessage,
+                    preparing = preparingAttachments,
                     busy = chat.busy,
-                    pendingApproval = pendingApproval,
-                    hasQuickReplies = predictiveChips.isNotEmpty(),
-                    hasAttachments = attachments.isNotEmpty(),
-                ),
-                commands = commands,
-                chips = predictiveChips,
-                plusOpen = showingPlus,
-                dictationListening = dictationListening,
-                dictationLocked = dictationLocked,
-                dictationError = dictationError,
-                attachments = attachments,
-                sending = sendingMessage,
-                preparing = preparingAttachments,
-                busy = chat.busy,
-                engineCanSteer = engineCanSteer,
-                queuedSends = queuedSends,
-                steering = steering,
-                onSteer = steerNow,
-                onCancelQueued = { queued ->
-                    scope.launch { session.cancelQueued(queued, chat) }
-                },
-                onEditQueued = { queued ->
-                    // The computer drops it from the queue first; only a
-                    // confirmed removal hands the words back, so a send that
-                    // already joined the turn is never resent. The composer is
-                    // this conversation's cached draft, so a thread switch
-                    // mid-request still lands the words in the right place.
-                    val target = composer
-                    scope.launch {
-                        if (session.cancelQueued(queued, chat)) {
-                            target.onTypedChange(queued.editDraft(keeping = target.text))
-                            publishFrom(target)
+                    engineCanSteer = engineCanSteer,
+                    queuedSends = queuedSends,
+                    steering = steering,
+                    onSteer = steerNow,
+                    onCancelQueued = { queued ->
+                        scope.launch { session.cancelQueued(queued, chat) }
+                    },
+                    onEditQueued = { queued ->
+                        // The computer drops it from the queue first; only a
+                        // confirmed removal hands the words back, so a send that
+                        // already joined the turn is never resent. The composer is
+                        // this conversation's cached draft, so a thread switch
+                        // mid-request still lands the words in the right place.
+                        val target = composer
+                        scope.launch {
+                            if (session.cancelQueued(queued, chat)) {
+                                target.onTypedChange(queued.editDraft(keeping = target.text))
+                                publishFrom(target)
+                            }
                         }
-                    }
-                },
-                openingFileName = openingFileName,
-                attachmentError = fileOpenError ?: attachmentError,
-                sendError = sendError,
-                onRemoveAttachment = { attachment ->
-                    if (!preparingAttachments && !sendingMessage) {
-                        attachments.removeAll { it.id == attachment.id }
+                    },
+                    openingFileName = openingFileName,
+                    attachmentError = fileOpenError ?: attachmentError,
+                    sendError = sendError,
+                    onRemoveAttachment = { attachment ->
+                        if (!preparingAttachments && !sendingMessage) {
+                            attachments.removeAll { it.id == attachment.id }
+                            attachmentError = null
+                        }
+                    },
+                    onDismissError = {
+                        sendError = null
+                        fileOpenError = null
                         attachmentError = null
-                    }
-                },
-                onDismissError = {
-                    sendError = null
-                    fileOpenError = null
-                    attachmentError = null
-                },
-                onTogglePlus = {
-                    // iOS drops the composer's focus before the sheet rises; a
-                    // keyboard under it would leave the sheet nowhere to go.
-                    dictation.stop()
-                    if (!showingPlus) focusManager.clearFocus()
-                    showingPlus = !showingPlus
-                },
-                onDraftChange = { next ->
-                    if (dictationLocked) return@Composer
-                    composer.onTypedChange(next)
-                    publishFrom(composer)
-                },
-                onToggleDictation = {
-                    focusManager.clearFocus()
-                    dictation.toggle(capturing = draft)
-                },
-                onCall = bot?.let {
-                    {
-                        focusManager.clearFocus()
+                    },
+                    onTogglePlus = {
+                        // iOS drops the composer's focus before the sheet rises; a
+                        // keyboard under it would leave the sheet nowhere to go.
                         dictation.stop()
-                        showingLiveCall = true
-                    }
-                },
-                onSend = { submit() },
-                onStopResponse = if (bot != null && (chat.busy || !streaming.isNullOrEmpty() || !reasoning.isNullOrEmpty())) {
-                    { onAction(ChatActionId.INTERRUPT) }
-                } else null,
-                // The button, not the back gesture — `closeHud` is also what the
-                // BackHandler calls, and Android already gives back its own feel.
-                onCloseHud = {
-                    haptics.play(HapticCue.SELECT)
-                    closeHud()
-                },
-                onSelectCommand = { selectCommand(it) },
-                // A chip is the whole message, sent on the tap.
-                onSelectChip = { submit(it.prompt) },
-            )
+                        if (!showingPlus) focusManager.clearFocus()
+                        showingPlus = !showingPlus
+                    },
+                    onDraftChange = { next ->
+                        if (dictationLocked) return@Composer
+                        composer.onTypedChange(next)
+                        publishFrom(composer)
+                    },
+                    onToggleDictation = {
+                        focusManager.clearFocus()
+                        dictation.toggle(capturing = draft)
+                    },
+                    onCall = bot?.let {
+                        {
+                            focusManager.clearFocus()
+                            dictation.stop()
+                            showingLiveCall = true
+                        }
+                    },
+                    onSend = { submit() },
+                    onStopResponse = if (bot != null && (chat.busy || !streaming.isNullOrEmpty() || !reasoning.isNullOrEmpty())) {
+                        { onAction(ChatActionId.INTERRUPT) }
+                    } else null,
+                    // The button, not the back gesture — `closeHud` is also what the
+                    // BackHandler calls, and Android already gives back its own feel.
+                    onCloseHud = {
+                        haptics.play(HapticCue.SELECT)
+                        closeHud()
+                    },
+                    onSelectCommand = { selectCommand(it) },
+                    // A chip is the whole message, sent on the tap.
+                    onSelectChip = { submit(it.prompt) },
+                )
+            }
         }
 
         PlusSheet(
@@ -1127,6 +1295,10 @@ private fun LoadedChat(
                     showingTasks = true
                 }
             } else null,
+            onOpenRoutines = { botId ->
+                showingProfile = false
+                onOpenRoutines(botId)
+            },
             onShareTranscript = {
                 showingProfile = false
                 openTranscriptShare()
@@ -1192,38 +1364,101 @@ private fun ChatHeader(
     chat: Chat,
     face: MausState,
     unreadElsewhere: Int,
+    chatMode: ChatMode,
+    onOpenThreads: () -> Unit,
     actions: List<ChatAction>,
     onBack: () -> Unit,
     onAction: (ChatActionId) -> Unit,
     onOpenShare: () -> Unit,
+    onOpenCall: (() -> Unit)?,
     onOpenTitle: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var actionsOpen by remember { mutableStateOf(false) }
+    val palette = studioPalette()
     Row(
-        modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .background(palette.canvas)
+            .heightIn(min = 68.dp)
+            .padding(horizontal = 6.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        BackPill(unreadElsewhere = unreadElsewhere, onBack = onBack)
+        ChatBackButton(unreadElsewhere = unreadElsewhere, onBack = onBack)
         if (chat is Chat.BotChat) {
-            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                BotIdentity(chat, face, onOpenTitle)
+            if (chatMode == ChatMode.MULTIPLE && chat.supportsTasks) {
+                ThreadPickerTitle(chat, face, onOpenThreads, Modifier.weight(1f))
+            } else {
+                BotIdentity(chat, face, onOpenTitle, Modifier.weight(1f))
             }
-            ChromeButton(
-                painter = painterResource(R.drawable.ic_display),
+            HeaderIconButton(
+                painter = R.drawable.ic_display,
                 contentDescription = "Computer",
                 onClick = { onAction(ChatActionId.WATCH_COMPUTER) },
-                size = MIN_TOUCH_TARGET,
             )
+            if (onOpenCall != null) {
+                HeaderIconButton(
+                    painter = R.drawable.ic_phone,
+                    contentDescription = "Start call",
+                    onClick = onOpenCall,
+                )
+            }
+            Box {
+                HeaderIconButton(
+                    painter = R.drawable.ic_studio_ellipsis,
+                    contentDescription = "Chat actions",
+                    onClick = { actionsOpen = true },
+                )
+                CompanionDropdownMenu(
+                    expanded = actionsOpen,
+                    onDismissRequest = { actionsOpen = false },
+                    modifier = Modifier.width(256.dp),
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Search threads") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Filled.Search,
+                                contentDescription = null,
+                                tint = palette.sub,
+                            )
+                        },
+                        onClick = {
+                            actionsOpen = false
+                            onOpenThreads()
+                        },
+                    )
+                    actions.firstOrNull { it.id == ChatActionId.NEW_TASK }?.let { action ->
+                        ConversationMenuItem(action.title, action.id, enabled = action.enabled) {
+                            actionsOpen = false
+                            onAction(action.id)
+                        }
+                    }
+                    if (chatMode == ChatMode.MULTIPLE) {
+                        DropdownMenuItem(
+                            text = { Text("Bot settings") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.Settings,
+                                    contentDescription = null,
+                                    tint = palette.sub,
+                                )
+                            },
+                            onClick = {
+                                actionsOpen = false
+                                onOpenTitle()
+                            },
+                        )
+                    }
+                }
+            }
         } else {
             ConversationTitle(chat, face, onOpenTitle, Modifier.weight(1f))
             Box {
-                ChromeButton(
-                    icon = Icons.Filled.MoreVert,
+                HeaderIconButton(
+                    painter = R.drawable.ic_studio_ellipsis,
                     contentDescription = "Conversation actions",
                     onClick = { actionsOpen = true },
-                    size = MIN_TOUCH_TARGET,
                 )
                 CompanionDropdownMenu(
                     expanded = actionsOpen,
@@ -1247,30 +1482,209 @@ private fun ChatHeader(
 }
 
 @Composable
+private fun HeaderIconButton(
+    painter: Int,
+    contentDescription: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+) {
+    val palette = studioPalette()
+    TouchTarget(
+        onClick = onClick,
+        size = MIN_TOUCH_TARGET,
+        enabled = enabled,
+        contentDescription = contentDescription,
+    ) {
+        Icon(
+            painter = painterResource(painter),
+            contentDescription = null,
+            tint = palette.ink,
+            modifier = Modifier.size(21.dp),
+        )
+    }
+}
+
+@Composable
+private fun ChatBackButton(unreadElsewhere: Int, onBack: () -> Unit) {
+    val palette = studioPalette()
+    Box(
+        modifier = Modifier
+            .size(MIN_TOUCH_TARGET)
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onBack)
+            .semantics { contentDescription = "Back" },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.ic_studio_arrow_left),
+            contentDescription = null,
+            tint = palette.ink,
+            modifier = Modifier.size(22.dp),
+        )
+        if (unreadElsewhere > 0) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 5.dp, end = 3.dp)
+                    .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
+                    .background(palette.violet, CircleShape)
+                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = unreadElsewhere.toString(),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.canvas,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThreadPickerTitle(
+    chat: Chat.BotChat,
+    face: MausState,
+    onOpenThreads: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = studioPalette()
+    val accent = studioAccent(palette, chat.color)
+    Row(
+        modifier = modifier
+            .heightIn(min = MIN_TOUCH_TARGET)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(
+                role = Role.Button,
+                onClickLabel = "Choose thread",
+                onClick = onOpenThreads,
+            )
+            .semantics { contentDescription = "Choose thread" }
+            .padding(horizontal = 4.dp, vertical = 5.dp),
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ChatAvatar(chat = chat, size = 35.dp, state = face)
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
+            Text(
+                text = chat.threadTitle,
+                color = palette.ink,
+                fontSize = 16.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = (-0.5).sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = chat.name,
+                color = accent,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                fontWeight = FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DestinationBanner(
+    title: String,
+    onReturnToMain: (() -> Unit)?,
+) {
+    val palette = studioPalette()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(palette.wash)
+            .padding(start = 14.dp, end = 6.dp, top = 3.dp, bottom = 3.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.ic_chat_bubbles),
+            contentDescription = null,
+            tint = palette.sub,
+            modifier = Modifier.size(18.dp),
+        )
+        Text(
+            text = "Viewing $title",
+            color = palette.ink,
+            fontSize = 14.sp,
+            lineHeight = 20.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (onReturnToMain != null) {
+            TextButton(
+                onClick = onReturnToMain,
+                modifier = Modifier.heightIn(min = MIN_TOUCH_TARGET),
+                contentPadding = PaddingValues(horizontal = 10.dp),
+            ) {
+                Text("Return to Main", color = palette.violet, maxLines = 1)
+            }
+        }
+    }
+}
+
+private fun chatStatus(chat: Chat.BotChat, face: MausState): String = when {
+    chat.busy -> when (face) {
+        MausState.THINKING -> "Thinking"
+        MausState.SEARCHING -> "Searching"
+        else -> "Working"
+    }
+    face == MausState.NOTIFYING -> "Needs you"
+    face == MausState.ALERTING -> "Needs attention"
+    else -> chat.subtitle.ifBlank { "Ready" }
+}
+
+@Composable
 private fun BotIdentity(
     chat: Chat.BotChat,
     face: MausState,
     onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
+    val palette = studioPalette()
+    val status = chatStatus(chat, face)
     Row(
-        modifier = Modifier.heightIn(min = MIN_TOUCH_TARGET)
-            .chromeCapsule()
-            .clip(CircleShape)
+        modifier = modifier
+            .heightIn(min = MIN_TOUCH_TARGET)
+            .clip(RoundedCornerShape(14.dp))
             .clickable(role = Role.Button, onClickLabel = "Open bot settings", onClick = onOpenSettings)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(horizontal = 4.dp, vertical = 5.dp),
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ChatAvatar(chat = chat, size = 32.dp, state = face)
-        Text(
-            text = chat.name,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = if (LocalDensity.current.fontScale >= 1.5f) 2 else 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
-        )
-        Icon(Icons.Filled.KeyboardArrowDown, null, tint = secondaryTint, modifier = Modifier.size(16.dp))
+        ChatAvatar(chat = chat, size = 35.dp, state = face)
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
+            Text(
+                text = chat.name,
+                color = palette.ink,
+                fontSize = 16.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = (-0.5).sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = status,
+                color = palette.sub,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -1282,10 +1696,11 @@ private fun ConversationMenuItem(
     destructive: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val palette = studioPalette()
     val tint = when {
-        !enabled -> secondaryTint.copy(alpha = 0.45f)
-        destructive -> MaterialTheme.colorScheme.error
-        else -> secondaryTint
+        !enabled -> palette.sub.copy(alpha = 0.45f)
+        destructive -> palette.danger
+        else -> palette.sub
     }
     DropdownMenuItem(
         text = { Text(label, color = if (destructive) tint else Color.Unspecified) },
@@ -1295,57 +1710,19 @@ private fun ConversationMenuItem(
     )
 }
 
-/** Leaving, with what is unread everywhere else — the badge Messages puts there. */
 @Composable
-private fun BackPill(unreadElsewhere: Int, onBack: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .chromeCapsule()
-            .clip(CircleShape)
-            .heightIn(min = MIN_TOUCH_TARGET)
-            .clickable(role = Role.Button, onClick = onBack)
-            .padding(
-                start = 14.dp,
-                end = if (unreadElsewhere > 0) 10.dp else 14.dp,
-            ),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-            contentDescription = "Back",
-            modifier = Modifier.size(20.dp),
-        )
-        if (unreadElsewhere > 0) {
-            Text(
-                text = "$unreadElsewhere",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                modifier = Modifier
-                    .background(MaterialTheme.colorScheme.secondaryContainer, CircleShape)
-                    .defaultMinSize(minWidth = 22.dp, minHeight = 22.dp)
-                    .padding(horizontal = 7.dp, vertical = 2.dp),
-                textAlign = TextAlign.Center,
-            )
-        }
-    }
-}
-
-@Composable
-private fun ConversationTitle(chat: Chat, face: MausState, onOpen: () -> Unit, modifier: Modifier = Modifier) {
-    val largeText = LocalDensity.current.fontScale >= 1.5f
+private fun ConversationTitle(
+    chat: Chat,
+    face: MausState,
+    onOpen: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = studioPalette()
     val subtitle = if (chat.supportsTasks) chat.threadTitle else chat.subtitle
-    val titleLines = when {
-        !chat.supportsTasks -> 1
-        largeText -> 3
-        else -> 2
-    }
-    Column(
+    Row(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (chat.supportsTasks) MaterialTheme.colorScheme.surfaceContainerLow else Color.Transparent)
             .heightIn(min = MIN_TOUCH_TARGET)
+            .clip(RoundedCornerShape(14.dp))
             .clickable(
                 role = Role.Button,
                 onClickLabel = when {
@@ -1355,46 +1732,32 @@ private fun ConversationTitle(chat: Chat, face: MausState, onOpen: () -> Unit, m
                 },
                 onClick = onOpen,
             )
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+            .padding(horizontal = 4.dp, vertical = 5.dp),
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val accent = remember(chat.color) { Color(MausPalette.argb(chat.color)) }
-            Box(
-                modifier = Modifier.size(28.dp).background(accent.copy(alpha = 0.13f), RoundedCornerShape(9.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                ChatAvatar(chat = chat, size = 22.dp, state = face)
-            }
+        ChatAvatar(chat = chat, size = 35.dp, state = face)
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
             Text(
                 text = chat.name,
-                style = MaterialTheme.typography.titleMedium,
+                color = palette.ink,
+                fontSize = 16.sp,
+                lineHeight = 20.sp,
                 fontWeight = FontWeight.SemiBold,
+                letterSpacing = (-0.5).sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
             )
-            if (chat.supportsTasks) {
-                Icon(
-                    Icons.Filled.KeyboardArrowDown,
-                    contentDescription = null,
-                    tint = secondaryTint,
-                    modifier = Modifier.size(18.dp),
+            if (subtitle.isNotBlank() && subtitle != chat.name) {
+                Text(
+                    text = subtitle,
+                    color = palette.sub,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-        }
-        if (subtitle.isNotBlank() && subtitle != chat.name) {
-            Text(
-                text = subtitle,
-                style = if (chat.supportsTasks && !largeText) MaterialTheme.typography.bodyMedium
-                    else MaterialTheme.typography.bodySmall,
-                color = secondaryTint,
-                maxLines = titleLines,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }
@@ -1407,6 +1770,8 @@ private fun BoxScope.PlusSheet(
     onDismiss: () -> Unit,
     onAction: (ChatActionId) -> Unit,
 ) {
+    val palette = studioPalette()
+    val dark = palette.canvas.luminance() < 0.5f
     AnimatedVisibility(
         visible = open,
         enter = fadeIn(tween(PLUS_MILLIS)),
@@ -1416,7 +1781,7 @@ private fun BoxScope.PlusSheet(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.35f))
+                .background(if (dark) palette.canvas.copy(alpha = 0.72f) else palette.ink.copy(alpha = 0.35f))
                 // The scrim is a dismissal, not a control: no ripple, and the
                 // back gesture does the same thing for anyone not using touch.
                 .clickable(
@@ -1440,16 +1805,13 @@ private fun BoxScope.PlusSheet(
         Column(
             modifier = Modifier
                 .widthIn(max = 288.dp)
-                .chromeSheet(cornerRadius = PLUS_SHEET_RADIUS)
                 .clip(RoundedCornerShape(PLUS_SHEET_RADIUS))
+                .background(studioRaised(palette))
+                .border(1.dp, palette.line, RoundedCornerShape(PLUS_SHEET_RADIUS))
                 .padding(vertical = 6.dp),
         ) {
             actions.forEach { action ->
-                val tint = if (action.destructive) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    MaterialTheme.colorScheme.onSurface
-                }
+                val tint = if (action.destructive) palette.danger else palette.ink
                 val alpha = if (action.enabled) 1f else 0.45f
                 Row(
                     modifier = Modifier
@@ -1461,16 +1823,13 @@ private fun BoxScope.PlusSheet(
                             onClick = { onAction(action.id) },
                         )
                         .padding(horizontal = 18.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(
                         modifier = Modifier
                             .size(34.dp)
-                            .background(
-                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f * alpha),
-                                CircleShape,
-                            ),
+                            .background(palette.wash, CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
                         ChatActionIcon(id = action.id, tint = tint.copy(alpha = alpha))
@@ -1504,8 +1863,9 @@ private fun ComposerStatusLine(text: String) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-        Text(text = text, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = secondaryTint, maxLines = 1)
+        val palette = studioPalette()
+        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = palette.sub)
+        Text(text = text, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = palette.sub, maxLines = 1)
     }
 }
 
@@ -1579,6 +1939,9 @@ private fun Composer(
 ) {
     val canSend = AttachmentImportRules.canSend(draft, attachments.size, preparing, sending)
     val inFlight = preparing || sending
+    val palette = studioPalette()
+    val composerFill = studioRaised(palette)
+    val composerShape = CircleShape
     // Held as the state rather than unwrapped with `by`: read inside the layer
     // block, the turn is a new frame, not a new composition of the composer.
     val turn = animateFloatAsState(
@@ -1589,14 +1952,14 @@ private fun Composer(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 8.dp),
+            .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (dictationError != null) {
             Text(
                 text = dictationError,
                 fontSize = 13.sp,
-                color = Color(0xFFFF9800),
+                color = palette.amber,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
         }
@@ -1610,11 +1973,10 @@ private fun Composer(
         }
         val problem = sendError ?: attachmentError
         if (problem != null) {
-            val colors = MaterialTheme.colorScheme
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(lerp(colors.surfaceContainerHigh, colors.errorContainer, 0.18f), RoundedCornerShape(12.dp))
+                    .background(palette.error, RoundedCornerShape(16.dp))
                     .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1623,15 +1985,15 @@ private fun Composer(
                     Text(
                         if (sendError != null) "Couldn’t send" else "Attachment issue",
                         style = MaterialTheme.typography.labelLarge,
-                        color = colors.error,
+                        color = palette.danger,
                     )
-                    Text(problem, style = MaterialTheme.typography.bodySmall, color = colors.onSurface)
+                    Text(problem, style = MaterialTheme.typography.bodySmall, color = palette.ink)
                 }
                 TouchTarget(onClick = onDismissError, contentDescription = "Dismiss error") {
                     Icon(
                         Icons.Filled.Close,
                         contentDescription = null,
-                        tint = colors.onSurfaceVariant,
+                        tint = palette.sub,
                         modifier = Modifier.size(19.dp),
                     )
                 }
@@ -1686,21 +2048,20 @@ private fun Composer(
 
             ComposerAccessory.NONE -> Unit
         }
-        val colors = MaterialTheme.colorScheme
-        val composerShape = RoundedCornerShape(27.dp)
         var focused by remember { mutableStateOf(false) }
-        val inputStyle = MaterialTheme.typography.bodyLarge
+        val inputStyle = MaterialTheme.typography.bodyLarge.copy(
+            fontSize = 15.sp,
+            lineHeight = 21.sp,
+            letterSpacing = (-0.37).sp,
+            color = palette.ink,
+        )
         Row(
             modifier = Modifier.fillMaxWidth()
                 .onSizeChanged { onInputHeight(it.height) }
-                .background(colors.surfaceContainer.copy(alpha = 0.81f), composerShape)
-                .border(
-                    1.dp,
-                    if (focused) colors.primary.copy(alpha = 0.65f) else colors.outlineVariant,
-                    composerShape,
-                )
-                .heightIn(min = 60.dp)
-                .padding(horizontal = 6.dp, vertical = 6.dp),
+                .background(composerFill, composerShape)
+                .border(1.dp, if (focused) palette.violet else palette.line, composerShape)
+                .heightIn(min = 56.dp)
+                .padding(4.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
             TouchTarget(
@@ -1708,17 +2069,16 @@ private fun Composer(
                 contentDescription = if (plusOpen) "Close attachments" else "Add attachment",
             ) {
                 Box(
-                    modifier = Modifier.size(34.dp).background(
-                        if (plusOpen) colors.onSurface else colors.surfaceContainerHighest,
-                        CircleShape,
-                    ),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .background(if (plusOpen) palette.ink else palette.wash, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Add,
                         contentDescription = null,
-                        tint = if (plusOpen) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(20.dp).graphicsLayer { rotationZ = turn.value },
+                        tint = if (plusOpen) palette.canvas else palette.ink,
+                        modifier = Modifier.size(21.dp).graphicsLayer { rotationZ = turn.value },
                     )
                 }
             }
@@ -1726,19 +2086,23 @@ private fun Composer(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(start = 4.dp, end = 5.dp, top = 13.dp, bottom = 13.dp),
+                    .padding(start = 6.dp, end = 4.dp, top = 13.dp, bottom = 13.dp),
             ) {
                 if (draft.isEmpty()) {
                     Text(
-                        text = ComposerPromise.placeholder(
-                            name = name,
-                            busy = busy,
-                            engineCanSteer = engineCanSteer,
-                            sending = sending,
-                            listening = dictationListening,
-                        ),
+                        text = if (!busy && !sending && !dictationListening) {
+                            "Message $name"
+                        } else {
+                            ComposerPromise.placeholder(
+                                name = name,
+                                busy = busy,
+                                engineCanSteer = engineCanSteer,
+                                sending = sending,
+                                listening = dictationListening,
+                            )
+                        },
                         style = inputStyle,
-                        color = secondaryTint,
+                        color = palette.sub,
                     )
                 }
                 BasicTextField(
@@ -1748,8 +2112,8 @@ private fun Composer(
                     // edits without dimming the text.
                     readOnly = dictationLocked,
                     maxLines = 5,
-                    textStyle = inputStyle.copy(color = colors.onSurface),
-                    cursorBrush = SolidColor(colors.primary),
+                    textStyle = inputStyle,
+                    cursorBrush = SolidColor(palette.violet),
                     // The software keyboard's Return breaks the line, like
                     // Messages; the arrow button on the bar is the one send.
                     // A hardware Return still sends and Shift+Return breaks
@@ -1773,13 +2137,19 @@ private fun Composer(
             }
 
             if (onCall != null && !dictationListening) {
-                ChromeButton(
-                    painter = painterResource(R.drawable.ic_phone),
-                    contentDescription = "Start Live call",
-                    onClick = onCall,
-                    size = 32.dp,
-                    glyph = 16.dp,
-                )
+                TouchTarget(onClick = onCall, contentDescription = "Start Live call") {
+                    Box(
+                        modifier = Modifier.size(48.dp).background(palette.wash, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_phone),
+                            contentDescription = null,
+                            tint = palette.ink,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                }
             }
 
             if (!canSend || dictationListening) TouchTarget(
@@ -1792,22 +2162,17 @@ private fun Composer(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(32.dp)
-                        .background(
-                            if (dictationListening) {
-                                Color.Red.copy(alpha = 0.2f)
-                            } else {
-                                colors.surfaceContainerHigh
-                            },
-                            CircleShape,
-                        ),
+                        .size(48.dp)
+                        .background(if (dictationListening) palette.error else palette.ink, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        painter = painterResource(R.drawable.ic_mic),
+                        painter = painterResource(
+                            if (dictationListening) R.drawable.ic_mic else R.drawable.ic_studio_audio_lines,
+                        ),
                         contentDescription = null,
-                        tint = if (dictationListening) Color.Red else MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(16.dp),
+                        tint = if (dictationListening) palette.danger else palette.canvas,
+                        modifier = Modifier.size(if (dictationListening) 19.dp else 21.dp),
                     )
                 }
             }
@@ -1815,12 +2180,12 @@ private fun Composer(
             if (onStopResponse != null) {
                 TouchTarget(onClick = onStopResponse, contentDescription = "Stop response") {
                     Box(
-                        modifier = Modifier.size(34.dp).background(colors.errorContainer, CircleShape),
+                        modifier = Modifier.size(48.dp).background(palette.ink, CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
                         Box(
                             Modifier.size(12.dp)
-                                .background(colors.onErrorContainer, RoundedCornerShape(2.dp)),
+                                .background(palette.canvas, RoundedCornerShape(2.dp)),
                         )
                     }
                 }
@@ -1829,14 +2194,14 @@ private fun Composer(
             if (canSend) {
                 TouchTarget(onClick = onSend, contentDescription = "Send message") {
                     Box(
-                        modifier = Modifier.size(36.dp).background(colors.primary, CircleShape),
+                        modifier = Modifier.size(48.dp).background(palette.ink, CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Send,
+                            painter = painterResource(R.drawable.ic_studio_arrow_up),
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(19.dp),
+                            tint = palette.canvas,
+                            modifier = Modifier.size(21.dp),
                         )
                     }
                 }

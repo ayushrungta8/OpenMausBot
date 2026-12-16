@@ -43,6 +43,19 @@ class BotAvatarRulesTest {
     }
 
     @Test
+    fun `the 3d mascot sheet only replaces matching bodies and colours`() {
+        assertEquals(0, StudioMascotSheet.frameIndex(null, "purple"))
+        assertEquals(0, StudioMascotSheet.frameIndex("", "purple"))
+        assertEquals(0, StudioMascotSheet.frameIndex("cursor", "purple"))
+        assertEquals(1, StudioMascotSheet.frameIndex("ghost", "teal"))
+        assertEquals(2, StudioMascotSheet.frameIndex("flower", "orange"))
+        assertEquals(3, StudioMascotSheet.frameIndex("cat", "pink"))
+        assertEquals(null, StudioMascotSheet.frameIndex("cursor", "red"))
+        assertEquals(null, StudioMascotSheet.frameIndex("blob", "purple"))
+        assertEquals(null, StudioMascotSheet.frameIndex(null, "blue"))
+    }
+
+    @Test
     fun `a bot with no attachment still has a stable key`() {
         assertEquals("|mascot", BotAvatarRules.identity(null, AvatarCrop.MASCOT))
         assertEquals("|circle", BotAvatarRules.identity(null, AvatarCrop.CIRCLE))

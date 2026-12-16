@@ -1,20 +1,16 @@
 package com.openmausbot.companion.ui
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Button
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -26,10 +22,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.openmausbot.companion.R
 import com.openmausbot.companion.core.ConfigStatus
 import com.openmausbot.companion.core.VoiceProvider
 import kotlinx.coroutines.launch
@@ -110,92 +108,137 @@ fun VoiceSettingsScreen(onBack: () -> Unit) {
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        SettingsHeader("Voice", onBack)
+    val palette = studioPalette()
+
+    SettingsStudioPage {
+        StudioHeader(title = "Voice", onBack = onBack)
         Column(
             modifier = Modifier
-                .fillMaxSize()
+                .weight(1f)
+                .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+                .padding(horizontal = SettingsStudioGutter)
+                .padding(bottom = 24.dp),
         ) {
-            SettingsSection(VoiceSettingsRules.HEADER) {
-                val result = VoiceSettingsRules.statusText(status)
-                when {
-                    loading -> Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Text("Checking voice setup", style = MaterialTheme.typography.bodyMedium)
-                    }
-                    result == null -> {
-                        Text("Couldn’t check voice setup", color = MaterialTheme.colorScheme.error)
-                        ActionRow("Try again") { scope.launch { refresh() } }
-                    }
-                    else -> SettingsRow(
-                        "Status",
-                        result,
-                        valueColor = if (status?.isTTSConfigured == true) successTint else secondaryTint,
+            SettingsStudioHero(
+                icon = R.drawable.ic_studio_voice,
+                tone = StudioTone.ORANGE,
+                title = "Spoken replies",
+                subtitle = "Use the voice from your paired computer.",
+            )
+
+            SettingsStudioSectionLabel(VoiceSettingsRules.HEADER)
+            val result = VoiceSettingsRules.statusText(status)
+            when {
+                loading -> Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SettingsStudioTile(icon = R.drawable.ic_studio_voice, tone = StudioTone.ORANGE)
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Text(
+                        text = "Checking voice setup",
+                        color = palette.ink,
+                        fontSize = 15.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = FontWeight.SemiBold,
                     )
                 }
-                if (VoiceSettingsRules.usesSystemVoices(status)) {
-                    Text(VoiceSettingsRules.SYSTEM_NOTE, fontSize = 13.sp, color = secondaryTint)
-                    ActionRow(text = "Use ElevenLabs", enabled = !saving) {
-                        run({ session.updateVoiceProvider("elevenlabs") }, success = null)
-                    }
+                result == null -> {
+                    SettingsStudioRow(
+                        icon = R.drawable.ic_studio_voice,
+                        tone = StudioTone.ORANGE,
+                        title = "Couldn’t check voice setup",
+                        destructive = true,
+                        showChevron = false,
+                    )
+                    SettingsStudioRow(
+                        icon = R.drawable.visual_settings_refresh,
+                        tone = StudioTone.BLUE,
+                        title = "Try again",
+                        onClick = { scope.launch { refresh() } },
+                    )
                 }
-                Text(VoiceSettingsRules.HEADER_FOOTER, style = MaterialTheme.typography.bodySmall, color = secondaryTint)
+                else -> SettingsStudioRow(
+                    icon = R.drawable.visual_settings_circle_check,
+                    tone = if (status?.isTTSConfigured == true) StudioTone.MINT else StudioTone.ORANGE,
+                    title = "Status",
+                    subtitle = result,
+                    showChevron = false,
+                )
             }
+            if (VoiceSettingsRules.usesSystemVoices(status)) {
+                SettingsStudioFootnote(VoiceSettingsRules.SYSTEM_NOTE)
+                SettingsStudioRow(
+                    icon = R.drawable.visual_settings_layers,
+                    tone = StudioTone.VIOLET,
+                    title = "Use ElevenLabs",
+                    enabled = !saving,
+                    onClick = {
+                        run({ session.updateVoiceProvider("elevenlabs") }, success = null)
+                    },
+                )
+            }
+            SettingsStudioFootnote(VoiceSettingsRules.HEADER_FOOTER)
 
             if (status != null && VoiceSettingsRules.showsKeyField(status)) {
-                SettingsSection("ElevenLabs") {
-                    OutlinedTextField(
-                        value = key,
-                        shape = SettingsFieldShape,
-                        onValueChange = { key = it },
-                        enabled = !saving && !loading,
-                        label = { Text("API key") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Box(modifier = Modifier.weight(1f)) {
-                            Button(
-                                enabled = VoiceSettingsRules.canSave(key, saving || loading),
-                                onClick = {
-                                    val entered = key
-                                    run(
-                                        {
-                                            val error = session.updateVoiceKey(entered)
-                                            if (error == null) key = ""
-                                            error
-                                        },
-                                        success = VoiceSettingsRules.SAVED,
-                                    )
-                                },
-                            ) { Text(VoiceSettingsRules.saveLabel(status)) }
-                        }
-                        if (saving) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                    }
-                    if (VoiceSettingsRules.canRemove(status, saving = false)) {
-                        ActionRow(text = "Remove key", enabled = !saving && !loading, destructive = true) {
-                            run({ session.updateVoiceKey("") }, success = VoiceSettingsRules.REMOVED)
-                        }
-                    }
-                    message?.let {
-                        Text(
-                            text = it,
-                            fontSize = 13.sp,
-                            color = if (messageIsError) MaterialTheme.colorScheme.error else successTint,
+                SettingsStudioSectionLabel("ElevenLabs")
+                SettingsStudioField(
+                    value = key,
+                    onValueChange = { key = it },
+                    enabled = !saving && !loading,
+                    label = "API key",
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                )
+                SettingsStudioPrimaryButton(
+                    text = VoiceSettingsRules.saveLabel(status),
+                    enabled = VoiceSettingsRules.canSave(key, saving || loading),
+                    loading = saving,
+                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                    onClick = {
+                        val entered = key
+                        run(
+                            {
+                                val error = session.updateVoiceKey(entered)
+                                if (error == null) key = ""
+                                error
+                            },
+                            success = VoiceSettingsRules.SAVED,
                         )
-                    }
-                    Text(VoiceSettingsRules.KEY_FOOTER, style = MaterialTheme.typography.bodySmall, color = secondaryTint)
+                    },
+                )
+                if (VoiceSettingsRules.canRemove(status, saving = false)) {
+                    SettingsStudioRow(
+                        icon = R.drawable.visual_settings_x,
+                        tone = StudioTone.ORANGE,
+                        title = "Remove key",
+                        destructive = true,
+                        enabled = !saving && !loading,
+                        showChevron = false,
+                        onClick = {
+                            run({ session.updateVoiceKey("") }, success = VoiceSettingsRules.REMOVED)
+                        },
+                    )
                 }
+                message?.let {
+                    SettingsStudioNotice(
+                        text = it,
+                        error = messageIsError,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+                SettingsStudioFootnote(VoiceSettingsRules.KEY_FOOTER)
             } else {
-                message?.let { Text(text = it, fontSize = 13.sp, color = MaterialTheme.colorScheme.error) }
+                message?.let {
+                    SettingsStudioNotice(
+                        text = it,
+                        error = messageIsError,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
             }
         }
     }

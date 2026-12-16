@@ -2,10 +2,12 @@ package com.openmausbot.companion.storage
 
 import android.content.Context
 import android.content.SharedPreferences
-import com.openmausbot.companion.core.Chat
-import com.openmausbot.companion.core.forTask
 import com.openmausbot.companion.core.ActivityDetail
+import com.openmausbot.companion.core.Chat
+import com.openmausbot.companion.core.ChatMode
+import com.openmausbot.companion.core.ConversationRouting
 import com.openmausbot.companion.core.QuickReply
+import com.openmausbot.companion.core.forTask
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -76,6 +78,9 @@ class ChatPreferences(
         prefs.getString(QUICK_REPLIES, null)?.let(QuickReply::decode) ?: emptyList(),
     )
     val quickReplies: StateFlow<List<QuickReply>> = _quickReplies.asStateFlow()
+
+    private val chatModeFlows = mutableMapOf<Pair<String, String>, MutableStateFlow<ChatMode>>()
+    private val defaultChatMode = MutableStateFlow(ChatMode.MAIN).asStateFlow()
 
     fun setActivityDetail(detail: ActivityDetail) {
         if (_activityDetail.value == detail && prefs.contains(ACTIVITY_DETAIL)) return
@@ -149,6 +154,46 @@ class ChatPreferences(
         }
     }
 
+    fun chatMode(connectionId: String?, botId: String): ChatMode {
+        if (connectionId.isNullOrBlank() || botId.isBlank()) return ChatMode.MAIN
+        return ChatMode.fromWire(prefs.getString(chatModeKey(connectionId, botId), null))
+    }
+
+    fun chatModeFlow(connectionId: String?, botId: String): StateFlow<ChatMode> {
+        if (connectionId.isNullOrBlank() || botId.isBlank()) return defaultChatMode
+        return synchronized(chatModeFlows) {
+            chatModeFlows.getOrPut(connectionId to botId) {
+                MutableStateFlow(chatMode(connectionId, botId))
+            }.asStateFlow()
+        }
+    }
+
+    fun setChatMode(connectionId: String?, botId: String, mode: ChatMode) {
+        if (connectionId.isNullOrBlank() || botId.isBlank()) return
+        val key = chatModeKey(connectionId, botId)
+        if (prefs.getString(key, null) != mode.wireValue) {
+            prefs.edit().putString(key, mode.wireValue).commit()
+        }
+        synchronized(chatModeFlows) {
+            chatModeFlows[connectionId to botId]?.value = mode
+        }
+    }
+
+    fun resolvingEntryThread(chat: Chat, connectionId: String?): Chat {
+        if (chat !is Chat.BotChat) return chat
+        val mode = chatMode(connectionId, chat.id)
+        val rememberedThreadId = if (connectionId != null) {
+            prefs.getString(threadKey(connectionId, chat.id), null)
+        } else {
+            null
+        }
+        return ConversationRouting.resolveBotEntry(
+            bot = chat.bot,
+            mode = mode,
+            rememberedThreadId = rememberedThreadId,
+        )
+    }
+
     companion object {
         const val NAME = "openmaus.chat-preferences"
         const val FILE = "$NAME.xml"
@@ -163,6 +208,9 @@ class ChatPreferences(
 
         private fun threadKey(connectionId: String, botId: String): String =
             "thread.last-opened.${connectionId.length}:$connectionId$botId"
+
+        private fun chatModeKey(connectionId: String, botId: String): String =
+            "chat.mode.${connectionId.length}:$connectionId$botId"
 
         private fun destinationKey(connectionId: String): String =
             "share.last-destination.$connectionId"

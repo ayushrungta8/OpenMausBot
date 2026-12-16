@@ -3,36 +3,23 @@ package com.openmausbot.companion.ui
 import android.content.ClipData
 import com.google.firebase.FirebaseApp
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -47,28 +34,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.openmausbot.companion.R
 import com.openmausbot.companion.OpenMausApp
 import com.openmausbot.companion.PhoneLocation
 import com.openmausbot.companion.core.ActivityDetail
 import com.openmausbot.companion.core.Connection
 import com.openmausbot.companion.core.EngineUsageLimit
 import com.openmausbot.companion.core.Session
-import com.openmausbot.companion.storage.ThemePreference
 import com.openmausbot.companion.storage.ListDensity
+import com.openmausbot.companion.storage.ThemePreference
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -117,6 +100,7 @@ fun SettingsScreen(
     var addressText by remember { mutableStateOf("") }
     var addressError by remember { mutableStateOf<String?>(null) }
     var showingFullAddress by remember { mutableStateOf(false) }
+    var showingConnectionDetails by rememberSaveable(connection?.id) { mutableStateOf(false) }
     var addressCopied by remember { mutableStateOf(false) }
     var reconnecting by remember { mutableStateOf(false) }
     var showingConnectionHelp by rememberSaveable { mutableStateOf(false) }
@@ -142,25 +126,134 @@ fun SettingsScreen(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        SettingsHeader("Settings", onBack, prominent = true)
+    val notificationsSection: @Composable () -> Unit = {
+        SettingsStudioSectionLabel("Notifications")
+        SettingsStudioRow(
+            icon = R.drawable.ic_home_bell,
+            tone = StudioTone.ORANGE,
+            title = "Status",
+            subtitle = NotificationPermissionController.statusText(notifications),
+            showChevron = false,
+        )
+        if (NotificationPermissionController.buttonEnabled(notifications)) {
+            SettingsStudioRow(
+                icon = R.drawable.ic_home_bell,
+                tone = StudioTone.ORANGE,
+                title = NotificationPermissionController.buttonText(notifications),
+                onClick = environment.notifications::act,
+            )
+        }
+        if (FirebaseApp.getApps(LocalContext.current).isNotEmpty()) {
+            val previews by environment.chatPreferences.pushReplyPreviews.collectAsState()
+            SettingsStudioSwitchRow(
+                icon = R.drawable.ic_studio_threads,
+                tone = StudioTone.BLUE,
+                title = "Push reply previews",
+                checked = previews,
+                onCheckedChange = environment.chatPreferences::setPushReplyPreviews,
+            )
+            SettingsStudioFootnote("Show a short excerpt of replies, questions, and approvals. The excerpt is sent through Firebase.")
+        }
+        val alwaysOnEnabled by environment.alwaysOnEnabled.collectAsState()
+        SettingsStudioSwitchRow(
+            icon = R.drawable.visual_settings_shield_check,
+            tone = StudioTone.MINT,
+            title = "Stay connected",
+            subtitle = if (alwaysOnEnabled) {
+                "Reminders can arrive while the app is closed. A connection notification stays visible."
+            } else {
+                "Alerts arrive while MausBot is open or recently in the background."
+            },
+            checked = alwaysOnEnabled,
+            onCheckedChange = { environment.onToggleAlwaysOn() },
+        )
+    }
+
+    val appearanceSection: @Composable () -> Unit = {
+        SettingsStudioSectionLabel("Appearance")
+        SettingsStudioRow(
+            icon = R.drawable.visual_settings_moon,
+            tone = StudioTone.VIOLET,
+            title = "Theme",
+            subtitle = theme.label,
+            onClick = { choosingTheme = true },
+        )
+        SettingsStudioSwitchRow(
+            icon = R.drawable.visual_settings_smartphone,
+            tone = StudioTone.BLUE,
+            title = "Haptics",
+            subtitle = if (hapticsEnabled) "On" else "Off",
+            checked = hapticsEnabled,
+            onCheckedChange = environment.chatPreferences::setHapticsEnabled,
+        )
+        SettingsStudioRow(
+            icon = R.drawable.ic_studio_threads,
+            tone = StudioTone.MINT,
+            title = "Quick replies",
+            onClick = { editingQuickReplies = true },
+        )
+    }
+
+    val chatSection: @Composable () -> Unit = {
+        SettingsStudioSectionLabel("Chat")
+        SettingsStudioSwitchRow(
+            icon = R.drawable.ic_studio_threads,
+            tone = StudioTone.ORANGE,
+            title = "Color my messages",
+            checked = colorMyMessages,
+            onCheckedChange = environment.chatPreferences::setColorMyMessages,
+        )
+        SettingsStudioRow(
+            icon = R.drawable.visual_settings_sliders,
+            tone = StudioTone.BLUE,
+            title = "Activity detail",
+            subtitle = activityDetail.label,
+            onClick = { choosingActivity = true },
+        )
+        SettingsStudioRow(
+            icon = R.drawable.visual_settings_layers,
+            tone = StudioTone.VIOLET,
+            title = "Chat layout",
+            subtitle = if (showBotCards) "Cards" else "List",
+            onClick = {
+                environment.chatPreferences.setShowBotCards(!showBotCards)
+            },
+        )
+        SettingsStudioRow(
+            icon = R.drawable.visual_settings_sliders,
+            tone = StudioTone.MINT,
+            title = "List density",
+            subtitle = listDensity.label,
+            onClick = { choosingListDensity = true },
+        )
+    }
+
+    SettingsStudioPage {
+        StudioHeader(title = "Settings", onBack = onBack)
         Column(
             modifier = Modifier
-                .verticalScroll(rememberScrollState())
+                .weight(1f)
                 .fillMaxWidth()
-                .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(22.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = SettingsStudioGutter)
+                .padding(bottom = 24.dp),
         ) {
-            SettingsSection("Computer") {
-                val bound = connection
-                if (bound != null) {
-                    val address = SettingsPolicy.addressText(bound)
-                    SettingsRow(
-                        bound.name,
-                        SettingsPolicy.statusText(status),
-                        statusIndicator = successTint.takeIf { status == Session.Status.Live },
-                    )
-                    SettingsDivider()
+            SettingsStudioSectionLabel("Connection")
+            val bound = connection
+            if (bound != null) {
+                val address = SettingsPolicy.addressText(bound)
+                SettingsStudioRow(
+                    icon = R.drawable.visual_settings_laptop,
+                    tone = StudioTone.MINT,
+                    title = bound.name,
+                    subtitle = SettingsPolicy.statusText(status),
+                    onClick = { showingConnectionDetails = !showingConnectionDetails },
+                )
+                if (showRecovery) {
+                    SettingsStudioFootnote(troubleshootingText(status))
+                    ReconnectRow(reconnecting, ::reconnect)
+                }
+                if (showingConnectionDetails) {
                     AddressRow(
                         address = address,
                         expanded = showingFullAddress,
@@ -182,186 +275,151 @@ fun SettingsScreen(
                             editingAddress = true
                         },
                     )
-                } else {
-                    SettingsRow("Connection", SettingsPolicy.statusText(status))
-                    if (onConnect != null) SettingsButton("Connect a computer", onClick = onConnect)
                 }
-                if (bound != null && showRecovery) {
-                    Footnote(troubleshootingText(status))
-                    ReconnectButton(reconnecting, ::reconnect)
-                }
-                if (bound != null) {
-                    SettingsDivider()
-                    SettingsButton("Connect another computer") {
+                SettingsStudioRow(
+                    icon = R.drawable.visual_settings_circle_plus,
+                    tone = StudioTone.BLUE,
+                    title = "Pair a computer",
+                    onClick = {
                         haptics.play(TactileAction.CONNECT_ANOTHER_COMPUTER)
                         session.beginPairing()
-                    }
+                    },
+                )
+            } else {
+                SettingsStudioRow(
+                    icon = R.drawable.visual_settings_laptop,
+                    tone = StudioTone.MINT,
+                    title = "Connection",
+                    subtitle = SettingsPolicy.statusText(status),
+                    showChevron = false,
+                )
+                if (onConnect != null) {
+                    SettingsStudioRow(
+                        icon = R.drawable.visual_settings_circle_plus,
+                        tone = StudioTone.BLUE,
+                        title = "Connect a computer",
+                        onClick = onConnect,
+                    )
                 }
             }
 
             val otherComputers = connections.filter { it.id != connection?.id }
             if (otherComputers.isNotEmpty()) {
-                SettingsSection("Other computers") {
-                    otherComputers.forEach { computer ->
-                        SettingsButton("Use ${computer.name}") {
+                SettingsStudioSectionLabel("Other computers")
+                otherComputers.forEach { computer ->
+                    SettingsStudioRow(
+                        icon = R.drawable.visual_settings_laptop,
+                        tone = StudioTone.BLUE,
+                        title = "Use ${computer.name}",
+                        onClick = {
                             haptics.play(TactileAction.SWITCH_COMPUTER)
                             session.switchComputer(computer.id)
-                        }
-                        SettingsButton("Remove ${computer.name}", destructive = true) {
-                            pendingComputerRemoval = computer
-                        }
-                    }
-                    Footnote("Each computer is paired separately. Only the selected computer is active at a time.")
+                        },
+                    )
+                    SettingsStudioRow(
+                        icon = R.drawable.visual_settings_x,
+                        tone = StudioTone.ORANGE,
+                        title = "Remove ${computer.name}",
+                        destructive = true,
+                        showChevron = false,
+                        onClick = { pendingComputerRemoval = computer },
+                    )
                 }
+                SettingsStudioFootnote("Each computer is paired separately. Only the selected computer is active at a time.")
+            }
+
+            if (connection == null) {
+                notificationsSection()
             }
 
             // Routine schedules live on the computer this phone is bound to.
             // With no binding there is nothing to schedule against, so the row
             // is absent rather than present and dead.
             if (onOpenRoutines != null || onOpenConnectedApps != null || onOpenVoice != null) {
-                SettingsSection("Workspace") {
-                    onOpenRoutines?.let { openRoutines ->
-                        SettingsButton(
-                            text = "Threads & Routines",
-                            disclosure = true,
-                            onClick = openRoutines,
-                        )
-                    }
-                    onOpenConnectedApps?.let { openConnectedApps ->
-                        if (onOpenRoutines != null) SettingsDivider()
-                        SettingsButton(
-                            text = "Connected Apps",
-                            disclosure = true,
-                            onClick = openConnectedApps,
-                        )
-                    }
-                    onOpenVoice?.let { openVoice ->
-                        if (onOpenRoutines != null || onOpenConnectedApps != null) SettingsDivider()
-                        SettingsButton(
-                            text = "Voice",
-                            disclosure = true,
-                            onClick = openVoice,
-                        )
-                    }
-                }
-            }
-
-            connection?.let { paired ->
-                UsageLimitSettings(session, paired)
-                PhoneLocationSettings(paired)
-            }
-
-            SettingsSection("Notifications") {
-                SettingsRow(
-                    "Status",
-                    NotificationPermissionController.statusText(notifications),
-                )
-                if (NotificationPermissionController.buttonEnabled(notifications)) {
-                    SettingsButton(
-                        text = NotificationPermissionController.buttonText(notifications),
-                        onClick = environment.notifications::act,
+                SettingsStudioSectionLabel("Workspace")
+                onOpenConnectedApps?.let { openConnectedApps ->
+                    SettingsStudioRow(
+                        icon = R.drawable.visual_settings_layers,
+                        tone = StudioTone.PINK,
+                        title = "Connected apps",
+                        onClick = openConnectedApps,
                     )
                 }
-                if (FirebaseApp.getApps(LocalContext.current).isNotEmpty()) {
-                    val previews by environment.chatPreferences.pushReplyPreviews.collectAsState()
-                    SettingsDivider()
-                    SwitchRow(
-                        "Push reply previews",
-                        checked = previews,
-                        onCheckedChange = environment.chatPreferences::setPushReplyPreviews,
+                onOpenVoice?.let { openVoice ->
+                    SettingsStudioRow(
+                        icon = R.drawable.ic_studio_voice,
+                        tone = StudioTone.ORANGE,
+                        title = "Voice",
+                        onClick = openVoice,
                     )
-                    Footnote("Show a short excerpt of replies, questions, and approvals. The excerpt is sent through Firebase.")
                 }
-                SettingsDivider()
-                val alwaysOnEnabled by environment.alwaysOnEnabled.collectAsState()
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Stay connected", style = MaterialTheme.typography.bodyLarge)
-                        Footnote(
-                            if (alwaysOnEnabled) {
-                                "Reminders can arrive while the app is closed. A connection notification stays visible."
-                            } else {
-                                "Alerts arrive while MausBot is open or recently in the background."
-                            },
-                        )
-                    }
-                    Switch(
-                        checked = alwaysOnEnabled,
-                        onCheckedChange = { environment.onToggleAlwaysOn() },
-                        modifier = Modifier.semantics { contentDescription = "Stay connected" },
+                onOpenRoutines?.let { openRoutines ->
+                    SettingsStudioRow(
+                        icon = R.drawable.ic_studio_routines,
+                        tone = StudioTone.PINK,
+                        title = "Routines",
+                        onClick = openRoutines,
                     )
                 }
             }
 
-            SettingsSection("Chat") {
-                SwitchRow("Color my messages", colorMyMessages, onCheckedChange = environment.chatPreferences::setColorMyMessages)
-                SettingsDivider()
-                SettingsButton("Activity detail", value = activityDetail.label) { choosingActivity = true }
-                Footnote(activityDetail.caption)
-                SettingsDivider()
-                SettingsButton("Quick replies", disclosure = true) { editingQuickReplies = true }
-            }
+            appearanceSection()
+            chatSection()
 
-            SettingsSection("Appearance") {
-                SettingsButton("Theme", value = theme.label) { choosingTheme = true }
-                SettingsDivider()
-                SettingsButton("Chat layout", value = if (showBotCards) "Cards" else "List") {
-                    environment.chatPreferences.setShowBotCards(!showBotCards)
-                }
-                SettingsDivider()
-                SettingsButton("List density", value = listDensity.label) { choosingListDensity = true }
-            }
-
-            SettingsSection("Feedback") {
-                SwitchRow(
-                    label = "Haptics",
-                    checked = hapticsEnabled,
-                    onCheckedChange = environment.chatPreferences::setHapticsEnabled,
-                )
-            }
-
-
-            if (connection != null) {
-                SettingsSection(null) {
-                    SettingsButton(
-                        text = if (connections.size > 1) "Remove this computer" else "Unpair this phone",
-                        destructive = true,
-                    ) { confirmingUnpair = true }
-                    Footnote(SettingsPolicy.UNPAIR_FOOTER)
-                }
+            if (bound != null) {
+                notificationsSection()
+                UsageLimitSettings(session, bound)
+                PhoneLocationSettings(bound)
             }
 
             if (connection != null && !showRecovery) {
-                SettingsSection("Help") {
-                    SettingsButton(
-                        text = if (showingConnectionHelp) "Hide connection help" else "Connection help",
-                        disclosure = !showingConnectionHelp,
-                    ) { showingConnectionHelp = !showingConnectionHelp }
-                    if (showingConnectionHelp) {
-                        Footnote(troubleshootingText(status))
-                        ReconnectButton(reconnecting, ::reconnect)
-                    }
+                SettingsStudioSectionLabel("Help")
+                SettingsStudioRow(
+                    icon = R.drawable.visual_settings_shield_check,
+                    tone = StudioTone.VIOLET,
+                    title = if (showingConnectionHelp) "Hide connection help" else "Connection help",
+                    expanded = showingConnectionHelp,
+                    onClick = { showingConnectionHelp = !showingConnectionHelp },
+                )
+                if (showingConnectionHelp) {
+                    SettingsStudioFootnote(troubleshootingText(status))
+                    ReconnectRow(reconnecting, ::reconnect)
                 }
             }
 
             if (updates != null) {
-                SettingsSection("App updates") {
-                    SettingsButton(
-                        text = if (updates.checking) "Checking for updates…" else "Check for Updates",
-                        enabled = !updates.checking,
-                    ) {
-                        updates.check(manual = true)
-                    }
+                SettingsStudioSectionLabel("App updates")
+                SettingsStudioRow(
+                    icon = R.drawable.visual_settings_refresh,
+                    tone = StudioTone.BLUE,
+                    title = if (updates.checking) "Checking for updates…" else "Check for Updates",
+                    enabled = !updates.checking,
+                    showChevron = false,
+                    onClick = { updates.check(manual = true) },
+                    trailing = {
+                        if (updates.checking) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        }
+                    },
+                )
+            }
+
+            if (connection != null) {
+                Column(Modifier.padding(top = 12.dp)) {
+                    SettingsStudioRow(
+                        icon = R.drawable.visual_settings_x,
+                        tone = StudioTone.ORANGE,
+                        title = if (connections.size > 1) "Remove this computer" else "Unpair this phone",
+                        destructive = true,
+                        showChevron = false,
+                        onClick = { confirmingUnpair = true },
+                    )
+                    SettingsStudioFootnote(SettingsPolicy.UNPAIR_FOOTER)
                 }
             }
 
-            SettingsSection("Not here") {
-                Footnote(SettingsPolicy.NOT_HERE)
-            }
+            SettingsStudioSectionLabel("Not here")
+            SettingsStudioNotice(SettingsPolicy.NOT_HERE)
         }
     }
 
@@ -372,18 +430,16 @@ fun SettingsScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(SettingsPolicy.EDIT_ADDRESS_MESSAGE, fontSize = 14.sp)
-                    OutlinedTextField(
+                    SettingsStudioField(
                         value = addressText,
-                        shape = SettingsFieldShape,
                         onValueChange = {
                             addressText = it
                             addressError = null
                         },
-                        placeholder = { Text("https://mac.example or 192.168.1.42:8810") },
+                        placeholder = "https://mac.example or 192.168.1.42:8810",
                         singleLine = true,
                         isError = addressError != null,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                        modifier = Modifier.fillMaxWidth(),
                     )
                     addressError?.let {
                         Text(it, fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
@@ -568,49 +624,6 @@ fun SettingsScreen(
     }
 }
 
-@Composable
-internal fun SettingsSection(title: String?, content: @Composable () -> Unit) {
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        title?.let {
-            Text(
-                text = it,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(horizontal = 4.dp),
-            )
-        }
-        Column(
-            modifier = Modifier.fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(22.dp))
-                .padding(horizontal = 16.dp, vertical = 5.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-            content = { content() },
-        )
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-internal fun SettingsRow(
-    label: String,
-    value: String,
-    valueColor: Color = secondaryTint,
-    statusIndicator: Color? = null,
-) {
-    FlowRow(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp).padding(vertical = 6.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalArrangement = Arrangement.Center,
-        itemVerticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(label, Modifier.padding(end = 12.dp), style = MaterialTheme.typography.bodyLarge)
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            statusIndicator?.let { Box(Modifier.size(6.dp).background(it, CircleShape)) }
-            Text(value, style = MaterialTheme.typography.bodyMedium, color = valueColor)
-        }
-    }
-}
-
 /**
  * The address, short enough to read at a glance and long enough to copy — the
  * port of the connection details in `ios/App/SettingsView.swift:346-371`.
@@ -624,104 +637,59 @@ private fun AddressRow(
     onCopy: () -> Unit,
     onEdit: () -> Unit,
 ) {
+    val palette = studioPalette()
     Column(Modifier.fillMaxWidth()) {
-        SettingsButton(
-            text = if (expanded) "Hide address" else "Address",
-            value = if (expanded) null else shortenedAddress(address),
-            disclosure = !expanded,
+        SettingsStudioRow(
+            icon = R.drawable.visual_settings_link,
+            tone = StudioTone.BLUE,
+            title = if (expanded) "Hide address" else "Address",
+            subtitle = if (expanded) null else shortenedAddress(address),
+            expanded = expanded,
             onClick = onToggle,
         )
         if (expanded) {
             SelectionContainer {
                 Text(
                     text = address,
-                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.ink,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
                     fontFamily = FontFamily.Monospace,
-                    color = secondaryTint,
-                    modifier = Modifier.padding(vertical = 4.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp, bottom = 2.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(palette.wash)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = onCopy) { Text(if (copied) "Copied" else "Copy") }
-                TextButton(onClick = onEdit) { Text("Edit address") }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SettingsStudioQuietButton(text = if (copied) "Copied" else "Copy", onClick = onCopy)
+                SettingsStudioQuietButton(text = "Edit address", onClick = onEdit)
             }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SettingsButton(
-    text: String,
-    enabled: Boolean = true,
-    destructive: Boolean = false,
-    value: String? = null,
-    disclosure: Boolean = value != null,
-    /** Drawn at the end of the row — a progress indicator while one is running. */
-    trailing: (@Composable () -> Unit)? = null,
-    onClick: () -> Unit,
-) {
-    val tint = when {
-        !enabled -> secondaryTint
-        destructive -> MaterialTheme.colorScheme.error
-        else -> MaterialTheme.colorScheme.primary
-    }
-    Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = MIN_TOUCH_TARGET)
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        FlowRow(
-            modifier = Modifier.weight(1f),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            itemVerticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text,
-                Modifier.padding(end = if (value != null) 12.dp else 0.dp),
-                color = tint,
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            if (value != null) {
-                Text(
-                    text = value,
-                    color = secondaryTint,
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.widthIn(max = 180.dp),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        if (disclosure) {
-            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(18.dp), tint = secondaryTint)
-        }
-        trailing?.invoke()
-    }
-}
-
-@Composable
-private fun ReconnectButton(reconnecting: Boolean, onClick: () -> Unit) {
-    SettingsButton(
-        text = "Try reconnecting",
+private fun ReconnectRow(reconnecting: Boolean, onClick: () -> Unit) {
+    SettingsStudioRow(
+        icon = R.drawable.visual_settings_refresh,
+        tone = StudioTone.ORANGE,
+        title = "Try reconnecting",
         enabled = !reconnecting,
-        trailing = {
-            if (reconnecting) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-        },
+        showChevron = false,
         onClick = onClick,
+        trailing = {
+            if (reconnecting) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+            }
+        },
     )
-}
-
-@Composable
-private fun SettingsDivider() {
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
-}
-
-@Composable
-private fun Footnote(text: String) {
-    Text(text = text, fontSize = 13.sp, color = secondaryTint)
 }
 
 private const val ADDRESS_CLIP_LABEL = "OpenMausMobile computer address"
@@ -751,7 +719,6 @@ internal fun shortenedAddress(address: String): String {
     return address.take(leading) + "…" + address.takeLast(6)
 }
 
-
 @Composable
 private fun UsageLimitSettings(session: Session, connection: Connection) {
     var expanded by rememberSaveable(connection) { mutableStateOf(false) }
@@ -764,18 +731,28 @@ private fun UsageLimitSettings(session: Session, connection: Connection) {
             loaded = true
         }
     }
-    SettingsSection("AI providers") {
-        SettingsButton(
-            text = if (expanded) "Hide usage limits" else "Show usage limits",
-            onClick = { expanded = !expanded },
-        )
-        if (expanded) {
-            val report = limits
-            when {
-                !loaded -> Footnote("Loading usage limits…")
-                report == null -> Footnote("Couldn’t read usage limits from this workspace.")
-                report.isEmpty() -> Footnote("No providers reported a usage limit.")
-                else -> report.forEach { SettingsRow(it.name, it.summary()) }
+    SettingsStudioSectionLabel("AI providers")
+    SettingsStudioRow(
+        icon = R.drawable.ic_studio_model,
+        tone = StudioTone.MINT,
+        title = if (expanded) "Hide usage limits" else "Show usage limits",
+        expanded = expanded,
+        onClick = { expanded = !expanded },
+    )
+    if (expanded) {
+        val report = limits
+        when {
+            !loaded -> SettingsStudioFootnote("Loading usage limits…")
+            report == null -> SettingsStudioFootnote("Couldn’t read usage limits from this workspace.")
+            report.isEmpty() -> SettingsStudioFootnote("No providers reported a usage limit.")
+            else -> report.forEach { limit ->
+                SettingsStudioRow(
+                    icon = R.drawable.ic_studio_model,
+                    tone = StudioTone.MINT,
+                    title = limit.name,
+                    subtitle = limit.summary(),
+                    showChevron = false,
+                )
             }
         }
     }
@@ -793,11 +770,16 @@ private fun PhoneLocationSettings(connection: Connection) {
         PhoneLocation.Availability.Ready -> "On for this server"
         is PhoneLocation.Availability.Failed -> state.message
     }
-    SettingsSection("Phone location") {
-        SettingsRow("Status", status)
-        SettingsButton(if (enabled) "Stop sharing" else "Allow location requests") {
+    SettingsStudioSectionLabel("Phone location")
+    SettingsStudioRow(
+        icon = R.drawable.visual_settings_map_pin,
+        tone = StudioTone.BLUE,
+        title = if (enabled) "Stop sharing" else "Allow location requests",
+        subtitle = status,
+        showChevron = false,
+        onClick = {
             if (enabled) location.disable(connection.id) else requestLocation(connection.id)
-        }
-        Footnote("While MausBot is open, bots on this server can request your location without another prompt. A recent Android reading may be reused for up to 30 seconds.")
-    }
+        },
+    )
+    SettingsStudioFootnote("While MausBot is open, bots on this server can request your location without another prompt. A recent Android reading may be reused for up to 30 seconds.")
 }

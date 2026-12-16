@@ -98,6 +98,11 @@ describe("what the app may do", () => {
     ["POST", "/api/bots/bot_123/tasks/th_1"],
     ["PATCH", "/api/bots/bot_123/tasks/th_1"],
     ["DELETE", "/api/bots/bot_123/tasks/th_1"],
+    ["GET", "/api/bots/bot_123/agenda"],
+    ["POST", "/api/bots/bot_123/agenda/events"],
+    ["PATCH", "/api/bots/bot_123/agenda/events/evt_1"],
+    ["POST", "/api/bots/bot_123/agenda/tasks"],
+    ["PATCH", "/api/bots/bot_123/agenda/tasks/task_1"],
     ["PATCH", "/api/bots/bot_123/profile"],
     ["PATCH", "/api/bots/bot_123/model"],
     ["POST", "/api/bots/bot_123/avatar/generate"],
@@ -122,6 +127,7 @@ describe("what the app may do", () => {
     ["GET", "/api/threads/th_1/goals"],
     ["GET", "/api/threads/th_1/messages/msg_2/image"],
     ["GET", "/api/threads/th_1/messages/msg_2/tool"],
+    ["GET", "/api/threads/th_1/messages/msg_2/quote"],
     ["GET", "/api/threads/th_1/messages/msg_2/app"],
     ["GET", "/api/threads/th_1/messages/msg_2/app/download"],
     ["POST", "/api/bots/bot_123/apps/msg_2/rpc"],
@@ -207,6 +213,28 @@ describe("what it may not", () => {
       ["POST", "/api/logins/bitwarden/refresh"],
       ["DELETE", "/api/vault/secrets/not-a-vault-id"],
     ]) expect(ask(method, path), `${method} ${path}`).not.toBeNull();
+  });
+
+  it("keeps the agenda to its five exact methods and paths", () => {
+    for (const [method, path] of [
+      ["POST", "/api/bots/bot_123/agenda"],
+      ["PUT", "/api/bots/bot_123/agenda"],
+      ["DELETE", "/api/bots/bot_123/agenda"],
+      ["GET", "/api/bots/bot_123/agenda/"],
+      ["GET", "/api/bots/bot_123/agenda/events"],
+      ["PUT", "/api/bots/bot_123/agenda/events"],
+      ["DELETE", "/api/bots/bot_123/agenda/events/evt_1"],
+      ["PATCH", "/api/bots/bot_123/agenda/events"],
+      ["PATCH", "/api/bots/bot_123/agenda/events/evt_1/extra"],
+      ["GET", "/api/bots/bot_123/agenda/events/evt_1"],
+      ["GET", "/api/bots/bot_123/agenda/tasks"],
+      ["PUT", "/api/bots/bot_123/agenda/tasks"],
+      ["POST", "/api/bots/bot_123/agenda/tasks/task_1"],
+      ["PATCH", "/api/bots/bot_123/agenda/tasks"],
+      ["PATCH", "/api/bots/bot_123/agenda/tasks/task_1/extra"],
+      ["GET", "/api/bots/bot_123/agenda/tasks/task_1"],
+      ["DELETE", "/api/bots/bot_123/agenda/tasks/task_1"],
+    ] as const) expect(ask(method, path), `${method} ${path}`).not.toBeNull();
   });
 
   it("does not list phones to a phone", () => {
@@ -424,6 +452,19 @@ describe("what it may not", () => {
     expect(allowed("GET", "/api/bots/bot_123/secret-cards/message_1/save")).toBe(false);
     expect(allowed("POST", "/api/bots/bot_123/secret-cards/message_1/save/extra")).toBe(false);
     expect(allowed("POST", "/api/bots/bot_123/secret-cards/message_1/saved")).toBe(false);
+  });
+
+  it("reads one message's quote only through the exact authenticated GET", () => {
+    expect(ask("GET", "/api/threads/t1/messages/m1/quote")).toBeNull();
+    expect(ask("GET", "/api/threads/t1/messages/m1/quote", false)?.status).toBe(401);
+    for (const [method, path] of [
+      ["POST", "/api/threads/t1/messages/m1/quote"],
+      ["PUT", "/api/threads/t1/messages/m1/quote"],
+      ["GET", "/api/threads/t1/messages/m1/quote/extra"],
+      ["GET", "/api/threads/t1/messages/m1/quot"],
+      ["GET", "/api/threads/t1/messages/m1/quote%2F..%2F..%2Fconfig"],
+      ["GET", "/api/threads/t1/messages/m1/..%2Fquote"],
+    ] as const) expect(ask(method, path)?.status, `${method} ${path}`).toBe(404);
   });
 
   it("allows a path only for the methods it was allowed for", () => {

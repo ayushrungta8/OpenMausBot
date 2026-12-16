@@ -1,6 +1,7 @@
 package com.openmausbot.companion.ui
 
 import android.graphics.Bitmap
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -11,16 +12,37 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import kotlin.math.atan2
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.collectLatest
+import com.openmausbot.companion.R
 import com.openmausbot.companion.avatar.AvatarImageRules
 import com.openmausbot.companion.core.AvatarCrop
 import com.openmausbot.companion.core.Bot
@@ -93,14 +115,25 @@ internal fun BotAvatar(
             modifier = named.size(size).clip(BotAvatarRules.shape(crop, size)),
         )
     } else {
-        MausAvatar(
-            color = bot.color,
-            bodyId = bot.mascotBody,
-            size = size,
-            state = state,
-            animated = animated,
-            modifier = named,
-        )
+        val artworkFrame = StudioMascotSheet.frameIndex(bot.mascotBody, bot.color)
+        if (artworkFrame != null) {
+            StudioMascotAvatar(
+                frame = artworkFrame,
+                size = size,
+                state = state,
+                animated = animated,
+                modifier = named,
+            )
+        } else {
+            MausAvatar(
+                color = bot.color,
+                bodyId = bot.mascotBody,
+                size = size,
+                state = state,
+                animated = animated,
+                modifier = named,
+            )
+        }
     }
 }
 
@@ -130,6 +163,181 @@ internal fun ChatAvatar(
             animated = animated,
             modifier = modifier,
         )
+    }
+}
+
+/**
+ * The four-frame 3D mascot sheet shown for the default purple cursor and other
+ * exact body-and-colour pairings. Custom colours and shapes keep the live
+ * two-dimensional renderer, so a bot's own look is never replaced.
+ */
+internal object StudioMascotSheet {
+    const val FRAME_COUNT: Int = 4
+
+    fun frameIndex(bodyId: String?, color: String): Int? {
+        val body = bodyId?.trim()?.takeIf { it.isNotEmpty() } ?: MausBodies.DEFAULT_ID
+        val key = color.trim().lowercase()
+        return when {
+            body == MausBodies.DEFAULT_ID && key == "purple" -> 0
+            body == "ghost" && key in setOf("green", "teal", "cyan") -> 1
+            body == "flower" && key == "orange" -> 2
+            (body == "cat" || body == "obj-cat") && key == "pink" -> 3
+            else -> null
+        }
+    }
+}
+
+private class StudioMascotGeometry {
+    val comet: Path = Path()
+    val comets: MausCometField = MausCometField()
+    val pose: MausBodyPose = MausBodyPose()
+    val cometBrushes: Array<Brush> by lazy(LazyThreadSafetyMode.NONE) {
+        Array(MausComets.colors.size) { index ->
+            val palette = MausComets.colors[index]
+            Brush.linearGradient(
+                colorStops = arrayOf(
+                    0f to Color(palette[0]),
+                    0.52f to Color(palette[1]),
+                    1f to Color(palette[2]).copy(alpha = 0.35f),
+                ),
+                start = Offset.Zero,
+                end = Offset(1f, 0f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun StudioMascotAvatar(
+    frame: Int,
+    size: Dp,
+    state: MausState,
+    animated: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val image = ImageBitmap.imageResource(R.drawable.maus)
+    val engine = remember { MausFaceEngine() }
+    val geometry = remember { StudioMascotGeometry() }
+    val clock = remember { MausFrameClock() }
+    var moving by remember { mutableStateOf(false) }
+    var shown by remember { mutableStateOf(true) }
+
+    LaunchedEffect(animated) {
+        val durationScale = coroutineContext[MotionDurationScale]
+        snapshotFlow { animated && shown && (durationScale?.scaleFactor ?: 1f) > 0f }
+            .collectLatest { live ->
+                moving = live
+                if (!live) return@collectLatest
+                while (true) withFrameNanos(clock.onFrame)
+            }
+    }
+
+    Canvas(
+        modifier = modifier
+            .size(size)
+            .onGloballyPositioned { shown = !it.boundsInWindow().isEmpty }
+            .semantics { },
+    ) {
+        val now = clock.nanos.longValue
+        val live = moving
+        engine.setState(state, now)
+        if (live) engine.advance(now) else engine.rest()
+
+        val width = this.size.width
+        val height = this.size.height
+        val centre = Offset(width / 2f, height / 2f)
+        val box = MausFaceData.FACE_BOX + MausSilhouette.FACE_MARGIN * 2f
+        val fit = min(width, height) / box
+        val elapsed = engine.elapsedMillis(now)
+        val trail = MausComets.trails[engine.state]
+        if (trail != null) {
+            geometry.comets.update(trail, elapsed, MausFaceData.FACE_BOX / 2f, MausFaceData.FACE_BOX / 2f)
+            withFaceBoxTransform(width, height, box, fit) {
+                drawStudioComets(geometry, front = false)
+            }
+        }
+
+        val pose = geometry.pose
+        withTransform({
+            if (live) {
+                engine.motion.poseAt(elapsed, pose)
+                translate(pose.dx * fit, pose.dy * fit)
+                rotate(pose.rotationDegrees, centre)
+                if (trail != null) scale(trail.bodyScale, trail.bodyScale, centre)
+                scale(pose.scale, pose.scale, centre)
+                scale(pose.squashX, pose.squashY, Offset(centre.x, height))
+            } else if (trail != null) {
+                scale(trail.bodyScale, trail.bodyScale, centre)
+            }
+        }) {
+            val frameWidth = image.width / StudioMascotSheet.FRAME_COUNT
+            val frameHeight = image.height
+            val dstWidth = width.roundToInt().coerceAtLeast(1)
+            val dstHeight = (width * frameHeight / frameWidth).roundToInt().coerceAtLeast(1)
+            val top = ((height - dstHeight) / 2f).roundToInt()
+            drawImage(
+                image = image,
+                srcOffset = IntOffset(frame * frameWidth, 0),
+                srcSize = IntSize(frameWidth, frameHeight),
+                dstOffset = IntOffset(0, top),
+                dstSize = IntSize(dstWidth, dstHeight),
+                filterQuality = FilterQuality.High,
+            )
+        }
+
+        if (trail != null) {
+            withFaceBoxTransform(width, height, box, fit) {
+                drawStudioComets(geometry, front = true)
+            }
+        }
+    }
+}
+
+private inline fun DrawScope.withFaceBoxTransform(
+    width: Float,
+    height: Float,
+    box: Float,
+    fit: Float,
+    block: DrawScope.() -> Unit,
+) {
+    withTransform({
+        translate((width - box * fit) / 2f, (height - box * fit) / 2f)
+        scale(fit, fit, Offset.Zero)
+        translate(MausSilhouette.FACE_MARGIN, MausSilhouette.FACE_MARGIN)
+    }) {
+        block()
+    }
+}
+
+private fun DrawScope.drawStudioComets(geometry: StudioMascotGeometry, front: Boolean) {
+    val field = geometry.comets
+    for (index in 0 until field.count) {
+        val piece = field.piece(index)
+        if (piece.front != front) continue
+        val axisX = piece.gradientEndX - piece.gradientStartX
+        val axisY = piece.gradientEndY - piece.gradientStartY
+        val span = axisX * axisX + axisY * axisY
+        if (span < 1e-6f) continue
+
+        val path = geometry.comet
+        path.reset()
+        for (point in 0 until piece.points) {
+            val offsetX = piece.outline[point * 2] - piece.gradientStartX
+            val offsetY = piece.outline[point * 2 + 1] - piece.gradientStartY
+            val along = (offsetX * axisX + offsetY * axisY) / span
+            val across = (offsetY * axisX - offsetX * axisY) / span
+            if (point == 0) path.moveTo(along, across) else path.lineTo(along, across)
+        }
+        path.close()
+
+        val length = kotlin.math.sqrt(span)
+        withTransform({
+            translate(piece.gradientStartX, piece.gradientStartY)
+            rotate(atan2(axisY, axisX) * (180 / kotlin.math.PI).toFloat(), Offset.Zero)
+            scale(length, length, Offset.Zero)
+        }) {
+            drawPath(path, geometry.cometBrushes[piece.colorIndex])
+        }
     }
 }
 

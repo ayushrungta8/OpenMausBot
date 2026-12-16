@@ -192,6 +192,106 @@ data class CommChip(
     val withColor: String,
 )
 
+@Serializable(with = QuoteKindSerializer::class)
+enum class QuoteKind {
+    CHOICE,
+    SHORTLIST,
+    RECOMMENDATION,
+    ;
+
+    val wire: String
+        get() = when (this) {
+            CHOICE -> "choice"
+            SHORTLIST -> "shortlist"
+            RECOMMENDATION -> "recommendation"
+        }
+
+    companion object {
+        fun fromWire(value: String): QuoteKind = when (value) {
+            "choice" -> CHOICE
+            "shortlist" -> SHORTLIST
+            else -> RECOMMENDATION
+        }
+    }
+}
+
+object QuoteKindSerializer : KSerializer<QuoteKind> {
+    override val descriptor = PrimitiveSerialDescriptor("QuoteKind", PrimitiveKind.STRING)
+
+    override fun deserialize(decoder: Decoder): QuoteKind = QuoteKind.fromWire(decoder.decodeString())
+
+    override fun serialize(encoder: Encoder, value: QuoteKind) {
+        encoder.encodeString(value.wire)
+    }
+}
+
+@Serializable
+data class MessageQuote(
+    val threadId: String,
+    val messageId: String,
+    val kind: QuoteKind,
+)
+
+@Serializable(with = ResolvedQuoteSerializer::class)
+sealed interface ResolvedQuote {
+    data object Unavailable : ResolvedQuote
+
+    data class Available(
+        val threadId: String,
+        val messageId: String,
+        val kind: QuoteKind,
+        val role: Message.Role,
+        val author: String,
+        val at: Double,
+        val text: String,
+    ) : ResolvedQuote
+}
+
+object ResolvedQuoteSerializer : KSerializer<ResolvedQuote> {
+    override val descriptor = JsonObject.serializer().descriptor
+
+    override fun deserialize(decoder: Decoder): ResolvedQuote {
+        val input = decoder as? JsonDecoder
+            ?: throw SerializationException("ResolvedQuote must be decoded from JSON")
+        val value = input.decodeJsonElement() as? JsonObject
+            ?: throw SerializationException("ResolvedQuote must be a JSON object")
+        val available = (value["available"] as? JsonPrimitive)?.booleanOrNull ?: false
+        if (!available) return ResolvedQuote.Unavailable
+        val json = input.json
+        fun required(name: String): JsonElement = value[name]?.takeUnless { it is JsonNull }
+            ?: throw SerializationException("ResolvedQuote.$name is required")
+        return ResolvedQuote.Available(
+            threadId = json.decodeFromJsonElement(required("threadId")),
+            messageId = json.decodeFromJsonElement(required("messageId")),
+            kind = json.decodeFromJsonElement(QuoteKindSerializer, required("kind")),
+            role = json.decodeFromJsonElement(MessageRoleSerializer, required("role")),
+            author = json.decodeFromJsonElement(required("author")),
+            at = json.decodeFromJsonElement(required("at")),
+            text = json.decodeFromJsonElement(required("text")),
+        )
+    }
+
+    override fun serialize(encoder: Encoder, value: ResolvedQuote) {
+        val output = encoder as? JsonEncoder
+            ?: throw SerializationException("ResolvedQuote can only be encoded as JSON")
+        output.encodeJsonElement(buildJsonObject {
+            when (value) {
+                ResolvedQuote.Unavailable -> put("available", false)
+                is ResolvedQuote.Available -> {
+                    put("available", true)
+                    put("threadId", value.threadId)
+                    put("messageId", value.messageId)
+                    put("kind", output.json.encodeToJsonElement(QuoteKindSerializer, value.kind))
+                    put("role", output.json.encodeToJsonElement(MessageRoleSerializer, value.role))
+                    put("author", value.author)
+                    put("at", value.at)
+                    put("text", value.text)
+                }
+            }
+        })
+    }
+}
+
 @Serializable
 data class Message(
     val id: String,
@@ -228,6 +328,7 @@ data class Message(
     val turnId: String? = null,
     val turnTerminal: Boolean? = null,
     val widget: JsonElement? = null,
+    val quote: MessageQuote? = null,
 ) {
     @Serializable(with = MessageKindSerializer::class)
     enum class Kind { TEXT, OPTIONS, ACTIVITY, SCREEN, DIGEST, COMPACTION, WIDGET, UNKNOWN }
@@ -426,6 +527,8 @@ data class Bot(
     val activeLeafId: String? = null,
     val hasMore: Boolean? = null,
     val projects: List<BotProject>? = null,
+    /** Server-designated main thread; absent on older servers or bots without threads. */
+    val mainThreadId: String? = null,
 )
 
 /** Project only task-local controls; the original fleet record stays profile-global. */
@@ -1180,6 +1283,131 @@ data class RoutineInput(
     val modelSelection: ModelSelection? = null,
     @kotlinx.serialization.Transient val clearModelSelection: Boolean = false,
 )
+
+@Serializable(with = AgendaSourceStateSerializer::class)
+enum class AgendaSourceState(val wire: String) {
+    READY("ready"),
+    NOT_CONFIGURED("not_configured"),
+    NEEDS_CONNECTION("needs_connection"),
+    READ_ONLY("read_only"),
+    UNAVAILABLE("unavailable"),
+    ERROR("error"),
+    UNKNOWN("unknown"),
+}
+
+object AgendaSourceStateSerializer : KSerializer<AgendaSourceState> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("AgendaSourceState", PrimitiveKind.STRING)
+
+    override fun deserialize(decoder: Decoder): AgendaSourceState {
+        val raw = decoder.decodeString()
+        return AgendaSourceState.entries.firstOrNull { it.wire == raw } ?: AgendaSourceState.UNKNOWN
+    }
+
+    override fun serialize(encoder: Encoder, value: AgendaSourceState) {
+        encoder.encodeString(value.wire)
+    }
+}
+
+@Serializable
+data class AgendaSourceStatus(
+    val state: AgendaSourceState = AgendaSourceState.ERROR,
+    val canRead: Boolean = false,
+    val canWrite: Boolean = false,
+    val retryable: Boolean = true,
+    val message: String? = null,
+)
+
+@Serializable
+data class AgendaSources(
+    val googlecalendar: AgendaSourceStatus = AgendaSourceStatus(),
+    val googletasks: AgendaSourceStatus = AgendaSourceStatus(),
+)
+
+@Serializable
+data class AgendaCalendar(
+    val id: String,
+    val name: String = "",
+    val primary: Boolean = false,
+    val writable: Boolean = false,
+    val owned: Boolean = false,
+)
+
+@Serializable
+data class AgendaEvent(
+    val id: String,
+    val title: String = "",
+    val allDay: Boolean = false,
+    val start: String = "",
+    val end: String = "",
+    val timeZone: String? = null,
+    val startMs: Double = 0.0,
+    val endMs: Double = 0.0,
+    val location: String? = null,
+    val calendarId: String = "primary",
+    val calendarName: String? = null,
+    val status: String = "confirmed",
+)
+
+@Serializable
+data class AgendaTaskList(
+    val id: String,
+    val title: String = "Tasks",
+)
+
+@Serializable
+data class AgendaTask(
+    val id: String,
+    val listId: String = "@default",
+    val title: String = "",
+    val notes: String? = null,
+    val due: String? = null,
+    val dueDate: String? = null,
+    val status: String = "needsAction",
+    val completed: String? = null,
+) {
+    val isCompleted: Boolean get() = status == "completed"
+}
+
+@Serializable
+data class AgendaResponse(
+    val timeZone: String = "UTC",
+    val from: String = "",
+    val to: String = "",
+    val sources: AgendaSources = AgendaSources(),
+    val calendars: List<AgendaCalendar> = emptyList(),
+    val events: List<AgendaEvent> = emptyList(),
+    val taskLists: List<AgendaTaskList> = emptyList(),
+    val tasks: List<AgendaTask> = emptyList(),
+    val truncatedSources: List<String> = emptyList(),
+)
+
+@Serializable
+data class AgendaEventInput(
+    val title: String,
+    val date: String,
+    val allDay: Boolean = false,
+    val start: String? = null,
+    val end: String? = null,
+    val endDate: String? = null,
+    val timeZone: String? = null,
+    val location: String? = null,
+    val calendarId: String? = null,
+)
+
+@Serializable
+data class AgendaTaskInput(
+    val title: String,
+    val dueDate: String? = null,
+    val notes: String? = null,
+    val listId: String? = null,
+)
+
+@Serializable
+data class AgendaEventResponse(val event: AgendaEvent)
+
+@Serializable
+data class AgendaTaskResponse(val task: AgendaTask)
 
 @Serializable
 data class EngineUsageLimit(

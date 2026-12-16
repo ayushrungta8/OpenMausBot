@@ -72,11 +72,18 @@ class VoiceSectionWiringTest {
             "speech back on."
 
     /**
-     * The engine picker rides above the branch, so its label leads every
-     * sequence. The collapsed field reports no text for the selected engine;
-     * the row is there, and which engine it holds is the picker's business.
+     * The engine picker rides above the branch, so its label and selected value
+     * lead every sequence.
      */
-    private val engine = listOf("Voice engine")
+    private fun engine(provider: String?): List<String> {
+        val label = when (provider) {
+            "fish" -> "Fish Audio"
+            "system" -> "Built-in Mac voices"
+            "chatterbox" -> "Chatterbox (local)"
+            else -> "ElevenLabs"
+        }
+        return listOf("Voice engine", label)
+    }
 
     /** Everything the merged tree carries, in the order the tree carries it. */
     private fun spoken(node: SemanticsNode): List<String> = buildList {
@@ -96,7 +103,7 @@ class VoiceSectionWiringTest {
     @Test
     fun `the unconfigured section states the engine, then explains the remedy`() {
         assertEquals(
-            listOf("VOICE") + engine + listOf(elevenLabsNotice, elevenLabsFooter),
+            listOf("VOICE") + engine(null) + listOf(elevenLabsNotice, elevenLabsFooter),
             sectionFor(ConfigStatus(tts = ConfigFlag(configured = false))),
             "the short state stands in for the picker; the remedy is the footer under it",
         )
@@ -105,7 +112,7 @@ class VoiceSectionWiringTest {
     @Test
     fun `a section that can speak draws the picker under the ready footer`() {
         assertEquals(
-            listOf("VOICE") + engine + listOf(pickerSlot, readyFooter),
+            listOf("VOICE") + engine(null) + listOf(pickerSlot, readyFooter),
             sectionFor(ConfigStatus(tts = ConfigFlag(configured = true, voice = "shared-voice"))),
         )
     }
@@ -114,7 +121,7 @@ class VoiceSectionWiringTest {
     fun `the built-in provider's section names no brand in either slot`() {
         val drawn = sectionFor(ConfigStatus(tts = ConfigFlag(configured = false, provider = "system")))
 
-        assertEquals(listOf("VOICE") + engine + listOf(systemNotice, systemFooter), drawn)
+        assertEquals(listOf("VOICE") + engine("system") + listOf(systemNotice, systemFooter), drawn)
         drawn.forEach { line ->
             assertEquals(false, line.contains("ElevenLabs"), "no brand reaches the screen: $line")
         }
@@ -123,7 +130,7 @@ class VoiceSectionWiringTest {
     @Test
     fun `the built-in provider keeps the picker and the shared footer when it can speak`() {
         assertEquals(
-            listOf("VOICE") + engine + listOf(pickerSlot, readyFooter),
+            listOf("VOICE") + engine("system") + listOf(pickerSlot, readyFooter),
             sectionFor(
                 ConfigStatus(tts = ConfigFlag(configured = true, voice = "Albert", provider = "system")),
             ),
@@ -133,7 +140,7 @@ class VoiceSectionWiringTest {
     @Test
     fun `the chatterbox section offers the switch that repairs it`() {
         assertEquals(
-            listOf("VOICE") + engine + listOf(chatterboxNotice, chatterboxFooter),
+            listOf("VOICE") + engine("chatterbox") + listOf(chatterboxNotice, chatterboxFooter),
             sectionFor(ConfigStatus(tts = ConfigFlag(configured = false, provider = "chatterbox"))),
             "an engine whose credential is missing is exactly when switching engines matters",
         )

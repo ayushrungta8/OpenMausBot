@@ -4,10 +4,8 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,20 +13,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -45,9 +34,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.openmausbot.companion.R
 import com.openmausbot.companion.core.ConnectedAppsRules
 import com.openmausbot.companion.core.ConnectorAccount
 import com.openmausbot.companion.core.ConnectorCard
@@ -63,7 +54,7 @@ import kotlinx.coroutines.launch
  * desktop owns provider credentials and revocation, and the paired phone only
  * starts an authorization flow and reports the inventory it was given.
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ConnectedAppsScreen(onBack: () -> Unit) {
     val environment = LocalCompanion.current
@@ -77,6 +68,7 @@ fun ConnectedAppsScreen(onBack: () -> Unit) {
     // Activity is recreated on one, and the catalog behind them is re-fetched.
     var query by rememberSaveable { mutableStateOf("") }
     var connectedOnly by rememberSaveable { mutableStateOf(false) }
+    var showingFilters by rememberSaveable { mutableStateOf(false) }
     var loading by remember { mutableStateOf(true) }
     var refreshing by remember { mutableStateOf(false) }
     var aliasTarget by rememberSaveable(stateSaver = AliasTargetSaver) {
@@ -140,48 +132,70 @@ fun ConnectedAppsScreen(onBack: () -> Unit) {
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        SettingsHeader("Connected Apps", onBack) {
-            ChromeButton(
-                icon = Icons.Filled.Refresh,
-                contentDescription = if (refreshing) "Refreshing" else "Refresh",
-                enabled = !refreshing,
-                size = 32.dp,
-                onClick = { scope.launch { refresh(showProgress = true) } },
-            )
+    SettingsStudioPage {
+        StudioHeader(title = "Connected apps", onBack = onBack) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SettingsStudioIconButton(
+                    icon = R.drawable.ic_home_search,
+                    contentDescription = if (showingFilters) "Hide app search" else "Search apps",
+                    onClick = {
+                        if (showingFilters) {
+                            query = ""
+                            connectedOnly = false
+                        }
+                        showingFilters = !showingFilters
+                    },
+                )
+                SettingsStudioIconButton(
+                    icon = R.drawable.visual_settings_refresh,
+                    contentDescription = if (refreshing) "Refreshing" else "Refresh",
+                    enabled = !refreshing,
+                    onClick = { scope.launch { refresh(showProgress = true) } },
+                )
+            }
         }
-        HorizontalDivider()
 
         // The same gesture the roster uses for the same question (RosterScreen.kt:167),
         // and iOS's `.refreshable` (ConnectedAppsView.swift:89).
         PullToRefreshBox(
             isRefreshing = refreshing,
             onRefresh = { scope.launch { refresh(showProgress = true) } },
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxWidth().weight(1f),
         ) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(
+                    start = SettingsStudioGutter,
+                    end = SettingsStudioGutter,
+                    top = 4.dp,
+                    bottom = 24.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                item(key = "app-filters") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = query,
-                            onValueChange = { query = it },
-                            placeholder = { Text("Search apps") },
-                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                            singleLine = true,
-                            shape = SettingsFieldShape,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        if (statuses != null) {
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilterChip(selected = !connectedOnly, onClick = { connectedOnly = false }, label = { Text("All apps") })
-                                FilterChip(
-                                    selected = connectedOnly,
-                                    onClick = { connectedOnly = true },
-                                    label = { Text("Connected · ${statuses.values.count { it.connected }}") },
+                if (showingFilters) {
+                    item(key = "app-filters") {
+                        Column(
+                            modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            SettingsStudioField(
+                                value = query,
+                                onValueChange = { query = it },
+                                placeholder = "Search apps",
+                                leadingIcon = R.drawable.ic_home_search,
+                                singleLine = true,
+                            )
+                            if (statuses != null) {
+                                SettingsStudioSegment(
+                                    options = listOf(
+                                        "All apps",
+                                        "Connected · ${statuses.values.count { it.connected }}",
+                                    ),
+                                    selectedIndex = if (connectedOnly) 1 else 0,
+                                    onSelect = { index -> connectedOnly = index == 1 },
                                 )
                             }
                         }
@@ -195,24 +209,22 @@ fun ConnectedAppsScreen(onBack: () -> Unit) {
                 }
                 if (statuses == null && !loading && !inventory.credentialStoreUnreadable && catalog?.configured == true) {
                     item(key = "inventory-unavailable") {
-                        Text("Connection status is unavailable. Refresh to try again.", color = secondaryTint)
+                        SettingsStudioFootnote("Connection status is unavailable. Refresh to try again.")
                     }
                 }
                 if (ConnectedAppsPolicy.showSetupNotice(catalog, inventory.credentialStoreUnreadable)) {
                     item(key = "setup") {
-                        Card(modifier = Modifier.fillMaxWidth()) {
-                            Column(
-                                modifier = Modifier.padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text("Connected apps need setup", fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    "Configure Composio on your computer first. Provider credentials are never returned to this phone.",
-                                    color = secondaryTint,
-                                    fontSize = 13.sp,
-                                )
-                            }
-                        }
+                        SettingsStudioNotice(
+                            title = "Connected apps need setup",
+                            text = "Configure Composio on your computer first. Provider credentials are never returned to this phone.",
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                    }
+                }
+
+                if (matches.isNotEmpty() || loading) {
+                    item(key = "workspace-label") {
+                        SettingsStudioSectionLabel("Workspace")
                     }
                 }
 
@@ -238,13 +250,21 @@ fun ConnectedAppsScreen(onBack: () -> Unit) {
                             connectedOnly -> "No apps are connected yet."
                             else -> "No apps to show."
                         }
-                        Text(message, color = secondaryTint, modifier = Modifier.padding(vertical = 8.dp))
+                        Text(
+                            text = message,
+                            color = studioPalette().sub,
+                            fontSize = 14.sp,
+                            modifier = Modifier.padding(vertical = 12.dp, horizontal = 2.dp),
+                        )
                     }
                 }
 
                 if (loading) {
                     item(key = "loading") {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp),
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
                             CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
                         }
                     }
@@ -260,13 +280,12 @@ fun ConnectedAppsScreen(onBack: () -> Unit) {
             title = { Text("Account alias") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
+                    SettingsStudioField(
                         value = alias,
-                        shape = SettingsFieldShape,
                         onValueChange = { alias = it },
-                        label = { Text("Work, Personal, Client…") },
+                        label = "Work, Personal, Client…",
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                     )
                     Text(
                         "An alias makes the account explicit when an agent uses more than one ${target.label} account.",
@@ -304,28 +323,29 @@ private val AliasTargetSaver = listSaver<AliasTarget?, String>(
 
 @Composable
 private fun CredentialStoreWarning(hasLastKnownInventory: Boolean) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                "Connection status unavailable",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.tertiary,
-            )
-            Text(
-                if (hasLastKnownInventory) {
-                    "Showing the last known connections. Restart OpenMausBot on your computer, then refresh."
-                } else {
-                    "Restart OpenMausBot on your computer, then refresh."
-                },
-                color = secondaryTint,
-                style = MaterialTheme.typography.bodySmall,
-            )
-        }
+    SettingsStudioNotice(
+        title = "Connection status unavailable",
+        text = if (hasLastKnownInventory) {
+            "Showing the last known connections. Restart OpenMausBot on your computer, then refresh."
+        } else {
+            "Restart OpenMausBot on your computer, then refresh."
+        },
+        modifier = Modifier.padding(top = 8.dp),
+    )
+}
+
+private fun connectorVisual(card: ConnectorCard): Pair<Int, StudioTone> {
+    val key = (card.slug + " " + card.label).lowercase()
+    return when {
+        "calendar" in key -> R.drawable.visual_settings_calendar to StudioTone.MINT
+        "task" in key -> R.drawable.visual_settings_circle_check to StudioTone.BLUE
+        "mail" in key || "gmail" in key -> R.drawable.visual_settings_mail to StudioTone.BLUE
+        "slack" in key || "chat" in key || "message" in key ->
+            R.drawable.ic_studio_threads to StudioTone.PINK
+        else -> R.drawable.visual_settings_layers to StudioTone.VIOLET
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ConnectorListRow(
     card: ConnectorCard,
@@ -335,60 +355,90 @@ private fun ConnectorListRow(
     onConnect: () -> Unit,
     onAddAccount: () -> Unit,
 ) {
+    val palette = studioPalette()
     val accounts = status?.accounts.orEmpty()
     val connected = status?.connected == true
     val pending = status?.pending == true
+    val connectable = hasAuthoritativeInventory && !pending && !connected && accounts.isEmpty()
+    val expandable = accounts.isNotEmpty() || connected
+    var expanded by rememberSaveable(card.slug) { mutableStateOf(false) }
+
+    val (icon, tone) = connectorVisual(card)
+    val summary = remember(card.blurb) { ConnectedAppsPolicy.summary(card.blurb) }
+    val subtitle = when {
+        pending -> "Connecting…"
+        connected -> "Connected"
+        connectable -> "Connect"
+        else -> summary.ifEmpty { null }
+    }
+    val rowClick: (() -> Unit)? = when {
+        connectable -> if (configured) onConnect else null
+        expandable -> ({ expanded = !expanded })
+        else -> null
+    }
 
     Column(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 7.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-                itemVerticalAlignment = Alignment.CenterVertically,
+        SettingsStudioRow(
+            icon = icon,
+            tone = tone,
+            title = card.label,
+            subtitle = subtitle,
+            enabled = !connectable || configured,
+            showChevron = rowClick != null,
+            onClick = rowClick,
+        )
+        if (expanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 51.dp, end = 2.dp, bottom = 10.dp, top = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    card.label,
-                    Modifier.padding(end = 12.dp),
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                when {
-                    pending -> Text("Connecting…", color = secondaryTint, style = MaterialTheme.typography.bodySmall)
-                    connected -> Text("Connected", color = successTint, style = MaterialTheme.typography.bodySmall)
-                    hasAuthoritativeInventory && accounts.isEmpty() -> FilledTonalButton(
-                        onClick = onConnect,
-                        enabled = configured,
-                        contentPadding = PaddingValues(horizontal = 12.dp),
-                    ) { Text("Connect") }
+                if (summary.isNotEmpty()) {
+                    Text(
+                        text = summary,
+                        color = palette.sub,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                    )
+                }
+                if (accounts.isNotEmpty()) {
+                    accounts.forEach { account -> ConnectorAccountRow(account) }
+                    SettingsStudioQuietButton(
+                        text = "Add another account",
+                        enabled = ConnectedAppsRules.canAddAnotherAccount(accounts),
+                        onClick = onAddAccount,
+                    )
                 }
             }
-            val summary = ConnectedAppsPolicy.summary(card.blurb)
-            if (summary.isNotEmpty()) {
-                Text(summary, color = secondaryTint, style = MaterialTheme.typography.bodySmall)
-            }
-            if (accounts.isNotEmpty()) {
-                accounts.forEach { account -> ConnectorAccountRow(account) }
-                TextButton(
-                    onClick = onAddAccount,
-                    enabled = ConnectedAppsRules.canAddAnotherAccount(accounts),
-                ) { Text("Add another account") }
-            }
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     }
 }
 
 @Composable
 private fun ConnectorAccountRow(account: ConnectorAccount) {
-    Column(modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 7.dp)) {
-        Text(account.displayName, style = MaterialTheme.typography.bodyMedium)
-        Text(ConnectedAppsPolicy.statusLabel(account.status), color = secondaryTint, style = MaterialTheme.typography.bodySmall)
+    val palette = studioPalette()
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = account.displayName,
+            color = palette.ink,
+            fontSize = 14.sp,
+            lineHeight = 19.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            text = ConnectedAppsPolicy.statusLabel(account.status),
+            color = palette.sub,
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+        )
         SelectionContainer {
-            Text(account.id, color = secondaryTint, style = MaterialTheme.typography.bodySmall)
+            Text(
+                text = account.id,
+                color = palette.sub,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+            )
         }
     }
 }
