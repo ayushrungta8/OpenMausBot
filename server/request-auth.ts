@@ -449,6 +449,12 @@ export const CLIENT_ALLOW: ReadonlyArray<{
   { methods: ["PATCH"], path: /^\/api\/bots\/[\w-]+\/agenda\/events\/[^/]+$/ },
   { methods: ["POST"], path: /^\/api\/bots\/[\w-]+\/agenda\/tasks$/ },
   { methods: ["PATCH"], path: /^\/api\/bots\/[\w-]+\/agenda\/tasks\/[^/]+$/ },
+  // The phone's own Tasks agenda, independent of any bot: the handler serves only the authenticated person's own connections.
+  { methods: ["GET"], path: /^\/api\/agenda$/ },
+  { methods: ["POST"], path: /^\/api\/agenda\/events$/ },
+  { methods: ["PATCH"], path: /^\/api\/agenda\/events\/[^/]+$/ },
+  { methods: ["POST"], path: /^\/api\/agenda\/tasks$/ },
+  { methods: ["PATCH"], path: /^\/api\/agenda\/tasks\/[^/]+$/ },
   { methods: ["PATCH"], path: /^\/api\/bots\/[\w-]+\/profile$/ },
   { methods: ["PATCH"], path: /^\/api\/bots\/[\w-]+$/ }, // display fields only: see clientBotPatchViolation
   // A Team Cloud member makes a bot of their own and deletes it while nobody else can use it: the handlers refuse every

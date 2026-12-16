@@ -15,7 +15,10 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
@@ -39,12 +42,9 @@ import com.openmausbot.companion.core.AgendaSourceStatus
 import com.openmausbot.companion.core.AgendaSources
 import com.openmausbot.companion.core.AgendaTask
 import com.openmausbot.companion.core.AgendaTaskList
-import com.openmausbot.companion.core.Bot
 import com.openmausbot.companion.core.CompanionJson
 import com.openmausbot.companion.core.Connection
-import com.openmausbot.companion.core.Fleet
 import com.openmausbot.companion.core.Frame
-import com.openmausbot.companion.core.ModelSelection
 import com.openmausbot.companion.core.Session
 import com.openmausbot.companion.core.StreamFrame
 import java.io.IOException
@@ -95,9 +95,9 @@ class TasksAgendaScreenTest {
     private val weekEnd: String = AgendaRules.addDays(weekStart, 6)!!
 
     private var agenda: (String, String) -> AgendaResponse = { from, to -> baseAgenda(from, to) }
-    private var secondAgenda: (String, String) -> AgendaResponse = { from, to -> baseAgenda(from, to) }
     private var mutation: (RecordedRequest) -> MockResponse = { MockResponse().setResponseCode(500) }
-    private var connectedAppsOpens = 0
+    private val connectedAppsOpens = mutableListOf<String>()
+    private var agendaErrorCode: Int? = null
 
     @BeforeTest
     fun startServer() {
@@ -109,19 +109,14 @@ class TasksAgendaScreenTest {
                 return when {
                     request.method == "GET" && path == "/api/config" -> json("{}")
                     request.method == "GET" && path == "/api/instances" -> json("""{"instances":[]}""")
-                    request.method == "GET" && path.startsWith("/api/bots/bot-1/agenda") -> {
+                    request.method == "GET" && path.startsWith("/api/agenda") -> {
+                        agendaErrorCode?.let { return MockResponse().setResponseCode(it) }
                         val from = request.requestUrl?.queryParameter("from") ?: today
                         val to = request.requestUrl?.queryParameter("to") ?: AgendaRules.addDays(from, 6)!!
                         val response = agenda(from, to)
                         json(CompanionJson.encodeToString(AgendaResponse.serializer(), response))
                     }
-                    request.method == "GET" && path.startsWith("/api/bots/bot-2/agenda") -> {
-                        val from = request.requestUrl?.queryParameter("from") ?: today
-                        val to = request.requestUrl?.queryParameter("to") ?: AgendaRules.addDays(from, 6)!!
-                        val response = secondAgenda(from, to)
-                        json(CompanionJson.encodeToString(AgendaResponse.serializer(), response))
-                    }
-                    path.startsWith("/api/bots/bot-1/agenda/") || path.startsWith("/api/bots/bot-2/agenda/") -> mutation(request)
+                    path.startsWith("/api/agenda/") -> mutation(request)
                     else -> MockResponse().setResponseCode(404)
                 }
             }
@@ -148,7 +143,7 @@ class TasksAgendaScreenTest {
         compose.onNodeWithText("Holiday").assertIsDisplayed()
         compose.onNodeWithText("All day").assertIsDisplayed()
         compose.onNodeWithText("Evening review").assertIsDisplayed()
-        compose.onNodeWithText("Room 2").assertIsDisplayed()
+        compose.onNodeWithText("Primary · Room 2").assertIsDisplayed()
         compose.onNodeWithText("20:00").assertIsDisplayed()
         compose.onNodeWithText("21:00").assertIsDisplayed()
         compose.onNodeWithText("Today").assertDoesNotExist()
@@ -233,7 +228,7 @@ class TasksAgendaScreenTest {
     }
 
     @Test
-    fun `read-only and disconnected sources explain themselves and route to Connected Apps`() {
+    fun `read-only and disconnected sources connect without bot wording`() {
         agenda = { from, to ->
             baseAgenda(from, to).copy(
                 sources = AgendaSources(
@@ -257,24 +252,24 @@ class TasksAgendaScreenTest {
             )
         }
         mount()
-        waitForText("Read-only · Google Calendar")
-        compose.onNodeWithText("Read-only · Google Calendar").performClick()
-        waitForText("Google Calendar is read-only")
-        compose.onNodeWithText(AgendaRules.READ_ONLY_FOOTER, substring = true).assertIsDisplayed()
-        scrollToNode(hasText("Google Tasks needs connection"))
-        compose.onNodeWithText("Connect Google Tasks on the computer to see it here.").assertIsDisplayed()
+        waitForText("No events")
+        waitForText("Read-only")
+        compose.onAllNodesWithText("Read-only · Google Calendar").assertCountEquals(0)
+        compose.onAllNodesWithText("Google Calendar is read-only for this bot.").assertCountEquals(0)
+        compose.onAllNodesWithText("Connected Apps").assertCountEquals(0)
+        compose.onAllNodesWithText("bot", substring = true, ignoreCase = true).assertCountEquals(0)
+        scrollToNode(hasContentDescription("Connect Google Tasks"))
+        compose.onNodeWithContentDescription("Connect Google Tasks").assertIsDisplayed().performClick()
+        assertEquals(listOf("Google Tasks"), connectedAppsOpens)
 
-        compose.onAllNodesWithText("Connected Apps")[0].performClick()
-        assertEquals(1, connectedAppsOpens)
-
-        val before = requests.count { it.method == "GET" && it.path?.startsWith("/api/bots/bot-1/agenda") == true }
-        compose.onNodeWithText("Retry").performClick()
+        val before = requests.count { it.method == "GET" && it.path?.startsWith("/api/agenda") == true }
+        compose.onNodeWithContentDescription("Refresh tasks").performClick()
         compose.waitUntil(5_000) {
-            requests.count { it.method == "GET" && it.path?.startsWith("/api/bots/bot-1/agenda") == true } > before
+            requests.count { it.method == "GET" && it.path?.startsWith("/api/agenda") == true } > before
         }
-        assertTrue(requests.any { it.method == "GET" && it.path?.startsWith("/api/bots/bot-1/agenda") == true })
+        assertTrue(requests.any { it.method == "GET" && it.path?.startsWith("/api/agenda") == true })
+        assertTrue(requests.none { it.path?.startsWith("/api/bots/") == true })
     }
-
     @Test
     fun `read-only calendar and tasks still show their rows and open read-only details`() {
         agenda = { from, to ->
@@ -299,28 +294,26 @@ class TasksAgendaScreenTest {
         }
         mount()
         waitForText("Holiday")
-        waitForText("Read-only · 2 sources")
-        compose.onNodeWithText("Read-only · 2 sources").performClick()
-        waitForText("Google Calendar is read-only")
-        compose.onNodeWithText("Google Calendar is read-only").assertIsDisplayed()
+        waitForText("Read-only")
+        compose.onAllNodesWithText("All lists").assertCountEquals(0)
+        compose.onAllNodesWithText("bot", substring = true, ignoreCase = true).assertCountEquals(0)
         compose.onNodeWithText("Holiday").assertIsDisplayed()
         compose.onAllNodesWithText("Add event").assertCountEquals(0)
         compose.onAllNodesWithContentDescription("Edit Holiday").assertCountEquals(0)
 
         compose.onNodeWithText("Holiday").performClick()
-        waitForText("Event details")
-        compose.onNode(
-            hasText("Holiday") and SemanticsMatcher.expectValue(SemanticsProperties.Disabled, Unit),
-        ).assertIsDisplayed()
+        waitForNode(hasText("Holiday") and hasAnyAncestor(isDialog()))
+        val holiday = baseAgenda(today, weekEnd).events.first { it.id == "e-holiday" }
+        compose.onNode(hasText("Read-only") and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        compose.onNode(hasText("Holiday") and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        compose.onNodeWithText(AgendaRules.eventDetailWhen(holiday, serverZone)).assertIsDisplayed()
+        compose.onNode(hasText("Home") and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        compose.onAllNodes(hasSetTextAction()).assertCountEquals(0)
         compose.onAllNodesWithText("Save").assertCountEquals(0)
         compose.onAllNodesWithText("Cancel").assertCountEquals(0)
-        compose.onNodeWithText("Close").performClick()
-        waitForAbsent("Event details")
+        compose.onNodeWithContentDescription("Close").performClick()
+        waitForNoDialog()
 
-        scrollToNode(hasText("Google Tasks is read-only"))
-        compose.onNodeWithText("Google Tasks is read-only").assertIsDisplayed()
-        scrollToNode(hasText("All lists"))
-        compose.onNodeWithText("All lists").assertIsDisplayed()
         scrollToNode(hasText("Send report"))
         compose.onNodeWithText("Send report").assertIsDisplayed()
         compose.onAllNodesWithText("Before noon").assertCountEquals(0)
@@ -332,6 +325,7 @@ class TasksAgendaScreenTest {
         compose.onNodeWithText("Send report").performClick()
         waitForText("Task details")
         compose.onNodeWithText("Before noon").assertIsDisplayed()
+        compose.onNodeWithText("Google Tasks is read-only.").assertIsDisplayed()
         compose.onAllNodesWithText("Edit").assertCountEquals(0)
         compose.onAllNodesWithText("Complete").assertCountEquals(0)
         compose.onNodeWithText("Close").performClick()
@@ -347,7 +341,60 @@ class TasksAgendaScreenTest {
         waitForAbsent("Task details")
         assertTrue(requests.none { it.method == "PATCH" || it.method == "POST" || it.method == "DELETE" })
     }
-
+    @Test
+    fun `read-only timed event details show one date range and hide missing metadata`() {
+        val zone = ZoneId.of(serverZone)
+        val start = todayDate.atTime(9, 0).atZone(zone).toOffsetDateTime()
+        val end = start.plusHours(1)
+        val email = "owner@example.com"
+        val event = AgendaEvent(
+            id = "e-readonly-timed",
+            title = "Focus block",
+            allDay = false,
+            start = start.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME),
+            end = end.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME),
+            timeZone = serverZone,
+            startMs = start.toInstant().toEpochMilli().toDouble(),
+            endMs = end.toInstant().toEpochMilli().toDouble(),
+            location = null,
+            calendarId = "primary",
+            calendarName = email,
+        )
+        agenda = { from, to ->
+            baseAgenda(from, to).copy(
+                sources = AgendaSources(
+                    googlecalendar = AgendaSourceStatus(
+                        state = AgendaSourceState.READ_ONLY,
+                        canRead = true,
+                        canWrite = false,
+                        retryable = false,
+                        message = "Google Calendar is read-only for this bot.",
+                    ),
+                    googletasks = AgendaSourceStatus(state = AgendaSourceState.UNAVAILABLE),
+                ),
+                events = listOf(event),
+                tasks = emptyList(),
+                taskLists = emptyList(),
+            )
+        }
+        mount()
+        waitForText("Focus block")
+        compose.onNodeWithText("Focus block").performClick()
+        waitForNode(hasText("Focus block") and hasAnyAncestor(isDialog()))
+        compose.onNode(hasText("Read-only") and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        compose.onNode(hasText("Focus block") and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        compose.onNodeWithText(AgendaRules.eventDetailWhen(event, serverZone)).assertIsDisplayed()
+        compose.onNodeWithText("2026-12-16").assertDoesNotExist()
+        compose.onAllNodesWithText("Location").assertCountEquals(0)
+        compose.onAllNodesWithText(email).assertCountEquals(0)
+        compose.onNodeWithText(AgendaRules.shortTimeZone(serverZone) + " time").assertIsDisplayed()
+        compose.onAllNodesWithText("Title").assertCountEquals(0)
+        compose.onAllNodesWithText("End date").assertCountEquals(0)
+        compose.onAllNodesWithText("Save").assertCountEquals(0)
+        compose.onAllNodes(hasSetTextAction()).assertCountEquals(0)
+        compose.onNodeWithContentDescription("Close").performClick()
+        waitForNoDialog()
+    }
     @Test
     fun `unavailable and failing sources retry and recover`() {
         var recovered = false
@@ -370,14 +417,35 @@ class TasksAgendaScreenTest {
             )
         }
         mount()
-        waitForText("Google Calendar is unavailable")
-        compose.onNodeWithText("Google Calendar is off for this bot.").assertIsDisplayed()
+        waitForText("Google Calendar")
+        compose.onNodeWithText("See your events here.").assertIsDisplayed()
+        compose.onAllNodesWithText("Google Calendar is unavailable").assertCountEquals(0)
+        compose.onAllNodesWithText("Google Calendar is off for this bot.").assertCountEquals(0)
         scrollToNode(hasText("Couldn’t load Google Tasks"))
-        compose.onNodeWithText("Tasks did not answer.").assertIsDisplayed()
+        compose.onNodeWithText("Try again in a moment.").assertIsDisplayed()
+        compose.onAllNodesWithText("Tasks did not answer.").assertCountEquals(0)
+        compose.onAllNodesWithText("bot", substring = true, ignoreCase = true).assertCountEquals(0)
         recovered = true
-        compose.onAllNodesWithText("Retry")[0].performClick()
+        compose.onNodeWithText("Retry").performClick()
         waitForText("Holiday")
         compose.onNodeWithText("Couldn’t load Google Tasks").assertDoesNotExist()
+    }
+    @Test
+    fun `an old server asks for an update without falling back to a bot`() {
+        agendaErrorCode = 404
+        mount()
+        waitForText("Update MausBot on your computer to see your personal calendar and tasks.")
+        assertFalse(requests.any { it.path.orEmpty().matches(Regex("/api/bots/.+/agenda.*")) })
+    }
+
+    @Test
+    fun `loss of agenda access removes cached personal data`() {
+        mount()
+        waitForText("Holiday")
+        agendaErrorCode = 403
+        compose.onNodeWithContentDescription("Refresh tasks").performClick()
+        waitForText("This phone doesn’t have access to your personal calendar and tasks. Check your pairing on the computer.")
+        compose.onNodeWithText("Holiday").assertDoesNotExist()
     }
 
     @Test
@@ -387,14 +455,14 @@ class TasksAgendaScreenTest {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 requests.add(request)
                 return when {
-                    request.path?.startsWith("/api/bots/bot-1/agenda") == true && request.method == "GET" && first -> {
+                    request.path?.startsWith("/api/agenda") == true && request.method == "GET" && first -> {
                         first = false
                         MockResponse().setResponseCode(503).setHeader("Content-Type", "application/json")
                             .setBody("""{"error":"unavailable"}""")
                     }
                     request.method == "GET" && request.path == "/api/config" -> json("{}")
                     request.method == "GET" && request.path == "/api/instances" -> json("""{"instances":[]}""")
-                    request.method == "GET" && request.path?.startsWith("/api/bots/bot-1/agenda") == true -> {
+                    request.method == "GET" && request.path?.startsWith("/api/agenda") == true -> {
                         val from = request.requestUrl?.queryParameter("from") ?: today
                         val to = request.requestUrl?.queryParameter("to") ?: AgendaRules.addDays(from, 6)!!
                         json(CompanionJson.encodeToString(AgendaResponse.serializer(), baseAgenda(from, to)))
@@ -419,7 +487,7 @@ class TasksAgendaScreenTest {
                 return when {
                     request.method == "GET" && request.path == "/api/config" -> json("{}")
                     request.method == "GET" && request.path == "/api/instances" -> json("""{"instances":[]}""")
-                    request.method == "GET" && request.path?.startsWith("/api/bots/bot-1/agenda") == true ->
+                    request.method == "GET" && request.path?.startsWith("/api/agenda") == true ->
                         MockResponse().setResponseCode(503)
                     else -> MockResponse().setResponseCode(404)
                 }
@@ -440,45 +508,77 @@ class TasksAgendaScreenTest {
     }
 
     @Test
-    fun `source filter and task list filter narrow the visible sections`() {
+    fun `calendars and task lists filter independently with three calendars and three lists`() {
+        agenda = { from, to -> multiAgenda(from, to) }
         mount()
         waitForText("Holiday")
-        scrollToNode(hasText("Send report"))
-        compose.onNodeWithText("Send report").assertIsDisplayed()
+        waitForText("Work sync")
+        waitForText("Family dinner")
 
-        chooseSources("Calendar only")
-        waitForText("Holiday")
-        compose.onNodeWithText("Google Tasks").assertDoesNotExist()
-        compose.onAllNodesWithText("Send report").assertCountEquals(0)
-        compose.onNodeWithText("Holiday").assertIsDisplayed()
-
-        chooseSources("Tasks only")
-        waitForText("Google Tasks")
-        compose.onNodeWithText("Google Calendar").assertDoesNotExist()
-        compose.onAllNodesWithText("Holiday").assertCountEquals(0)
-        scrollToNode(hasText("Send report"))
-        compose.onNodeWithText("Send report").assertIsDisplayed()
-
-        chooseSources("All sources")
-        waitForText("Google Calendar")
-        compose.onNodeWithText("Holiday").assertIsDisplayed()
-
-        scrollToNode(hasText("All lists"))
-        compose.onNodeWithText("All lists").performClick()
-        compose.waitUntil(5_000) {
-            compose.onAllNodesWithText("Work").fetchSemanticsNodes().isNotEmpty()
+        openCalendarsAndLists()
+        waitForText("Calendars")
+        waitForText("Task lists")
+        listOf("Primary", "Work", "Family", "My Tasks", "Projects", "Errands").forEach { label ->
+            waitForText(label)
+            compose.onNode(sheetChoiceRow(label)).assertIsDisplayed().assertIsOn()
         }
-        compose.onNode(
-            hasText("Work") and SemanticsMatcher.keyNotDefined(SemanticsProperties.Role),
-        ).performClick()
-        waitForText("Design review")
-        compose.onNodeWithText("1 left").assertIsDisplayed()
-        compose.onAllNodesWithText("Send report").assertCountEquals(0)
-        compose.onAllNodesWithText("Inbox sweep").assertCountEquals(0)
+        compose.onNode(sheetChoiceRow("Work")).performClick()
+        compose.onNode(sheetChoiceRow("Work")).assertIsOff()
+        compose.onNode(sheetChoiceRow("Projects")).performClick()
+        compose.onNode(sheetChoiceRow("Projects")).assertIsOff()
+        compose.onNode(sheetChoiceRow("Primary")).assertIsOn()
+        compose.onNode(sheetChoiceRow("My Tasks")).assertIsOn()
+        closeCalendarsAndLists()
+
+        waitForAbsent("Work sync")
+        compose.onNodeWithText("Holiday").assertIsDisplayed()
+        compose.onNodeWithText("Family dinner").assertIsDisplayed()
+        scrollToNode(hasText("2 left"))
+        compose.onNodeWithText("2 left").assertIsDisplayed()
+        compose.onNodeWithText("Send report").assertIsDisplayed()
+        scrollToNode(hasText("Buy milk"))
+        compose.onNodeWithText("Buy milk").assertIsDisplayed()
+        compose.onAllNodesWithText("Design review").assertCountEquals(0)
+        compose.onAllNodesWithText("All lists").assertCountEquals(0)
+        compose.onAllNodesWithText("bot", substring = true, ignoreCase = true).assertCountEquals(0)
     }
 
     @Test
-    fun `empty agenda shows empty calendar and tasks with no count`() {
+    fun `chosen calendars and task lists persist when returning to tasks`() {
+        agenda = { from, to -> multiAgenda(from, to) }
+        var showTasks by mutableStateOf(true)
+        mount(content = {
+            if (showTasks) {
+                TasksAgendaScreen(
+                    onBack = null,
+                    onOpenConnectedApps = { connectedAppsOpens += it },
+                )
+            } else {
+                Text("Away")
+            }
+        })
+        waitForText("Holiday")
+        openCalendarsAndLists()
+        compose.onNode(sheetChoiceRow("Work")).performClick()
+        compose.onNode(sheetChoiceRow("Projects")).performClick()
+        closeCalendarsAndLists()
+        waitForAbsent("Work sync")
+
+        compose.runOnIdle { showTasks = false }
+        waitForText("Away")
+        compose.runOnIdle { showTasks = true }
+        waitForText("Holiday")
+        compose.onAllNodesWithText("Work sync").assertCountEquals(0)
+        openCalendarsAndLists()
+        compose.onNode(sheetChoiceRow("Work")).assertIsOff()
+        compose.onNode(sheetChoiceRow("Projects")).assertIsOff()
+        compose.onNode(sheetChoiceRow("Family")).assertIsOn()
+        closeCalendarsAndLists()
+        scrollToNode(hasText("2 left"))
+        compose.onNodeWithText("2 left").assertIsDisplayed()
+    }
+    @Test
+    fun `empty agenda distinguishes missing calendars and lists from empty days`() {
         agenda = { from, to ->
             baseAgenda(from, to).copy(
                 calendars = emptyList(),
@@ -488,14 +588,70 @@ class TasksAgendaScreenTest {
             )
         }
         mount()
-        waitForText("No events")
-        compose.onNodeWithText(AgendaRules.NO_EVENTS_DESCRIPTION).assertIsDisplayed()
-        scrollToNode(hasText("No tasks"))
-        compose.onNodeWithText(AgendaRules.NO_TASKS_DESCRIPTION).assertIsDisplayed()
+        waitForText(AgendaRules.NO_CALENDARS_TITLE)
+        compose.onNodeWithText(AgendaRules.NO_CALENDARS_DESCRIPTION).assertIsDisplayed()
+        compose.onAllNodesWithText(AgendaRules.NO_EVENTS_TITLE).assertCountEquals(0)
+        scrollToNode(hasText(AgendaRules.NO_TASK_LISTS_TITLE))
+        compose.onNodeWithText(AgendaRules.NO_TASK_LISTS_DESCRIPTION).assertIsDisplayed()
+        compose.onAllNodesWithText(AgendaRules.NO_TASKS_TITLE).assertCountEquals(0)
         compose.onAllNodesWithText("All done").assertCountEquals(0)
         compose.onAllNodesWithText("0 left").assertCountEquals(0)
     }
 
+    @Test
+    fun `hiding every calendar and list shows distinct selected empty states`() {
+        agenda = { from, to -> multiAgenda(from, to) }
+        mount()
+        waitForText("Holiday")
+        openCalendarsAndLists()
+        listOf("Primary", "Work", "Family", "My Tasks", "Projects", "Errands").forEach { label ->
+            compose.onNode(sheetChoiceRow(label)).performClick()
+            compose.onNode(sheetChoiceRow(label)).assertIsOff()
+        }
+        closeCalendarsAndLists()
+        waitForText(AgendaRules.NO_CALENDARS_SELECTED_TITLE)
+        compose.onNodeWithText(AgendaRules.NO_CALENDARS_SELECTED_DESCRIPTION).assertIsDisplayed()
+        compose.onAllNodesWithText(AgendaRules.NO_EVENTS_TITLE).assertCountEquals(0)
+        scrollToNode(hasText(AgendaRules.NO_TASK_LISTS_SELECTED_TITLE))
+        compose.onNodeWithText(AgendaRules.NO_TASK_LISTS_SELECTED_DESCRIPTION).assertIsDisplayed()
+        compose.onAllNodesWithText(AgendaRules.NO_TASKS_TITLE).assertCountEquals(0)
+        compose.onAllNodesWithText("2 left").assertCountEquals(0)
+    }
+
+    @Test
+    fun `missing services each offer a Connect action`() {
+        agenda = { from, to ->
+            baseAgenda(from, to).copy(
+                sources = AgendaSources(
+                    googlecalendar = AgendaSourceStatus(
+                        state = AgendaSourceState.NEEDS_CONNECTION,
+                        canRead = false,
+                        canWrite = false,
+                    ),
+                    googletasks = AgendaSourceStatus(
+                        state = AgendaSourceState.NOT_CONFIGURED,
+                        canRead = false,
+                        canWrite = false,
+                    ),
+                ),
+                events = emptyList(),
+                tasks = emptyList(),
+            )
+        }
+        mount()
+        waitForText("Google Calendar")
+        waitForText("Google Tasks")
+        scrollToNode(hasContentDescription("Connect Google Calendar"))
+        compose.onNodeWithContentDescription("Connect Google Calendar").performClick()
+        scrollToNode(hasContentDescription("Connect Google Tasks"))
+        compose.onNodeWithContentDescription("Connect Google Tasks").performClick()
+        assertEquals(listOf("Google Calendar", "Google Tasks"), connectedAppsOpens)
+        compose.onAllNodesWithText(AgendaRules.NO_EVENTS_TITLE).assertCountEquals(0)
+        compose.onAllNodesWithText(AgendaRules.NO_TASKS_TITLE).assertCountEquals(0)
+        compose.onAllNodesWithText(AgendaRules.NO_CALENDARS_TITLE).assertCountEquals(0)
+        compose.onAllNodesWithText(AgendaRules.NO_TASK_LISTS_TITLE).assertCountEquals(0)
+        compose.onAllNodesWithText("bot", substring = true, ignoreCase = true).assertCountEquals(0)
+    }
     @Test
     fun `task completion failure offers Retry and reopen sends the task back`() {
         val onlyTask = task(id = "t-1", title = "Send report", dueDate = today, notes = "Before noon")
@@ -508,7 +664,7 @@ class TasksAgendaScreenTest {
         }
         var patches = 0
         mutation = { request ->
-            if (request.method == "PATCH" && request.path == "/api/bots/bot-1/agenda/tasks/t-1") {
+            if (request.method == "PATCH" && request.path == "/api/agenda/tasks/t-1") {
                 patches += 1
                 when (patches) {
                     1 -> errorResponse(502, "Tasks did not answer.", "error", "googletasks", retryable = true)
@@ -539,7 +695,7 @@ class TasksAgendaScreenTest {
         compose.onNodeWithText("1 left").assertIsDisplayed()
 
         val bodies = requests.filter {
-            it.method == "PATCH" && it.path == "/api/bots/bot-1/agenda/tasks/t-1"
+            it.method == "PATCH" && it.path == "/api/agenda/tasks/t-1"
         }.map { body(it) }
         assertEquals(3, bodies.size)
         assertEquals(JsonPrimitive("@default"), bodies[0].getValue("listId"))
@@ -559,7 +715,7 @@ class TasksAgendaScreenTest {
             )
         }
         mutation = { request ->
-            if (request.method == "PATCH" && request.path == "/api/bots/bot-1/agenda/tasks/t-1") {
+            if (request.method == "PATCH" && request.path == "/api/agenda/tasks/t-1") {
                 val updated = onlyTask.copy(title = "Send final report")
                 json(CompanionJson.encodeToString(com.openmausbot.companion.core.AgendaTaskResponse.serializer(), com.openmausbot.companion.core.AgendaTaskResponse(updated)))
             } else MockResponse().setResponseCode(404)
@@ -582,7 +738,7 @@ class TasksAgendaScreenTest {
         waitForAbsent("Edit task")
 
         val patch = body(
-            requests.single { it.method == "PATCH" && it.path == "/api/bots/bot-1/agenda/tasks/t-1" },
+            requests.single { it.method == "PATCH" && it.path == "/api/agenda/tasks/t-1" },
         )
         assertEquals(JsonPrimitive("Send final report"), patch.getValue("title"))
         assertEquals(JsonPrimitive(today), patch.getValue("dueDate"))
@@ -601,7 +757,7 @@ class TasksAgendaScreenTest {
         }
         var posts = 0
         mutation = { request ->
-            if (request.method == "POST" && request.path == "/api/bots/bot-1/agenda/tasks") {
+            if (request.method == "POST" && request.path == "/api/agenda/tasks") {
                 posts += 1
                 if (posts == 1) {
                     errorResponse(502, "Tasks did not answer.", "error", "googletasks", retryable = true)
@@ -642,7 +798,7 @@ class TasksAgendaScreenTest {
         waitForAbsent("New task")
         compose.onNodeWithText("1 left").assertIsDisplayed()
 
-        val bodies = requests.filter { it.method == "POST" && it.path == "/api/bots/bot-1/agenda/tasks" }
+        val bodies = requests.filter { it.method == "POST" && it.path == "/api/agenda/tasks" }
             .map { body(it) }
         assertEquals(2, bodies.size)
         val expected: Map<String, kotlinx.serialization.json.JsonElement> = mapOf(
@@ -667,7 +823,7 @@ class TasksAgendaScreenTest {
         }
         var posts = 0
         mutation = { request ->
-            if (request.method == "POST" && request.path == "/api/bots/bot-1/agenda/events") {
+            if (request.method == "POST" && request.path == "/api/agenda/events") {
                 posts += 1
                 if (posts == 1) {
                     errorResponse(503, "Calendar did not answer.", "error", "googlecalendar", retryable = true)
@@ -722,9 +878,9 @@ class TasksAgendaScreenTest {
         compose.onNodeWithText("Retry").performScrollTo().performClick()
         waitForText("Dentist")
         waitForAbsent("New event")
-        compose.onNodeWithText("Clinic").assertIsDisplayed()
+        compose.onNodeWithText("Primary · Clinic").assertIsDisplayed()
 
-        val bodies = requests.filter { it.method == "POST" && it.path == "/api/bots/bot-1/agenda/events" }
+        val bodies = requests.filter { it.method == "POST" && it.path == "/api/agenda/events" }
             .map { body(it) }
         assertEquals(2, bodies.size)
         val event = bodies[0]
@@ -751,7 +907,7 @@ class TasksAgendaScreenTest {
             )
         }
         mutation = { request ->
-            if (request.method == "POST" && request.path == "/api/bots/bot-1/agenda/events") {
+            if (request.method == "POST" && request.path == "/api/agenda/events") {
                 val saved = AgendaEvent(
                     id = "e-all-day",
                     title = "Company holiday",
@@ -779,7 +935,7 @@ class TasksAgendaScreenTest {
         waitForAbsent("New event")
         compose.onNodeWithText("All day").assertIsDisplayed()
 
-        val event = body(requests.single { it.method == "POST" && it.path == "/api/bots/bot-1/agenda/events" })
+        val event = body(requests.single { it.method == "POST" && it.path == "/api/agenda/events" })
         assertEquals(JsonPrimitive("Company holiday"), event.getValue("title"))
         assertEquals(JsonPrimitive(today), event.getValue("date"))
         assertEquals(JsonPrimitive(true), event.getValue("allDay"))
@@ -800,7 +956,7 @@ class TasksAgendaScreenTest {
             )
         }
         mutation = { request ->
-            if (request.method == "PATCH" && request.path == "/api/bots/bot-1/agenda/events/e-evening") {
+            if (request.method == "PATCH" && request.path == "/api/agenda/events/e-evening") {
                 val saved = original.copy(title = "Evening review updated")
                 json(
                     """{"event":${CompanionJson.encodeToString(AgendaEvent.serializer(), saved)}}""",
@@ -819,7 +975,7 @@ class TasksAgendaScreenTest {
         waitForText("Evening review updated")
 
         val patch = body(
-            requests.single { it.method == "PATCH" && it.path == "/api/bots/bot-1/agenda/events/e-evening" },
+            requests.single { it.method == "PATCH" && it.path == "/api/agenda/events/e-evening" },
         )
         assertEquals(JsonPrimitive("Evening review updated"), patch.getValue("title"))
         assertEquals(JsonPrimitive(today), patch.getValue("date"))
@@ -841,7 +997,7 @@ class TasksAgendaScreenTest {
             )
         }
         mutation = { request ->
-            if (request.method == "POST" && request.path == "/api/bots/bot-1/agenda/events") {
+            if (request.method == "POST" && request.path == "/api/agenda/events") {
                 val start = todayDate.atTime(22, 0).atZone(ZoneId.of(serverZone)).toOffsetDateTime()
                 val end = todayDate.plusDays(1).atTime(2, 0).atZone(ZoneId.of(serverZone)).toOffsetDateTime()
                 val saved = AgendaEvent(
@@ -879,7 +1035,7 @@ class TasksAgendaScreenTest {
         waitForText("Red eye")
         waitForAbsent("New event")
 
-        val event = body(requests.single { it.method == "POST" && it.path == "/api/bots/bot-1/agenda/events" })
+        val event = body(requests.single { it.method == "POST" && it.path == "/api/agenda/events" })
         assertEquals(JsonPrimitive("Red eye"), event.getValue("title"))
         assertEquals(JsonPrimitive(today), event.getValue("date"))
         assertEquals(JsonPrimitive(tomorrow), event.getValue("endDate"))
@@ -893,14 +1049,12 @@ class TasksAgendaScreenTest {
     }
 
     @Test
-    fun `truncated sources show a brief notice while still listing items`() {
+    fun `truncated sources stay quiet while still listing items`() {
         agenda = { from, to -> baseAgenda(from, to).copy(truncatedSources = listOf("googlecalendar")) }
         mount()
         waitForText("Holiday")
-        scrollToNode(hasText(AgendaRules.TRUNCATED_NOTICE))
-        compose.onNodeWithText(AgendaRules.TRUNCATED_NOTICE).assertIsDisplayed()
+        compose.onAllNodesWithText("Some items were not shown", substring = true).assertCountEquals(0)
     }
-
     @Test
     fun `editing an undated task keeps it undated when saving notes`() {
         val onlyTask = task(id = "t-4", title = "Inbox sweep", dueDate = null)
@@ -912,7 +1066,7 @@ class TasksAgendaScreenTest {
             )
         }
         mutation = { request ->
-            if (request.method == "PATCH" && request.path == "/api/bots/bot-1/agenda/tasks/t-4") {
+            if (request.method == "PATCH" && request.path == "/api/agenda/tasks/t-4") {
                 val updated = onlyTask.copy(notes = "Call bank")
                 json(
                     """{"task":${CompanionJson.encodeToString(AgendaTask.serializer(), updated)}}""",
@@ -935,7 +1089,7 @@ class TasksAgendaScreenTest {
         waitForAbsent("Edit task")
 
         val patch = body(
-            requests.single { it.method == "PATCH" && it.path == "/api/bots/bot-1/agenda/tasks/t-4" },
+            requests.single { it.method == "PATCH" && it.path == "/api/agenda/tasks/t-4" },
         )
         assertEquals(JsonPrimitive("Inbox sweep"), patch.getValue("title"))
         assertEquals(JsonPrimitive("Call bank"), patch.getValue("notes"))
@@ -953,7 +1107,7 @@ class TasksAgendaScreenTest {
             )
         }
         mutation = { request ->
-            if (request.method == "PATCH" && request.path == "/api/bots/bot-1/agenda/tasks/t-1") {
+            if (request.method == "PATCH" && request.path == "/api/agenda/tasks/t-1") {
                 val updated = onlyTask.copy(dueDate = null, due = null)
                 json(
                     """{"task":${CompanionJson.encodeToString(AgendaTask.serializer(), updated)}}""",
@@ -972,7 +1126,7 @@ class TasksAgendaScreenTest {
         waitForAbsent("Edit task")
 
         val patch = body(
-            requests.single { it.method == "PATCH" && it.path == "/api/bots/bot-1/agenda/tasks/t-1" },
+            requests.single { it.method == "PATCH" && it.path == "/api/agenda/tasks/t-1" },
         )
         assertEquals(JsonPrimitive("Send report"), patch.getValue("title"))
         assertTrue("dueDate" in patch)
@@ -989,7 +1143,7 @@ class TasksAgendaScreenTest {
             )
         }
         mutation = { request ->
-            if (request.method == "POST" && request.path == "/api/bots/bot-1/agenda/tasks") {
+            if (request.method == "POST" && request.path == "/api/agenda/tasks") {
                 val created = task(id = "t-new", title = "Undated task", dueDate = null)
                 json(
                     """{"task":${CompanionJson.encodeToString(AgendaTask.serializer(), created)}}""",
@@ -1010,28 +1164,25 @@ class TasksAgendaScreenTest {
         waitForText("Undated task")
         waitForAbsent("New task")
 
-        val created = body(requests.single { it.method == "POST" && it.path == "/api/bots/bot-1/agenda/tasks" })
+        val created = body(requests.single { it.method == "POST" && it.path == "/api/agenda/tasks" })
         assertEquals(JsonPrimitive("Undated task"), created.getValue("title"))
         assertFalse("dueDate" in created)
     }
 
     @Test
-    fun `completion finishing after switching bots does not update the other bot`() {
-        val botOneTask = task(id = "t-1", title = "Send report", dueDate = today)
-        val botTwoTask = task(id = "t-1", title = "Bot two task", dueDate = today)
+    fun `hiding a task list keeps a pending completion when it returns`() {
+        val workTask = task(id = "t-1", title = "Send report", dueDate = today, listId = "work")
+        val homeTask = task(id = "t-2", title = "Book flight", dueDate = today)
         agenda = { from, to ->
-            baseAgenda(from, to).copy(events = emptyList(), tasks = listOf(botOneTask))
-        }
-        secondAgenda = { from, to ->
             baseAgenda(from, to).copy(
                 events = emptyList(),
-                taskLists = listOf(AgendaTaskList("@default", "My Tasks")),
-                tasks = listOf(botTwoTask),
+                taskLists = listOf(AgendaTaskList("work", "Projects"), AgendaTaskList("@default", "My Tasks")),
+                tasks = listOf(workTask, homeTask),
             )
         }
         mutation = { request ->
-            if (request.method == "PATCH" && request.path == "/api/bots/bot-1/agenda/tasks/t-1") {
-                val saved = botOneTask.copy(status = "completed", completed = "2026-12-15T12:00:00.000Z")
+            if (request.method == "PATCH" && request.path == "/api/agenda/tasks/t-1") {
+                val saved = workTask.copy(status = "completed", completed = "2026-12-15T12:00:00.000Z")
                 json(
                     """{"task":${CompanionJson.encodeToString(AgendaTask.serializer(), saved)}}""",
                 ).setBodyDelay(600, TimeUnit.MILLISECONDS)
@@ -1042,53 +1193,43 @@ class TasksAgendaScreenTest {
         scrollToNode(hasContentDescription("Complete Send report"))
         compose.onNodeWithContentDescription("Complete Send report").performClick()
         waitForNode(hasText("Saving…"))
-        switchBot("Editor")
-        waitForText("Bot two task")
+        openCalendarsAndLists()
+        compose.onNode(sheetChoiceRow("Projects")).performClick()
+        compose.onNode(sheetChoiceRow("Projects")).assertIsOff()
+        closeCalendarsAndLists()
         TimeUnit.MILLISECONDS.sleep(900)
         compose.waitForIdle()
-        waitForNode(hasContentDescription("Complete Bot two task"))
-        compose.onNodeWithText("Bot two task").assertIsDisplayed()
-        compose.onAllNodesWithText("Send report").assertCountEquals(0)
-        compose.onAllNodesWithContentDescription("Reopen Bot two task").assertCountEquals(0)
-        compose.onAllNodesWithContentDescription("Reopen Send report").assertCountEquals(0)
-        assertTrue(requests.any { it.method == "PATCH" && it.path == "/api/bots/bot-1/agenda/tasks/t-1" })
+        openCalendarsAndLists()
+        compose.onNode(sheetChoiceRow("Projects")).performClick()
+        compose.onNode(sheetChoiceRow("Projects")).assertIsOn()
+        closeCalendarsAndLists()
+        scrollToNode(hasContentDescription("Reopen Send report"))
+        compose.onNode(hasContentDescription("Reopen Send report")).assertIsDisplayed()
+        compose.onNodeWithText("Send report").assertIsDisplayed()
+        compose.onAllNodesWithContentDescription("Complete Send report").assertCountEquals(0)
+        assertTrue(requests.any { it.method == "PATCH" && it.path == "/api/agenda/tasks/t-1" })
     }
-
     @Test
-    fun `another bot's task can be toggled while the first bot's completion is pending`() {
-        val botOneTask = task(id = "t-1", title = "Send report", dueDate = today)
-        val botTwoTask = task(id = "t-1", title = "Bot two task", dueDate = today)
-        val botOneDone = java.util.concurrent.atomic.AtomicBoolean(false)
+    fun `another list's task can be toggled while the first completion is pending`() {
+        val workTask = task(id = "t-1", title = "Send report", dueDate = today, listId = "work")
+        val homeTask = task(id = "t-2", title = "Book flight", dueDate = today)
         agenda = { from, to ->
             baseAgenda(from, to).copy(
                 events = emptyList(),
-                tasks = listOf(
-                    if (botOneDone.get()) {
-                        botOneTask.copy(status = "completed", completed = "2026-12-15T12:00:00.000Z")
-                    } else {
-                        botOneTask
-                    },
-                ),
-            )
-        }
-        secondAgenda = { from, to ->
-            baseAgenda(from, to).copy(
-                events = emptyList(),
-                taskLists = listOf(AgendaTaskList("@default", "My Tasks")),
-                tasks = listOf(botTwoTask),
+                taskLists = listOf(AgendaTaskList("work", "Projects"), AgendaTaskList("@default", "My Tasks")),
+                tasks = listOf(workTask, homeTask),
             )
         }
         mutation = { request ->
             when {
-                request.method == "PATCH" && request.path == "/api/bots/bot-1/agenda/tasks/t-1" -> {
-                    botOneDone.set(true)
-                    val saved = botOneTask.copy(status = "completed", completed = "2026-12-15T12:00:00.000Z")
+                request.method == "PATCH" && request.path == "/api/agenda/tasks/t-1" -> {
+                    val saved = workTask.copy(status = "completed", completed = "2026-12-15T12:00:00.000Z")
                     json(
                         """{"task":${CompanionJson.encodeToString(AgendaTask.serializer(), saved)}}""",
                     ).setBodyDelay(600, TimeUnit.MILLISECONDS)
                 }
-                request.method == "PATCH" && request.path == "/api/bots/bot-2/agenda/tasks/t-1" -> {
-                    val saved = botTwoTask.copy(status = "completed", completed = "2026-12-15T12:05:00.000Z")
+                request.method == "PATCH" && request.path == "/api/agenda/tasks/t-2" -> {
+                    val saved = homeTask.copy(status = "completed", completed = "2026-12-15T12:05:00.000Z")
                     json(
                         """{"task":${CompanionJson.encodeToString(AgendaTask.serializer(), saved)}}""",
                     )
@@ -1101,26 +1242,17 @@ class TasksAgendaScreenTest {
         scrollToNode(hasContentDescription("Complete Send report"))
         compose.onNodeWithContentDescription("Complete Send report").performClick()
         waitForNode(hasText("Saving…"))
-        switchBot("Editor")
-        waitForText("Bot two task")
-        scrollToNode(hasContentDescription("Complete Bot two task"))
-        compose.onNodeWithContentDescription("Complete Bot two task").performClick()
-        waitForNode(hasContentDescription("Reopen Bot two task"))
+        scrollToNode(hasContentDescription("Complete Book flight"))
+        compose.onNodeWithContentDescription("Complete Book flight").performClick()
+        waitForNode(hasContentDescription("Reopen Book flight"))
         TimeUnit.MILLISECONDS.sleep(900)
         compose.waitForIdle()
-        waitForNode(hasContentDescription("Reopen Bot two task"))
-        compose.onAllNodesWithContentDescription("Complete Bot two task").assertCountEquals(0)
-        compose.onAllNodesWithText("Send report").assertCountEquals(0)
-
-        switchBot("Scout")
-        waitForText("Send report")
         waitForNode(hasContentDescription("Reopen Send report"))
         compose.onAllNodesWithContentDescription("Complete Send report").assertCountEquals(0)
-        compose.onAllNodesWithText("Bot two task").assertCountEquals(0)
-        assertTrue(requests.any { it.method == "PATCH" && it.path == "/api/bots/bot-1/agenda/tasks/t-1" })
-        assertTrue(requests.any { it.method == "PATCH" && it.path == "/api/bots/bot-2/agenda/tasks/t-1" })
+        compose.onAllNodesWithContentDescription("Complete Book flight").assertCountEquals(0)
+        assertTrue(requests.any { it.method == "PATCH" && it.path == "/api/agenda/tasks/t-1" })
+        assertTrue(requests.any { it.method == "PATCH" && it.path == "/api/agenda/tasks/t-2" })
     }
-
     @Test
     fun `by date and all open filter tasks while completed tasks stay on their date`() {
         mount()
@@ -1144,15 +1276,16 @@ class TasksAgendaScreenTest {
         compose.onAllNodesWithText("Book flight").assertCountEquals(0)
         compose.onAllNodesWithText("Before noon").assertCountEquals(0)
 
-        scrollToNode(hasText("All lists"))
-        compose.onNodeWithText("All lists").performClick()
-        waitForText("Work")
-        compose.onNode(
-            hasText("Work") and SemanticsMatcher.keyNotDefined(SemanticsProperties.Role),
-        ).performClick()
+        openCalendarsAndLists()
+        compose.onNode(sheetChoiceRow("My Tasks")).performClick()
+        compose.onNode(sheetChoiceRow("My Tasks")).assertIsOff()
+        compose.onNode(sheetChoiceRow("Work")).assertIsOn()
+        closeCalendarsAndLists()
+        scrollToNode(hasText("Design review"))
         waitForText("Design review")
         compose.onNodeWithText("1 left").assertIsDisplayed()
         compose.onAllNodesWithText("Inbox sweep").assertCountEquals(0)
+        compose.onAllNodesWithText("All lists").assertCountEquals(0)
 
         scrollToNode(hasText("By date"))
         compose.onNodeWithText("By date").performClick()
@@ -1160,7 +1293,6 @@ class TasksAgendaScreenTest {
         compose.onNodeWithText("1 left").assertIsDisplayed()
         compose.onAllNodesWithText("Inbox sweep").assertCountEquals(0)
     }
-
     @Test
     fun `event rows hide raw account emails and show a concise timezone`() {
         val email = "owner@example.com"
@@ -1188,8 +1320,8 @@ class TasksAgendaScreenTest {
         waitForText("Email event")
         waitForText("Meet event")
         compose.onAllNodesWithText(email).assertCountEquals(0)
-        compose.onNodeWithText("Google Meet").assertIsDisplayed()
-        assertTrue(compose.onAllNodesWithText("Google Calendar").fetchSemanticsNodes().size >= 2)
+        compose.onNodeWithText("Primary · Google Meet").assertIsDisplayed()
+        compose.onNodeWithText("Primary").assertIsDisplayed()
         compose.onNodeWithText("Los Angeles").assertIsDisplayed()
         compose.onAllNodesWithText("Times use $serverZone").assertCountEquals(0)
     }
@@ -1217,44 +1349,103 @@ class TasksAgendaScreenTest {
     }
 
     @Test
-    fun `selected bot survives leaving and returning to tasks`() {
-        val editorTask = task(id = "t-9", title = "Editor task", dueDate = today)
-        secondAgenda = { from, to ->
+    fun `date picker and sheet close without refreshing tasks`() {
+        mount()
+        waitForText("Holiday")
+        compose.onAllNodesWithContentDescription("Choose date").assertCountEquals(0)
+        val heading = plannerDateHeading(todayDate, today)
+        compose.onNodeWithText(heading).performClick()
+        waitForText("OK")
+        compose.onNodeWithText("Cancel").performClick()
+        waitForAbsent("OK")
+        openCalendarsAndLists()
+        compose.onAllNodesWithText("Done").assertCountEquals(1)
+        closeCalendarsAndLists()
+    }
+    @Test
+    fun `date heading opens the date picker and refresh lives on Tasks`() {
+        mount()
+        waitForText("Holiday")
+        compose.onAllNodesWithContentDescription("Choose date").assertCountEquals(0)
+        val heading = plannerDateHeading(todayDate, today)
+        compose.onNodeWithText(heading).performClick()
+        waitForText("OK")
+        compose.onNodeWithText("Cancel").performClick()
+        waitForAbsent("OK")
+
+        openCalendarsAndLists()
+        compose.onNodeWithText("Done").performClick()
+        waitForAbsent("Calendars and lists")
+
+        val before = requests.count { it.method == "GET" && it.path?.startsWith("/api/agenda") == true }
+        compose.onNodeWithContentDescription("Refresh tasks").performClick()
+        compose.waitUntil(5_000) {
+            requests.count { it.method == "GET" && it.path?.startsWith("/api/agenda") == true } > before
+        }
+    }
+    @Test
+    fun `calendars and lists sheet groups choices and removes old filter wording`() {
+        mount()
+        waitForText("Holiday")
+        compose.onAllNodesWithContentDescription("Calendar and task sources").assertCountEquals(0)
+        openCalendarsAndLists()
+        compose.onNodeWithText("Calendars").assertIsDisplayed()
+        compose.onNodeWithText("Task lists").assertIsDisplayed()
+        compose.onNode(sheetChoiceRow("Primary")).assertIsDisplayed()
+        compose.onNode(sheetChoiceRow("Work")).assertIsDisplayed()
+        compose.onNode(sheetChoiceRow("My Tasks")).assertIsDisplayed()
+        compose.onNode(sheetChoiceRow("Primary")).assertIsOn()
+        compose.onNode(sheetChoiceRow("Work")).assertIsOn()
+        compose.onNode(sheetChoiceRow("My Tasks")).assertIsOn()
+        listOf("Filters", "Both", "Calendar only", "Tasks only", "Connected through", "All lists", "Show").forEach { old ->
+            compose.onAllNodesWithText(old).assertCountEquals(0)
+        }
+        compose.onAllNodesWithText("bot", substring = true, ignoreCase = true).assertCountEquals(0)
+        compose.waitForIdle()
+        assertTrue(requests.none { it.path?.startsWith("/api/bots/") == true })
+        closeCalendarsAndLists()
+    }
+    @Test
+    fun `sheet uses real calendar and list names and hides account emails`() {
+        val email = "owner@example.com"
+        agenda = { from, to ->
             baseAgenda(from, to).copy(
-                events = emptyList(),
-                taskLists = listOf(AgendaTaskList("@default", "My Tasks")),
-                tasks = listOf(editorTask),
+                calendars = listOf(
+                    AgendaCalendar("primary", email, primary = true, writable = true, owned = true),
+                    AgendaCalendar("work", "Work ($email)", writable = true, owned = true),
+                    AgendaCalendar("family", "Family", writable = true, owned = true),
+                ),
+                events = baseAgenda(from, to).events + AgendaEvent(
+                    id = "e-email",
+                    title = "Email event",
+                    allDay = true,
+                    start = today,
+                    end = tomorrow,
+                    calendarId = "primary",
+                    calendarName = email,
+                ),
+                taskLists = listOf(
+                    AgendaTaskList("@default", email),
+                    AgendaTaskList("work", "Projects ($email)"),
+                    AgendaTaskList("errands", "Errands"),
+                ),
             )
         }
-        var showTasks by mutableStateOf(true)
-        mount(content = {
-            if (showTasks) {
-                TasksAgendaScreen(
-                    onBack = null,
-                    onOpenConnectedApps = { connectedAppsOpens += 1 },
-                )
-            } else {
-                Text("Away")
-            }
-        })
+        mount()
         waitForText("Holiday")
-        switchBot("Editor")
-        waitForText("Bot: Editor")
-        scrollToNode(hasText("Editor task"))
-        compose.onNodeWithText("Editor task").assertIsDisplayed()
-
-        compose.runOnIdle { showTasks = false }
-        waitForText("Away")
-        compose.runOnIdle { showTasks = true }
-        waitForText("Bot: Editor")
-        scrollToNode(hasText("Editor task"))
-        compose.onNodeWithText("Editor task").assertIsDisplayed()
-
-        switchBot("Scout")
-        waitForText("Holiday")
-        compose.onNodeWithText("Bot: Scout").assertIsDisplayed()
+        waitForText("Email event")
+        compose.onAllNodesWithText(email, substring = true).assertCountEquals(0)
+        openCalendarsAndLists()
+        listOf("Primary", "Work", "Family", "Tasks", "Projects", "Errands").forEach { label ->
+            waitForText(label)
+            compose.onNode(sheetChoiceRow(label)).assertIsDisplayed().assertIsOn()
+        }
+        compose.onAllNodesWithText(email, substring = true).assertCountEquals(0)
+        compose.onAllNodesWithText("Work ($email)").assertCountEquals(0)
+        compose.onAllNodesWithText("Projects ($email)").assertCountEquals(0)
+        closeCalendarsAndLists()
+        compose.onAllNodesWithText(email, substring = true).assertCountEquals(0)
     }
-
     private fun mount(
         events: (Int) -> Flow<StreamFrame> = {
             flow {
@@ -1265,44 +1456,27 @@ class TasksAgendaScreenTest {
         content: @Composable () -> Unit = {
             TasksAgendaScreen(
                 onBack = null,
-                onOpenConnectedApps = { connectedAppsOpens += 1 },
+                onOpenConnectedApps = { connectedAppsOpens += it },
             )
         },
     ) {
-        val bots = listOf(
-            bot("bot-1", "Scout"),
-            bot("bot-2", "Editor"),
-        )
         scene = WiringScene(
             connection = Connection(id = "agenda-fixture", name = "Offline fixture", host = "127.0.0.1", port = server.port),
-            fleet = Fleet(bots, emptyList()),
             events = events,
         )
         compose.setContent {
             CompositionLocalProvider(LocalCompanion provides scene.environment) {
                 CompanionTheme(darkTheme = false) {
-                    val state by scene.session.state.collectAsState()
-                    if (state.bot("bot-1") != null) content()
+                    content()
                 }
             }
         }
         compose.runOnIdle { scene.session.connect() }
-        compose.waitUntil(5_000) { scene.session.state.value.bot("bot-1") != null }
+        compose.waitUntil(5_000) {
+            scene.streamStarts.get() >= 1 && scene.session.connection.value != null
+        }
         compose.waitForIdle()
     }
-
-    private fun bot(id: String, name: String) = Bot(
-        id = id,
-        threadId = "thread-$id",
-        name = name,
-        title = "research",
-        description = "",
-        notifications = true,
-        color = "green",
-        unread = false,
-        modelSelection = ModelSelection("instance-1", "model-1"),
-        createdAt = 0.0,
-    )
 
     private fun baseAgenda(from: String, to: String) = AgendaResponse(
         timeZone = serverZone,
@@ -1363,6 +1537,51 @@ class TasksAgendaScreenTest {
         ),
     )
 
+    private fun multiAgenda(from: String, to: String): AgendaResponse {
+        val base = baseAgenda(from, to)
+        return base.copy(
+            calendars = base.calendars + listOf(
+                AgendaCalendar(id = "work", name = "Work", writable = true, owned = true),
+                AgendaCalendar(id = "family", name = "Family", writable = true, owned = true),
+            ),
+            events = base.events + listOf(
+                AgendaEvent(
+                    id = "e-work",
+                    title = "Work sync",
+                    allDay = true,
+                    start = today,
+                    end = tomorrow,
+                    location = "Office",
+                    calendarId = "work",
+                    calendarName = "Work",
+                ),
+                AgendaEvent(
+                    id = "e-family",
+                    title = "Family dinner",
+                    allDay = true,
+                    start = today,
+                    end = tomorrow,
+                    location = "Kitchen",
+                    calendarId = "family",
+                    calendarName = "Family",
+                ),
+            ),
+            taskLists = listOf(
+                AgendaTaskList("@default", "My Tasks"),
+                AgendaTaskList("work", "Projects"),
+                AgendaTaskList("errands", "Errands"),
+            ),
+            tasks = listOf(
+                task("t-1", "Send report", dueDate = today, notes = "Before noon"),
+                task("t-2", "Book flight", dueDate = today, status = "completed"),
+                task("t-3", "Design review", dueDate = today, listId = "work"),
+                task("t-4", "Inbox sweep", dueDate = null),
+                task("t-5", "Future task", dueDate = tomorrow),
+                task("t-6", "Buy milk", dueDate = today, listId = "errands"),
+            ),
+        )
+    }
+
     private fun timedEvent(): AgendaEvent {
         val start = todayDate.atTime(LocalTime.of(20, 0)).atZone(ZoneId.of(serverZone)).toOffsetDateTime()
         val end = start.plusHours(1)
@@ -1400,19 +1619,18 @@ class TasksAgendaScreenTest {
 
     private fun successTaskMutation(): MockResponse = MockResponse().setResponseCode(404)
 
-    private fun chooseSources(label: String) {
-        compose.onNodeWithContentDescription("Calendar and task sources").performClick()
-        waitForText("Filters")
-        compose.onNodeWithText(label).performClick()
-        compose.waitForIdle()
+    private fun openCalendarsAndLists() {
+        compose.onNodeWithContentDescription(AgendaRules.SHEET_TITLE).performClick()
+        waitForText(AgendaRules.SHEET_TITLE)
     }
 
-    private fun switchBot(name: String) {
-        compose.onNodeWithContentDescription("Calendar and task sources").performClick()
-        waitForText("Filters")
-        compose.onNodeWithText("Bot: $name").performClick()
-        compose.waitForIdle()
+    private fun closeCalendarsAndLists() {
+        compose.onNodeWithText("Done").performClick()
+        waitForAbsent(AgendaRules.SHEET_TITLE)
     }
+
+    private fun sheetChoiceRow(label: String): SemanticsMatcher =
+        hasText(label) and isToggleable()
 
     private fun waitForText(text: String) {
         compose.waitUntil(5_000) {
@@ -1429,6 +1647,12 @@ class TasksAgendaScreenTest {
     private fun waitForNode(matcher: SemanticsMatcher) {
         compose.waitUntil(5_000) {
             compose.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    private fun waitForNoDialog() {
+        compose.waitUntil(5_000) {
+            compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty()
         }
     }
 

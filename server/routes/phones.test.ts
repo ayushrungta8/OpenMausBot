@@ -86,6 +86,7 @@ describe("phone routes", () => {
     const put = await call("PUT", "/api/phones/self", registration, fromPhone("d1"));
     expect(put.status).toBe(200);
     expect(put.body.phone.key).toBe("companion:d1");
+    expect(put.body.locationChats).toBe(true);
     expect((await call("GET", "/api/phones/self", undefined, fromPhone("d1"))).body.phone.key).toBe("companion:d1");
     const list = await call("GET", "/api/phones");
     expect(list.status).toBe(200);

@@ -23,6 +23,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -97,13 +98,14 @@ class PhoneLocationTest {
             location.setProviderEnabled(LocationManager.NETWORK_PROVIDER, true)
             location.setLastKnownLocation(LocationManager.NETWORK_PROVIDER, fix(LocationManager.NETWORK_PROVIDER, 0))
             fun json(body: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(body)
-            server.enqueue(json("{}"))
-            server.enqueue(json("""{"job":{"id":"fixture-job","tool":"PHONE_GET_LOCATION","expiresAt":1,"remainingMs":20000}}"""))
+            server.enqueue(json("""{"phone":{"key":"session:fixture"},"locationChats":true}"""))
+            server.enqueue(json("""{"job":{"id":"fixture-job","tool":"PHONE_GET_LOCATION","expiresAt":1,"remainingMs":20000,"locationChat":{"phoneKey":"session:fixture","threadId":"thread-1","messageId":"message-1","sendId":"send-1"}}}"""))
             server.enqueue(json("""{"active":true}"""))
             server.enqueue(json("{}"))
 
             val owner = TestOwner()
             val sharing = PhoneLocation(app, session, backgroundScope, owner.lifecycle)
+            sharing.setActiveChat("thread-1")
             owner.registry.currentState = Lifecycle.State.STARTED
             sharing.enable(connection.id)
             try {
@@ -118,6 +120,110 @@ class PhoneLocationTest {
                 assertTrue(result.contains(""""ok":true"""), result)
                 assertTrue(result.contains(""""latitude":10.0"""), result)
                 assertEquals(Session.Status.Connecting, session.status.value)
+            } finally {
+                owner.registry.currentState = Lifecycle.State.DESTROYED
+            }
+        }
+    }
+
+    @Test
+    fun `location jobs without a matching active chat binding fail closed`() = runTest {
+        MockWebServer().use { server ->
+            server.start()
+            val app = RuntimeEnvironment.getApplication()
+            shadowOf(app).grantPermissions(Manifest.permission.ACCESS_COARSE_LOCATION)
+            location.setProviderEnabled(LocationManager.NETWORK_PROVIDER, true)
+            location.setLastKnownLocation(LocationManager.NETWORK_PROVIDER, fix(LocationManager.NETWORK_PROVIDER, 0))
+            fun json(body: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(body)
+            server.enqueue(json("""{"phone":{"key":"session:fixture"},"locationChats":true}"""))
+            server.enqueue(json("""{"job":{"id":"no-binding","tool":"PHONE_GET_LOCATION","expiresAt":1,"remainingMs":20000}}"""))
+            server.enqueue(json("""{"active":true}"""))
+            server.enqueue(json("{}"))
+            val connection = requireNotNull(Connection.parse(server.url("/").toString()))
+            val session = session(
+                FakeStream(), RecordingSink(), store(connection), tokens(TokenStore.ReadResult.Found("fixture-token")),
+            )
+            session.awaitRestored()
+            val owner = TestOwner()
+            val sharing = PhoneLocation(app, session, backgroundScope, owner.lifecycle)
+            sharing.setActiveChat("thread-1")
+            owner.registry.currentState = Lifecycle.State.STARTED
+            sharing.enable(connection.id)
+            try {
+                val paths = List(4) { withContext(Dispatchers.IO) { server.takeRequest(5, TimeUnit.SECONDS) } }
+                val result = requireNotNull(paths.last()).body.readUtf8()
+                assertTrue(result.contains(""""ok":false"""), result)
+                assertTrue(result.contains(""""code":"denied""""), result)
+                assertFalse(result.contains("latitude"), result)
+            } finally {
+                owner.registry.currentState = Lifecycle.State.DESTROYED
+            }
+        }
+    }
+
+    @Test
+    fun `a bound location job is refused outside its active chat and for another phone`() = runTest {
+        val bound = """{"phoneKey":"session:fixture","threadId":"thread-1","messageId":"message-1","sendId":"send-1"}"""
+        val otherPhone = """{"phoneKey":"session:other","threadId":"thread-1","messageId":"message-1","sendId":"send-1"}"""
+        for ((binding, activeChat, code) in listOf(
+            Triple(bound, null, "foreground_required"),
+            Triple(bound, "thread-2", "foreground_required"),
+            Triple(otherPhone, "thread-1", "denied"),
+        )) {
+            MockWebServer().use { server ->
+                server.start()
+                val app = RuntimeEnvironment.getApplication()
+                shadowOf(app).grantPermissions(Manifest.permission.ACCESS_COARSE_LOCATION)
+                location.setProviderEnabled(LocationManager.NETWORK_PROVIDER, true)
+                location.setLastKnownLocation(LocationManager.NETWORK_PROVIDER, fix(LocationManager.NETWORK_PROVIDER, 0))
+                fun json(body: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(body)
+                server.enqueue(json("""{"phone":{"key":"session:fixture"},"locationChats":true}"""))
+                server.enqueue(json("""{"job":{"id":"bound","tool":"PHONE_GET_LOCATION","expiresAt":1,"remainingMs":20000,"locationChat":$binding}}"""))
+                server.enqueue(json("""{"active":true}"""))
+                server.enqueue(json("{}"))
+                val connection = requireNotNull(Connection.parse(server.url("/").toString()))
+                val session = session(
+                    FakeStream(), RecordingSink(), store(connection), tokens(TokenStore.ReadResult.Found("fixture-token")),
+                )
+                session.awaitRestored()
+                val owner = TestOwner()
+                val sharing = PhoneLocation(app, session, backgroundScope, owner.lifecycle)
+                if (activeChat != null) sharing.setActiveChat(activeChat)
+                owner.registry.currentState = Lifecycle.State.STARTED
+                sharing.enable(connection.id)
+                try {
+                    val paths = List(4) { withContext(Dispatchers.IO) { server.takeRequest(5, TimeUnit.SECONDS) } }
+                    val result = requireNotNull(paths.last()).body.readUtf8()
+                    assertTrue(result.contains(""""ok":false"""), result)
+                    assertTrue(result.contains(""""code":"$code""""), result)
+                    assertFalse(result.contains("latitude"), result)
+                } finally {
+                    owner.registry.currentState = Lifecycle.State.DESTROYED
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a server without chat-bound location registration is not reported ready`() = runTest {
+        MockWebServer().use { server ->
+            server.start()
+            val app = RuntimeEnvironment.getApplication()
+            shadowOf(app).grantPermissions(Manifest.permission.ACCESS_COARSE_LOCATION)
+            fun json(body: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(body)
+            server.enqueue(json("""{"phone":{"key":"session:fixture"}}"""))
+            val connection = requireNotNull(Connection.parse(server.url("/").toString()))
+            val session = session(
+                FakeStream(), RecordingSink(), store(connection), tokens(TokenStore.ReadResult.Found("fixture-token")),
+            )
+            session.awaitRestored()
+            val owner = TestOwner()
+            val sharing = PhoneLocation(app, session, backgroundScope, owner.lifecycle)
+            owner.registry.currentState = Lifecycle.State.STARTED
+            sharing.enable(connection.id)
+            try {
+                val availability = sharing.availability.first { it is PhoneLocation.Availability.Failed }
+                assertTrue((availability as PhoneLocation.Availability.Failed).message.contains("does not support"), availability.message)
             } finally {
                 owner.registry.currentState = Lifecycle.State.DESTROYED
             }

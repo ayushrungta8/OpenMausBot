@@ -1,7 +1,9 @@
 package com.openmausbot.companion.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -9,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -29,6 +32,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.openmausbot.companion.R
+import com.openmausbot.companion.core.AgendaCalendar
 import com.openmausbot.companion.core.AgendaEvent
 import com.openmausbot.companion.core.Routine
 import java.time.LocalDate
@@ -52,6 +56,33 @@ internal fun StudioPalette.plannerToneBackground(tone: StudioTone): Color = when
     StudioTone.BLUE -> sky
     StudioTone.MINT -> foam
     StudioTone.ORANGE -> peach
+}
+
+private fun agendaAccent(tone: StudioTone): Color = when (tone) {
+    StudioTone.VIOLET -> Color(0xFFB197FF)
+    StudioTone.PINK -> Color(0xFFFF79B4)
+    StudioTone.BLUE -> Color(0xFF63B5FF)
+    StudioTone.MINT -> Color(0xFF44D7B0)
+    StudioTone.ORANGE -> Color(0xFFFFAC54)
+}
+
+@Composable
+internal fun AgendaSourceMark(tone: StudioTone, icon: Int? = null) {
+    if (icon == null) {
+        Box(Modifier.size(10.dp).background(agendaAccent(tone), CircleShape))
+        return
+    }
+    Box(
+        modifier = Modifier.size(32.dp).background(agendaAccent(tone), RoundedCornerShape(11.dp)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painter = painterResource(icon),
+            contentDescription = null,
+            tint = StudioCanvasDark,
+            modifier = Modifier.size(19.dp),
+        )
+    }
 }
 
 @Composable
@@ -171,13 +202,10 @@ internal fun plannerEventTime(event: AgendaEvent, serverTimeZone: String): Plann
     return PlannerEventTime(start, end)
 }
 
-private val EMAIL_ADDRESS = Regex("[^\\s@]+@[^\\s@]+\\.[^\\s@]+")
-
-internal fun plannerEventSubtitle(event: AgendaEvent): String {
-    val location = event.location?.trim().orEmpty()
-    if (location.isNotEmpty()) return location
-    val calendar = event.calendarName?.trim().orEmpty()
-    return calendar.takeIf { it.isNotEmpty() && !EMAIL_ADDRESS.containsMatchIn(it) } ?: "Google Calendar"
+internal fun plannerEventSubtitle(event: AgendaEvent, calendar: AgendaCalendar? = null): String {
+    val name = calendar?.let(AgendaRules::calendarDisplayName) ?: AgendaRules.eventCalendarLabel(event)
+    val location = AgendaRules.eventLocation(event)
+    return listOfNotNull(name, location).distinct().joinToString(" · ").ifEmpty { "Google Calendar" }
 }
 
 internal fun plannerEventIcon(event: AgendaEvent): Int {

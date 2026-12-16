@@ -32,6 +32,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -81,6 +82,13 @@ open class OpenMausApp : Application() {
         private set
     val chatPreferences by lazy { ChatPreferences(this) }
     internal val refreshedToken = MutableStateFlow<String?>(null)
+    private val pushPermission = MutableStateFlow(false)
+    private val _registeredPushPairing = MutableStateFlow<String?>(null)
+    internal val registeredPushPairing = _registeredPushPairing.asStateFlow()
+
+    internal fun refreshPushPermission() {
+        pushPermission.value = notifications.canPost()
+    }
     lateinit var alwaysOn: AlwaysOnPreferences
         private set
 
@@ -149,17 +157,25 @@ open class OpenMausApp : Application() {
         startPushRegistration()
     }
 
+    private data class PushRegistration(
+        val pairingId: String?,
+        val token: String?,
+        val previews: Boolean,
+        val allowed: Boolean,
+    )
+
     private fun startPushRegistration() {
         if (FirebaseApp.getApps(this).isEmpty()) return
         val firebase = FirebaseMessaging.getInstance()
+        refreshPushPermission()
         appScope.launch {
             ProcessLifecycleOwner.get().lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 combine(
-                    session.connection, session.status, refreshedToken, chatPreferences.pushReplyPreviews,
-                ) { connection, status, token, previews ->
-                    Triple(connection?.id?.takeIf { status == Session.Status.Live }, token, previews)
-                }.collectLatest { (pairingId, token, previews) ->
-                    if (pairingId != null) syncPushRegistration(firebase, pairingId, token, previews)
+                    session.connection, session.status, refreshedToken, chatPreferences.pushReplyPreviews, pushPermission,
+                ) { connection, status, token, previews, allowed ->
+                    PushRegistration(connection?.id?.takeIf { status == Session.Status.Live }, token, previews, allowed)
+                }.collectLatest { (pairingId, token, previews, allowed) ->
+                    if (pairingId != null) syncPushRegistration(firebase, pairingId, token, previews, allowed)
                 }
             }
         }
@@ -170,30 +186,40 @@ open class OpenMausApp : Application() {
         pairingId: String,
         refreshed: String?,
         previews: Boolean,
+        allowed: Boolean,
     ) {
         while (true) {
             try {
                 val complete = session.withShareClient(pairingId) { client ->
                     val status = client.pushDeviceStatus()
-                    if (!notifications.canPost()) {
+                    if (!allowed) {
+                        _registeredPushPairing.value = null
                         if (status["device"] is JsonObject) {
                             client.unregisterPushDevice()
                         }
                         return@withShareClient true
                     }
-                    if (status["push"] != JsonPrimitive("on")) return@withShareClient true
+                    if (status["push"] != JsonPrimitive("on")) {
+                        _registeredPushPairing.value = null
+                        return@withShareClient true
+                    }
                     val answer = client.registerPushDevice(
                         refreshed ?: firebase.registrationToken(),
                         pairingId,
                         replyPreviews = previews.takeIf { status["replyPreviews"] == JsonPrimitive(true) },
                     )
-                    answer["relay"] == JsonPrimitive("registered") || answer["relay"] == JsonPrimitive("off")
+                    val registered = answer["relay"] == JsonPrimitive("registered")
+                    _registeredPushPairing.value = pairingId.takeIf { registered }
+                    registered || answer["relay"] == JsonPrimitive("off")
                 }
                 if (complete) return
             } catch (error: CancellationException) {
                 throw error
             } catch (error: APIError.Status) {
-                if (error.code in 400..499 && error.code != 429) return
+                if (error.code in 400..499 && error.code != 429) {
+                    _registeredPushPairing.value = null
+                    return
+                }
             } catch (_: Exception) {
                 // Retry while foregrounded. The live notification stream continues independently.
             }

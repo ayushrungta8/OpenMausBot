@@ -10,11 +10,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,18 +25,14 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddCircle
-import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -52,7 +51,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -61,10 +59,11 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -94,11 +93,22 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class BotSettingsWrite { MODEL, PROFILE }
+private enum class BotSettingsWrite { MODEL, PROFILE, NOTIFICATIONS }
 
 private enum class BotSettingsPage { HOME, MODEL, VOICE, PROFILE }
 
 private data class BotSettingsFeedback(val text: String, val error: Boolean = false)
+
+private const val AVATAR_TAB_MASCOT = "mascot"
+private const val AVATAR_TAB_GENERATE = "generate"
+private const val AVATAR_TAB_UPLOAD = "upload"
+
+private fun initialAvatarTab(bot: Bot): String =
+    if (bot.avatarUrl != null && (bot.avatarCrop ?: AvatarCrop.MASCOT) != AvatarCrop.MASCOT) {
+        AVATAR_TAB_UPLOAD
+    } else {
+        AVATAR_TAB_MASCOT
+    }
 
 /**
  * The paired-safe subset of bot settings — the port of
@@ -141,6 +151,7 @@ internal fun AgentProfileSheet(
         mutableStateOf(ProfileForm.of(opened))
     }
     var prompt by rememberSaveable { mutableStateOf("") }
+    var avatarTab by rememberSaveable { mutableStateOf(initialAvatarTab(opened)) }
     var voices by remember { mutableStateOf<List<Voice>>(emptyList()) }
     var config by remember { mutableStateOf<ConfigStatus?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -148,6 +159,7 @@ internal fun AgentProfileSheet(
     var pendingWrite by remember { mutableStateOf<BotSettingsWrite?>(null) }
     var modelFeedback by remember { mutableStateOf<BotSettingsFeedback?>(null) }
     var profileFeedback by remember { mutableStateOf<BotSettingsFeedback?>(null) }
+    var homeFeedback by remember { mutableStateOf<BotSettingsFeedback?>(null) }
     var pageName by rememberSaveable { mutableStateOf(BotSettingsPage.HOME.name) }
     val page = BotSettingsPage.entries.firstOrNull { it.name == pageName } ?: BotSettingsPage.HOME
     val controlsEnabled = !busy && pendingWrite == null
@@ -168,13 +180,16 @@ internal fun AgentProfileSheet(
     val chatMode by chatModeFlow.collectAsState()
     var usage by remember(connection) { mutableStateOf<List<EngineUsageLimit>>(emptyList()) }
     var routineCount by remember { mutableStateOf<Int?>(null) }
+    var routineActiveCount by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(connection) {
         usage = session.engineUsageLimits().orEmpty()
         val loaded = session.loadRoutines()
         if (loaded != null) {
-            routineCount = loaded.routines.count { routine ->
+            val matching = loaded.routines.filter { routine ->
                 routine.botId == opened.id || routine.botIds?.contains(opened.id) == true
             }
+            routineCount = matching.size
+            routineActiveCount = matching.count { it.enabled }
         }
     }
     var savedModel by remember { mutableStateOf(opened.modelSelection) }
@@ -184,15 +199,7 @@ internal fun AgentProfileSheet(
     var selectedEffort by rememberSaveable { mutableStateOf(opened.modelSelection.effort.orEmpty()) }
     val selectedInstance = instances.firstOrNull { it.instanceId == selectedInstanceId }
     val modelDraft = ModelSelection(selectedInstanceId, selectedModelId, selectedEffort.ifEmpty { null })
-    val modelSubtitle = run {
-        val modelId = savedModel.model.trim()
-        val instance = instances.firstOrNull { it.instanceId == savedModel.instanceId }
-        when {
-            modelId.isEmpty() -> "Workspace default"
-            else -> instance?.models?.options?.firstOrNull { it.id == modelId }?.label
-                ?: modelId.substringAfterLast('/').ifEmpty { modelId }
-        }
-    }
+    val modelSubtitle = ModelRules.selectedModelLabel(instances, savedModel)
     val currentThreadTitle = run {
         val threadId = opened.threadId
         when {
@@ -201,8 +208,17 @@ internal fun AgentProfileSheet(
                 ?: "Untitled thread"
         }
     }
-    val routinesSubtitle = routineCount?.let { "$it scheduled · Run history" }
-        ?: "Schedules and run history"
+    val routinesSubtitle = if (routineCount == null) {
+        "Loading…"
+    } else {
+        ProfileRules.routineSummary(routineCount, routineActiveCount)
+    }
+    val avatarCropOptions = listOf(AvatarCrop.CIRCLE, AvatarCrop.ROUNDED, AvatarCrop.SQUARE)
+    val avatarTabIndex = when (avatarTab) {
+        AVATAR_TAB_GENERATE -> 1
+        AVATAR_TAB_UPLOAD -> 2
+        else -> 0
+    }
 
     fun liveBot(): Bot = session.state.value.bot(opened.id) ?: opened
 
@@ -211,6 +227,63 @@ internal fun AgentProfileSheet(
         selectedInstanceId = selection.instanceId
         selectedModelId = selection.model
         selectedEffort = selection.effort.orEmpty()
+    }
+
+    fun toggleNotifications(next: Boolean) {
+        if (pendingWrite != null) return
+        val target = liveBot()
+        pendingWrite = BotSettingsWrite.NOTIFICATIONS
+        homeFeedback = null
+        focus.clearFocus()
+        scope.launch {
+            try {
+                val updated = session.updateProfile(
+                    BotProfilePatch(notifications = next),
+                    target,
+                ) { error ->
+                    homeFeedback = BotSettingsFeedback(
+                        writeFailureText(error, "Couldn’t update notifications. Try again."),
+                        error = true,
+                    )
+                }
+                if (updated != null) {
+                    val saved = updated.notifications
+                    form = form.copy(notifications = saved)
+                    baseline = baseline.copy(notifications = saved)
+                    homeFeedback = BotSettingsFeedback("Notifications updated")
+                } else if (homeFeedback == null) {
+                    homeFeedback = BotSettingsFeedback(
+                        "Couldn’t update notifications. Check the connection and try again.",
+                        error = true,
+                    )
+                }
+            } finally {
+                pendingWrite = null
+            }
+        }
+    }
+
+    fun useMascot() {
+        if (pendingWrite != null) return
+        scope.launch {
+            busy = true
+            try {
+                val updated = session.updateProfile(
+                    BotProfilePatch(
+                        avatarUrl = BotProfilePatch.AvatarURL.Clear,
+                        avatarCrop = AvatarCrop.MASCOT,
+                    ),
+                    liveBot(),
+                )
+                if (updated != null) {
+                    val crop = updated.avatarCrop ?: AvatarCrop.MASCOT
+                    form = form.copy(crop = crop)
+                    baseline = baseline.copy(crop = crop)
+                }
+            } finally {
+                busy = false
+            }
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -259,6 +332,7 @@ internal fun AgentProfileSheet(
                             val crop = updated.avatarCrop ?: intended
                             form = form.copy(crop = crop)
                             baseline = baseline.copy(crop = crop)
+                            avatarTab = AVATAR_TAB_UPLOAD
                         }
                     }
                 }
@@ -317,113 +391,120 @@ internal fun AgentProfileSheet(
             StudioBackdrop {
                 when (page) {
                     BotSettingsPage.HOME -> {
-                        StudioHeader(title = "Bot settings", onBack = dismiss) {
-                            if (onOpenThreads != null && chatMode == ChatMode.MAIN) {
-                                TouchTarget(onClick = onOpenThreads, enabled = pendingWrite == null, contentDescription = "Threads") {
-                                    Icon(
-                                        painterResource(R.drawable.ic_studio_threads),
-                                        contentDescription = null,
-                                        tint = palette.ink,
-                                        modifier = Modifier.size(21.dp),
-                                    )
-                                }
-                            }
-                        }
+                        StudioHeader(title = "Bot settings", onBack = dismiss)
                         Column(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
                                 .verticalScroll(rememberScrollState())
-                                .padding(horizontal = StudioGutter)
-                                .padding(bottom = 18.dp),
+                                .padding(top = 6.dp, bottom = 24.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            StudioProfileHero(
+                            BotSettingsHero(
                                 name = current.name,
                                 role = current.title,
-                                onClick = if (pendingWrite == null) {
-                                    { pageName = BotSettingsPage.PROFILE.name }
-                                } else {
-                                    null
+                                editEnabled = pendingWrite == null,
+                                onEdit = {
+                                    homeFeedback = null
+                                    pageName = BotSettingsPage.PROFILE.name
                                 },
                             ) {
                                 BotAvatar(
                                     bot = current.copy(avatarCrop = form.crop),
-                                    size = 84.dp,
+                                    size = 88.dp,
                                     state = MausState.HAPPY,
                                     contentDescription = "${current.name} avatar",
                                 )
                             }
-                            SettingsStudioSegment(
-                                options = listOf("Main chat", "Multiple threads"),
-                                selectedIndex = if (chatMode == ChatMode.MULTIPLE) 1 else 0,
-                                enabled = pendingWrite == null,
-                                onSelect = { index ->
-                                    val next = if (index == 0) ChatMode.MAIN else ChatMode.MULTIPLE
-                                    if (next != chatMode) {
-                                        environment.chatPreferences.setChatMode(connection?.id, opened.id, next)
-                                    }
-                                },
-                            )
-                            Text(
-                                text = if (chatMode == ChatMode.MULTIPLE) {
-                                    "Resume your last thread with ${current.name}. Switching back keeps each thread and draft separate."
-                                } else {
-                                    "Open ${current.name} in the main chat. Search still finds your other conversations."
-                                },
-                                color = palette.sub,
-                                fontSize = 13.sp,
-                                lineHeight = 19.sp,
-                                modifier = Modifier.padding(start = 5.dp, end = 5.dp, top = 10.dp, bottom = 10.dp),
-                            )
-                            if (onOpenThreads != null && chatMode == ChatMode.MULTIPLE) {
-                                StudioOptionRow(
-                                    icon = R.drawable.ic_studio_threads,
-                                    tone = StudioTone.VIOLET,
-                                    title = "Threads",
-                                    subtitle = currentThreadTitle,
+                            BotSettingsGroup {
+                                BotSettingsRow(
+                                    icon = R.drawable.ic_studio_overview,
+                                    tone = StudioTone.BLUE,
+                                    title = "Overview",
+                                    trailing = "What ${current.name} does",
                                     enabled = pendingWrite == null,
-                                    onClick = onOpenThreads,
+                                    onClick = { onOpenOverview(bot.id) },
+                                )
+                                BotSettingsDivider()
+                                BotSettingsRow(
+                                    icon = R.drawable.ic_studio_routines,
+                                    tone = StudioTone.PINK,
+                                    title = "Routines",
+                                    trailing = routinesSubtitle,
+                                    enabled = pendingWrite == null,
+                                    onClick = { onOpenRoutines(bot.id) },
                                 )
                             }
-                            StudioOptionRow(
-                                icon = R.drawable.ic_studio_routines,
-                                tone = StudioTone.PINK,
-                                title = "Routines",
-                                subtitle = routinesSubtitle,
+                            BotSettingsGroup(caption = "Configure bot") {
+                                BotSettingsRow(
+                                    icon = R.drawable.ic_studio_model,
+                                    tone = StudioTone.MINT,
+                                    title = "Model",
+                                    trailing = modelSubtitle.substringAfterLast(" · "),
+                                    enabled = pendingWrite == null,
+                                    onClick = { pageName = BotSettingsPage.MODEL.name },
+                                )
+                                BotSettingsDivider()
+                                BotSettingsRow(
+                                    icon = R.drawable.ic_studio_voice,
+                                    tone = StudioTone.ORANGE,
+                                    title = "Voice",
+                                    trailing = ProfileRules.voiceSummary(form.speakReplies),
+                                    enabled = pendingWrite == null,
+                                    onClick = { pageName = BotSettingsPage.VOICE.name },
+                                )
+                                BotSettingsDivider()
+                                ChoicePicker(
+                                    label = "Chat mode",
+                                    leadingIcon = R.drawable.ic_studio_threads,
+                                    choices = listOf(
+                                        VoiceChoice(
+                                            id = ChatMode.MAIN.wireValue,
+                                            label = "Main chat",
+                                            detail = "One conversation. Older threads stay searchable.",
+                                            enabled = true,
+                                        ),
+                                        VoiceChoice(
+                                            id = ChatMode.MULTIPLE.wireValue,
+                                            label = "Multiple threads",
+                                            detail = "Keep separate threads and pick up where you left off.",
+                                            enabled = true,
+                                        ),
+                                    ),
+                                    selected = chatMode.wireValue,
+                                    enabled = pendingWrite == null,
+                                    markSelection = true,
+                                    onSelect = { mode ->
+                                        val next = ChatMode.fromWire(mode)
+                                        if (next != chatMode) {
+                                            environment.chatPreferences.setChatMode(connection?.id, opened.id, next)
+                                        }
+                                    },
+                                )
+                                if (onOpenThreads != null && chatMode == ChatMode.MULTIPLE) {
+                                    BotSettingsDivider()
+                                    BotSettingsRow(
+                                        icon = R.drawable.ic_studio_threads,
+                                        tone = StudioTone.VIOLET,
+                                        title = "Threads",
+                                        trailing = currentThreadTitle,
+                                        enabled = pendingWrite == null,
+                                        onClick = onOpenThreads,
+                                    )
+                                }
+                            }
+                            BotNotificationsCard(
+                                checked = form.notifications,
                                 enabled = pendingWrite == null,
-                                onClick = { onOpenRoutines(bot.id) },
+                                footer = ProfileRules.notificationsFooter(current.name),
+                                onCheckedChange = ::toggleNotifications,
                             )
-                            StudioOptionRow(
-                                icon = R.drawable.ic_studio_overview,
-                                tone = StudioTone.BLUE,
-                                title = "Overview",
-                                subtitle = "What this bot can do",
-                                enabled = pendingWrite == null,
-                                onClick = { onOpenOverview(bot.id) },
-                            )
-                            StudioOptionRow(
-                                icon = R.drawable.ic_studio_model,
-                                tone = StudioTone.MINT,
-                                title = "Model",
-                                subtitle = modelSubtitle,
-                                enabled = pendingWrite == null,
-                                onClick = { pageName = BotSettingsPage.MODEL.name },
-                            )
-                            StudioOptionRow(
-                                icon = R.drawable.ic_studio_voice,
-                                tone = StudioTone.ORANGE,
-                                title = "Voice",
-                                subtitle = "Spoken replies",
-                                enabled = pendingWrite == null,
-                                onClick = { pageName = BotSettingsPage.VOICE.name },
-                            )
-                            StudioOptionRow(
-                                icon = R.drawable.ic_studio_share,
-                                tone = StudioTone.PINK,
-                                title = "Share transcript",
-                                enabled = pendingWrite == null,
-                                onClick = onShareTranscript,
-                            )
+                            homeFeedback?.let { feedback ->
+                                WriteFeedback(
+                                    feedback = feedback,
+                                    modifier = Modifier.padding(horizontal = StudioGutter + 4.dp),
+                                )
+                            }
                         }
                     }
 
@@ -437,21 +518,39 @@ internal fun AgentProfileSheet(
                                 .weight(1f)
                                 .fillMaxWidth()
                                 .verticalScroll(rememberScrollState())
-                                .padding(top = 16.dp, bottom = 24.dp),
-                            verticalArrangement = Arrangement.spacedBy(18.dp),
+                                .padding(top = 6.dp, bottom = 24.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            FormSection(header = "Thread model", footer = ModelRules.FOOTER) {
+                            Text(
+                                text = ModelRules.scopeNote(current.name),
+                                color = palette.sub,
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp,
+                                modifier = Modifier.padding(horizontal = 20.dp),
+                            )
+                            BotSettingsGroup(caption = "Thread model", footer = ModelRules.FOOTER) {
                                 val instanceChoices = ModelRules.instanceChoices(instances, savedModel)
                                 if (!modelsLoaded) {
                                     Row(
-                                        modifier = Modifier.fillMaxWidth().heightIn(min = MIN_TOUCH_TARGET),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 52.dp)
+                                            .padding(horizontal = 14.dp, vertical = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     ) {
-                                        Text(ModelRules.LOADING, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                                        Text(
+                                            ModelRules.LOADING,
+                                            color = palette.ink,
+                                            fontSize = 15.sp,
+                                            modifier = Modifier.weight(1f),
+                                        )
                                         CircularProgressIndicator(modifier = Modifier.size(20.dp))
                                     }
                                 } else if (instanceChoices.isEmpty()) {
-                                    IconNote(text = ModelRules.NONE_AVAILABLE, icon = Icons.Filled.Warning)
+                                    Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                                        IconNote(text = ModelRules.NONE_AVAILABLE, icon = Icons.Filled.Warning)
+                                    }
                                 } else {
                                     val providerRows = buildList {
                                         if (ModelRules.providerMissing(instances, selectedInstanceId)) {
@@ -486,6 +585,16 @@ internal fun AgentProfileSheet(
                                             if (instance != null) showModel(ModelRules.defaultsFor(instance, savedModel))
                                         },
                                     )
+                                    usage.firstOrNull { it.engine == selectedInstanceId }?.let { limit ->
+                                        Text(
+                                            text = limit.summary(),
+                                            color = palette.sub,
+                                            fontSize = 13.sp,
+                                            lineHeight = 18.sp,
+                                            modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 6.dp),
+                                        )
+                                    }
+                                    BotSettingsDivider()
                                     ChoicePicker(
                                         label = "Model",
                                         choices = ModelRules.modelChoices(selectedInstance, selectedModelId).map {
@@ -496,11 +605,9 @@ internal fun AgentProfileSheet(
                                         markSelection = true,
                                         onSelect = { showModel(modelDraft.copy(model = it)) },
                                     )
-                                    usage.firstOrNull { it.engine == selectedInstanceId }?.let { limit ->
-                                        Text(limit.summary(), style = MaterialTheme.typography.bodySmall, color = secondaryTint)
-                                    }
                                     val effortLevels = ModelRules.effortLevels(selectedInstance)
                                     if (effortLevels.isNotEmpty()) {
+                                        BotSettingsDivider()
                                         ChoicePicker(
                                             label = "Reasoning effort",
                                             choices = buildList {
@@ -516,48 +623,61 @@ internal fun AgentProfileSheet(
                                         )
                                     }
                                     ModelRules.note(currentTask?.busy, selectedInstance)?.let { note ->
-                                        IconNote(text = note, icon = Icons.Filled.Info)
+                                        BotSettingsDivider()
+                                        Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                                            IconNote(text = note, icon = Icons.Filled.Info)
+                                        }
                                     }
-                                    modelFeedback?.let { WriteFeedback(it) }
+                                    modelFeedback?.let { feedback ->
+                                        Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
+                                            WriteFeedback(feedback)
+                                        }
+                                    }
                                     if (modelDraft != savedModel || pendingWrite == BotSettingsWrite.MODEL) {
-                                        StudioButton(
-                                            modifier = Modifier.align(Alignment.End),
-                                            text = if (pendingWrite == BotSettingsWrite.MODEL) "Applying…" else "Apply model",
-                                            enabled = controlsEnabled && currentTask != null && ModelRules.canApply(
-                                                loaded = modelsLoaded,
-                                                botBusy = currentTask?.busy,
-                                                instance = selectedInstance,
-                                                draft = modelDraft,
-                                                saved = savedModel,
-                                            ),
-                                            onClick = {
-                                                val target = liveBot().forTask(opened.threadId)
-                                                if (pendingWrite == null && target != null) {
-                                                    pendingWrite = BotSettingsWrite.MODEL
-                                                    modelFeedback = null
-                                                    focus.clearFocus()
-                                                    scope.launch {
-                                                        try {
-                                                            val updated = session.updateModel(modelDraft, target) { error ->
-                                                                modelFeedback = BotSettingsFeedback(
-                                                                    writeFailureText(error, "Couldn’t apply the model. Try again."),
-                                                                    error = true,
-                                                                )
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                                            horizontalArrangement = Arrangement.End,
+                                        ) {
+                                            StudioButton(
+                                                text = if (pendingWrite == BotSettingsWrite.MODEL) "Applying…" else "Apply model",
+                                                enabled = controlsEnabled && currentTask != null && ModelRules.canApply(
+                                                    loaded = modelsLoaded,
+                                                    botBusy = currentTask?.busy,
+                                                    instance = selectedInstance,
+                                                    draft = modelDraft,
+                                                    saved = savedModel,
+                                                ),
+                                                onClick = {
+                                                    val target = liveBot().forTask(opened.threadId)
+                                                    if (pendingWrite == null && target != null) {
+                                                        pendingWrite = BotSettingsWrite.MODEL
+                                                        modelFeedback = null
+                                                        focus.clearFocus()
+                                                        scope.launch {
+                                                            try {
+                                                                val updated = session.updateModel(modelDraft, target) { error ->
+                                                                    modelFeedback = BotSettingsFeedback(
+                                                                        writeFailureText(error, "Couldn’t apply the model. Try again."),
+                                                                        error = true,
+                                                                    )
+                                                                }
+                                                                if (updated != null) {
+                                                                    savedModel = updated.modelSelection
+                                                                    showModel(updated.modelSelection)
+                                                                    modelFeedback = BotSettingsFeedback("Model applied")
+                                                                } else if (modelFeedback == null) {
+                                                                    modelFeedback = BotSettingsFeedback("Couldn’t apply the model. Check the connection and try again.", error = true)
+                                                                }
+                                                            } finally {
+                                                                pendingWrite = null
                                                             }
-                                                            if (updated != null) {
-                                                                savedModel = updated.modelSelection
-                                                                showModel(updated.modelSelection)
-                                                                modelFeedback = BotSettingsFeedback("Model applied")
-                                                            } else if (modelFeedback == null) {
-                                                                modelFeedback = BotSettingsFeedback("Couldn’t apply the model. Check the connection and try again.", error = true)
-                                                            }
-                                                        } finally {
-                                                            pendingWrite = null
                                                         }
                                                     }
-                                                }
-                                            },
-                                        )
+                                                },
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -574,9 +694,16 @@ internal fun AgentProfileSheet(
                                 .weight(1f)
                                 .fillMaxWidth()
                                 .verticalScroll(rememberScrollState())
-                                .padding(top = 16.dp, bottom = 24.dp),
-                            verticalArrangement = Arrangement.spacedBy(18.dp),
+                                .padding(top = 6.dp, bottom = 24.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
+                            Text(
+                                text = ProfileRules.voiceScopeNote(current.name),
+                                color = palette.sub,
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp,
+                                modifier = Modifier.padding(horizontal = 20.dp),
+                            )
                             VoiceSection(
                                 config = config,
                                 enabled = controlsEnabled,
@@ -615,16 +742,19 @@ internal fun AgentProfileSheet(
                                     choices = ProfileRules.voiceChoices(config, voices, form.voice),
                                     selected = form.voice,
                                     enabled = controlsEnabled,
+                                    markSelection = true,
                                     onSelect = { editProfile(form.copy(voice = it)) },
                                 )
+                                BotSettingsDivider()
                                 SwitchRow(
-                                    label = "Speak replies",
+                                    label = "Speak replies for ${current.name}",
                                     checked = form.speakReplies,
                                     enabled = controlsEnabled && ProfileRules.selectedVoiceCanSpeak(config, form.voice),
                                     onCheckedChange = { editProfile(form.copy(speakReplies = it)) },
                                 )
+                                BotSettingsDivider()
                                 ActionRow(
-                                    text = "Preview voice",
+                                    text = "Preview ${current.name}’s voice",
                                     painter = R.drawable.ic_volume_up,
                                     enabled = controlsEnabled && ProfileRules.canPreview(busy, config, form.voice),
                                     onClick = {
@@ -657,7 +787,9 @@ internal fun AgentProfileSheet(
                                     },
                                 )
                                 ProfileRules.pickAVoiceHint(config, form.voice)?.let { hint ->
-                                    IconNote(text = hint, icon = Icons.Filled.Info)
+                                    Box(modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)) {
+                                        IconNote(text = hint, icon = Icons.Filled.Info)
+                                    }
                                 }
                             }
                         }
@@ -680,146 +812,258 @@ internal fun AgentProfileSheet(
                                 .weight(1f)
                                 .fillMaxWidth()
                                 .verticalScroll(rememberScrollState())
-                                .padding(top = 16.dp, bottom = 24.dp),
-                            verticalArrangement = Arrangement.spacedBy(18.dp),
+                                .padding(top = 6.dp, bottom = 24.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            FormSection(header = "Identity") {
-                                OutlinedTextField(
-                                    value = form.name,
-                                    enabled = controlsEnabled,
-                                    onValueChange = { editProfile(form.copy(name = it)) },
-                                    label = { Text("Name") },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(
-                                        capitalization = KeyboardCapitalization.Words,
-                                    ),
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                OutlinedTextField(
-                                    value = form.title,
-                                    enabled = controlsEnabled,
-                                    onValueChange = { editProfile(form.copy(title = it)) },
-                                    label = { Text("Title") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                OutlinedTextField(
-                                    value = form.description,
-                                    enabled = controlsEnabled,
-                                    onValueChange = { editProfile(form.copy(description = it)) },
-                                    label = { Text("What this agent does") },
-                                    minLines = 3,
-                                    maxLines = 8,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                SwitchRow(
-                                    label = "Agent notifications",
-                                    checked = form.notifications,
-                                    enabled = controlsEnabled,
-                                    onCheckedChange = { editProfile(form.copy(notifications = it)) },
-                                )
-                            }
-
-                            FormSection(header = "Avatar", footer = ProfileRules.AVATAR_FOOTER) {
-                                ChoicePicker(
-                                    label = "Avatar shape",
-                                    choices = AvatarCrop.entries.map { option ->
-                                        VoiceChoice(id = option.name, label = ProfileRules.cropLabel(option), detail = null, enabled = true)
-                                    },
-                                    selected = form.crop.name,
-                                    enabled = controlsEnabled,
-                                    markSelection = true,
-                                    onSelect = { editProfile(form.copy(crop = AvatarCrop.valueOf(it))) },
-                                )
-
-                                ActionRow(
-                                    text = "Upload image",
-                                    icon = Icons.Filled.AddCircle,
-                                    enabled = controlsEnabled,
-                                    onClick = { pickImage.launch(AvatarImagePicker.request()) },
-                                )
-
-                                if (current.avatarUrl != null) {
-                                    ActionRow(
-                                        text = "Use mascot",
-                                        icon = Icons.Filled.Delete,
+                            BotSettingsGroup(caption = "Avatar") {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 12.dp, bottom = 6.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    BotAvatar(
+                                        bot = current.copy(avatarCrop = form.crop),
+                                        size = 108.dp,
+                                        state = MausState.HAPPY,
+                                        contentDescription = "${current.name} avatar",
+                                    )
+                                    Text(
+                                        text = ProfileRules.avatarSummary(current.avatarUrl != null, form.crop),
+                                        color = palette.sub,
+                                        fontSize = 13.sp,
+                                        lineHeight = 18.sp,
+                                    )
+                                }
+                                Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
+                                    SettingsStudioSegment(
+                                        options = listOf("Mascot", "Generate", "Upload"),
+                                        selectedIndex = avatarTabIndex,
                                         enabled = controlsEnabled,
-                                        destructive = true,
-                                        onClick = {
-                                            scope.launch {
-                                                busy = true
-                                                try {
-                                                    val updated = session.updateProfile(
-                                                        BotProfilePatch(
-                                                            avatarUrl = BotProfilePatch.AvatarURL.Clear,
-                                                            avatarCrop = AvatarCrop.MASCOT,
-                                                        ),
-                                                        liveBot(),
-                                                    )
-                                                    if (updated != null) {
-                                                        val crop = updated.avatarCrop ?: AvatarCrop.MASCOT
-                                                        form = form.copy(crop = crop)
-                                                        baseline = baseline.copy(crop = crop)
-                                                    }
-                                                } finally {
-                                                    busy = false
-                                                }
+                                        onSelect = { index ->
+                                            avatarTab = when (index) {
+                                                1 -> AVATAR_TAB_GENERATE
+                                                2 -> AVATAR_TAB_UPLOAD
+                                                else -> AVATAR_TAB_MASCOT
                                             }
                                         },
                                     )
                                 }
-                            }
+                                BotSettingsDivider()
+                                when (avatarTab) {
+                                    AVATAR_TAB_MASCOT -> Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            text = if (current.avatarUrl != null) {
+                                                "Switch back to the built-in mascot. Your uploaded image will be removed."
+                                            } else {
+                                                "This bot is using its mascot."
+                                            },
+                                            color = palette.sub,
+                                            fontSize = 14.sp,
+                                            lineHeight = 20.sp,
+                                        )
+                                        if (current.avatarUrl != null) {
+                                            ActionRow(
+                                                text = "Use mascot",
+                                                icon = Icons.Filled.Delete,
+                                                enabled = controlsEnabled,
+                                                destructive = true,
+                                                onClick = { useMascot() },
+                                            )
+                                        }
+                                    }
 
-                            FormSection(
-                                header = "Generate an avatar",
-                                footer = ProfileRules.generateFooter(config),
-                            ) {
-                                OutlinedTextField(
-                                    value = prompt,
-                                    onValueChange = { prompt = it },
-                                    label = { Text("Art direction") },
-                                    minLines = 2,
-                                    maxLines = 5,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                ActionRow(
-                                    text = "Generate on computer",
-                                    painter = R.drawable.ic_sparkles,
-                                    enabled = controlsEnabled && ProfileRules.canGenerate(busy, config, prompt),
-                                    onClick = {
-                                        scope.launch {
-                                            busy = true
-                                            try {
-                                                val intended = AvatarImageRules.intendedUploadCrop(form.crop)
-                                                val generated = session.generateAvatar(
-                                                    ProfileRules.generatePrompt(prompt),
-                                                    liveBot(),
-                                                ) ?: return@launch
-                                                // Generation picks a safe crop server-side;
-                                                // the selector is the user's explicit choice,
-                                                // so persist it against the returned
-                                                // attachment rather than leaving the two out
-                                                // of sync.
-                                                val updated = session.updateProfile(
-                                                    BotProfilePatch(avatarCrop = intended),
-                                                    generated,
-                                                )
-                                                val crop = if (updated != null) {
-                                                    updated.avatarCrop ?: intended
-                                                } else {
-                                                    // Generation itself succeeded: reflect its
-                                                    // authoritative fallback rather than
-                                                    // claiming the requested crop was saved.
-                                                    generated.avatarCrop ?: AvatarCrop.MASCOT
+                                    AVATAR_TAB_GENERATE -> Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        SettingsStudioField(
+                                            value = prompt,
+                                            onValueChange = { prompt = it },
+                                            label = "Art direction",
+                                            placeholder = "Describe the avatar you want",
+                                            enabled = controlsEnabled,
+                                            singleLine = false,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                        ActionRow(
+                                            text = "Generate on computer",
+                                            painter = R.drawable.ic_sparkles,
+                                            enabled = controlsEnabled && ProfileRules.canGenerate(busy, config, prompt),
+                                            onClick = {
+                                                scope.launch {
+                                                    busy = true
+                                                    try {
+                                                        val intended = AvatarImageRules.intendedUploadCrop(form.crop)
+                                                        val generated = session.generateAvatar(
+                                                            ProfileRules.generatePrompt(prompt),
+                                                            liveBot(),
+                                                        ) ?: return@launch
+                                                        // Generation picks a safe crop server-side;
+                                                        // the selector is the user's explicit choice,
+                                                        // so persist it against the returned
+                                                        // attachment rather than leaving the two out
+                                                        // of sync.
+                                                        val updated = session.updateProfile(
+                                                            BotProfilePatch(avatarCrop = intended),
+                                                            generated,
+                                                        )
+                                                        val crop = if (updated != null) {
+                                                            updated.avatarCrop ?: intended
+                                                        } else {
+                                                            // Generation itself succeeded: reflect its
+                                                            // authoritative fallback rather than
+                                                            // claiming the requested crop was saved.
+                                                            generated.avatarCrop ?: AvatarCrop.MASCOT
+                                                        }
+                                                        form = form.copy(crop = crop)
+                                                        baseline = baseline.copy(crop = crop)
+                                                        avatarTab = AVATAR_TAB_UPLOAD
+                                                    } finally {
+                                                        busy = false
+                                                    }
                                                 }
-                                                form = form.copy(crop = crop)
-                                                baseline = baseline.copy(crop = crop)
-                                            } finally {
-                                                busy = false
+                                            },
+                                        )
+                                        Text(
+                                            text = ProfileRules.generateFooter(config),
+                                            color = palette.sub,
+                                            fontSize = 13.sp,
+                                            lineHeight = 18.sp,
+                                        )
+                                    }
+
+                                    else -> Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(16.dp))
+                                                .background(palette.wash)
+                                                .border(1.dp, palette.line, RoundedCornerShape(16.dp))
+                                                .clickable(enabled = controlsEnabled, role = Role.Button) {
+                                                    pickImage.launch(AvatarImagePicker.request())
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 18.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.AddCircle,
+                                                contentDescription = null,
+                                                tint = palette.violet,
+                                                modifier = Modifier.size(26.dp),
+                                            )
+                                            Text(
+                                                text = "Upload image",
+                                                color = palette.ink,
+                                                fontSize = 15.sp,
+                                                lineHeight = 20.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                            Text(
+                                                text = "PNG, JPEG, GIF, or WebP · up to 10 MB",
+                                                color = palette.sub,
+                                                fontSize = 13.sp,
+                                                lineHeight = 18.sp,
+                                                textAlign = TextAlign.Center,
+                                            )
+                                        }
+                                        if (current.avatarUrl != null) {
+                                            ActionRow(
+                                                text = "Use mascot",
+                                                icon = Icons.Filled.Delete,
+                                                enabled = controlsEnabled,
+                                                destructive = true,
+                                                onClick = { useMascot() },
+                                            )
+                                        }
+                                        if (current.avatarUrl != null || form.crop != AvatarCrop.MASCOT) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Text(
+                                                    text = "Shape",
+                                                    color = palette.sub,
+                                                    fontSize = 13.sp,
+                                                    lineHeight = 18.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier.padding(horizontal = 4.dp),
+                                                )
+                                                SettingsStudioSegment(
+                                                    options = avatarCropOptions.map(ProfileRules::cropLabel),
+                                                    selectedIndex = avatarCropOptions.indexOf(form.crop),
+                                                    enabled = controlsEnabled && current.avatarUrl != null,
+                                                    onSelect = { index ->
+                                                        editProfile(form.copy(crop = avatarCropOptions[index]))
+                                                    },
+                                                )
+                                                if (current.avatarUrl == null) {
+                                                    Text(
+                                                        text = "Upload an image to choose its shape.",
+                                                        color = palette.sub,
+                                                        fontSize = 13.sp,
+                                                        lineHeight = 18.sp,
+                                                        modifier = Modifier.padding(horizontal = 4.dp),
+                                                    )
+                                                }
                                             }
                                         }
-                                    },
-                                )
+                                        Text(
+                                            text = ProfileRules.AVATAR_FOOTER,
+                                            color = palette.sub,
+                                            fontSize = 13.sp,
+                                            lineHeight = 18.sp,
+                                        )
+                                    }
+                                }
+                            }
+                            BotSettingsGroup(caption = "Identity") {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    SettingsStudioField(
+                                        value = form.name,
+                                        onValueChange = { editProfile(form.copy(name = it)) },
+                                        label = "Name",
+                                        enabled = controlsEnabled,
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(
+                                            capitalization = KeyboardCapitalization.Words,
+                                        ),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    SettingsStudioField(
+                                        value = form.title,
+                                        onValueChange = { editProfile(form.copy(title = it)) },
+                                        label = "Title",
+                                        enabled = controlsEnabled,
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    SettingsStudioField(
+                                        value = form.description,
+                                        onValueChange = { editProfile(form.copy(description = it)) },
+                                        label = "What this bot does",
+                                        placeholder = "Describe what this bot does",
+                                        enabled = controlsEnabled,
+                                        singleLine = false,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
                             }
                         }
                         BotProfileSaveBar(
@@ -840,6 +1084,116 @@ internal fun AgentProfileSheet(
                     CircularProgressIndicator(modifier = Modifier.size(44.dp))
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun BotSettingsHero(
+    name: String,
+    role: String,
+    editEnabled: Boolean,
+    onEdit: () -> Unit,
+    avatar: @Composable () -> Unit,
+) {
+    val palette = studioPalette()
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp, bottom = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        avatar()
+        Text(
+            text = name,
+            color = palette.ink,
+            fontSize = 20.sp,
+            lineHeight = 26.sp,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
+        )
+        if (role.isNotBlank()) {
+            Text(
+                text = role,
+                color = palette.sub,
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+                textAlign = TextAlign.Center,
+            )
+        }
+        Spacer(modifier = Modifier.height(1.dp))
+        Row(
+            modifier = Modifier
+                .heightIn(min = 44.dp)
+                .alpha(if (editEnabled) 1f else 0.45f)
+                .clip(RoundedCornerShape(999.dp))
+                .background(palette.wash)
+                .clickable(enabled = editEnabled, role = Role.Button, onClick = onEdit)
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Edit,
+                contentDescription = null,
+                tint = palette.ink,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = "Edit",
+                color = palette.ink,
+                fontSize = 14.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+}
+
+@Composable
+private fun BotNotificationsCard(
+    checked: Boolean,
+    enabled: Boolean,
+    footer: String,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val palette = studioPalette()
+    BotSettingsGroup(footer = footer) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .toggleable(
+                    value = checked,
+                    enabled = enabled,
+                    role = Role.Switch,
+                    onValueChange = onCheckedChange,
+                )
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Notifications",
+                    color = palette.ink,
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Switch(
+                checked = checked,
+                onCheckedChange = null,
+                enabled = enabled,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = palette.canvas,
+                    checkedTrackColor = palette.ink,
+                    uncheckedThumbColor = palette.sub,
+                    uncheckedTrackColor = palette.wash,
+                ),
+            )
         }
     }
 }
@@ -873,16 +1227,21 @@ private fun BotProfileSaveBar(
 }
 
 @Composable
-private fun WriteFeedback(feedback: BotSettingsFeedback) {
+private fun WriteFeedback(
+    feedback: BotSettingsFeedback,
+    modifier: Modifier = Modifier,
+) {
     Text(
         text = feedback.text,
         style = MaterialTheme.typography.bodySmall,
         color = if (feedback.error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-        modifier = Modifier.padding(vertical = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
+        modifier = modifier
+            .padding(vertical = 4.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite },
     )
 }
 
-/** A quiet label and selected-value row that opens the choice menu. */
+/** A quiet label and selected-value row that opens the shared searchable picker sheet. */
 @Composable
 internal fun ChoicePicker(
     label: String,
@@ -891,87 +1250,62 @@ internal fun ChoicePicker(
     onSelect: (String) -> Unit,
     enabled: Boolean = true,
     markSelection: Boolean = false,
+    leadingIcon: Int? = null,
 ) {
     var expanded by remember { mutableStateOf(false) }
     val palette = studioPalette()
     val selectedLabel = choices.firstOrNull { it.id == selected }?.label.orEmpty()
-    Box(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .alpha(if (enabled) 1f else 0.45f)
-                .heightIn(min = 56.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .clickable(enabled = enabled, role = Role.Button) { expanded = true }
-                .padding(horizontal = 4.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = label,
-                    color = palette.sub,
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                Text(
-                    text = selectedLabel.ifEmpty { "—" },
-                    color = palette.ink,
-                    fontSize = 16.sp,
-                    lineHeight = 21.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-            }
-            Icon(
-                imageVector = Icons.Filled.ArrowDropDown,
-                contentDescription = null,
-                tint = palette.sub,
-                modifier = Modifier.size(22.dp).rotate(if (expanded) 180f else 0f),
-            )
-        }
-        DropdownMenu(
-            expanded = expanded && enabled,
-            onDismissRequest = { expanded = false },
-        ) {
-            choices.forEach { choice ->
-                val checked = choice.id == selected
-                DropdownMenuItem(
-                    modifier = if (markSelection) Modifier.semantics { this.selected = checked } else Modifier,
-                    trailingIcon = if (markSelection && checked) {
-                        { Icon(Icons.Filled.Check, contentDescription = null, tint = palette.violet) }
-                    } else null,
-                    text = {
-                        Column {
-                            Text(
-                                text = choice.label,
-                                color = palette.ink,
-                                fontSize = 15.sp,
-                                lineHeight = 20.sp,
-                                fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
-                            )
-                            choice.detail?.let {
-                                Text(
-                                    text = it,
-                                    fontSize = 13.sp,
-                                    lineHeight = 18.sp,
-                                    color = palette.sub,
-                                    modifier = Modifier.padding(top = 2.dp),
-                                )
-                            }
-                        }
-                    },
-                    enabled = choice.enabled,
-                    onClick = {
-                        expanded = false
-                        onSelect(choice.id)
-                    },
-                )
-            }
-        }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.45f)
+            .heightIn(min = 52.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(enabled = enabled, role = Role.Button) { expanded = true }
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (leadingIcon != null) SettingsStudioTile(icon = leadingIcon, tone = StudioTone.VIOLET, size = 34)
+        Text(
+            text = label,
+            color = palette.ink,
+            fontSize = 15.sp,
+            lineHeight = 20.sp,
+            fontWeight = if (leadingIcon != null) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = selectedLabel.ifEmpty { "—" },
+            color = palette.sub,
+            fontSize = 14.sp,
+            lineHeight = 19.sp,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.End,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 170.dp),
+        )
+        Icon(
+            painter = painterResource(R.drawable.ic_studio_chevron_right),
+            contentDescription = null,
+            tint = palette.sub,
+            modifier = Modifier.size(19.dp),
+        )
+    }
+    if (expanded && enabled) {
+        ChoiceOptionsSheet(
+            title = label,
+            choices = choices,
+            selected = selected,
+            onDismiss = { expanded = false },
+            onSelect = {
+                expanded = false
+                onSelect(it)
+            },
+        )
     }
 }
 

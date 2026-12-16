@@ -10,6 +10,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -355,7 +356,8 @@ class MultiComputerSessionTest {
             )
             session.awaitRestored()
 
-            val result = async { session.loadOverview("bot-1") }
+            var overviewError: Throwable? = null
+            val result = async { session.loadOverview("bot-1") { overviewError = it } }
             try {
                 assertTrue(withContext(Dispatchers.IO) { started.await(5, TimeUnit.SECONDS) })
                 session.switchComputer(pro.id)
@@ -366,8 +368,48 @@ class MultiComputerSessionTest {
             }
 
             assertNull(result.await(), "old computer's $status must not replace the new overview")
-            assertNull(session.actionError, "old computer's $status must not raise an error on the new one")
+            assertNull(overviewError, "old computer's $status must not raise an error on the new one")
         }
+    }
+
+    @Test
+    fun cloudDesktopJoinFromPreviousComputerCannotOpen() = runTest {
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            started.countDown()
+            check(release.await(5, TimeUnit.SECONDS)) { "desktop request was never released" }
+            Response.Builder()
+                .request(chain.request())
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("Fixture")
+                .body("""{"joinUrl":"https://desktop.example/session/fresh"}"""
+                    .toResponseBody("application/json".toMediaType()))
+                .build()
+        }.build()
+        val session = Session(
+            scope = backgroundScope,
+            connectionStore = RegistryStore(ConnectionRegistry(listOf(air, pro), air.id)),
+            tokenStore = Tokens(mapOf(air.id to "air-token", pro.id to "pro-token")),
+            onboardingStore = InMemoryOnboardingStore(),
+            deviceNameProvider = { "Pixel" },
+            clientFactory = { connection, token -> CompanionClient(connection, token, http) },
+            eventsFn = { _, _, _ -> flow { awaitCancellation() } },
+        )
+        session.awaitRestored()
+
+        val result = async { session.cloudDesktop(sampleBot) }
+        try {
+            assertTrue(withContext(Dispatchers.IO) { started.await(5, TimeUnit.SECONDS) })
+            session.switchComputer(pro.id)
+            runCurrent()
+            assertEquals(pro, session.connection.value)
+        } finally {
+            release.countDown()
+        }
+
+        assertFailsWith<CancellationException> { result.await() }
     }
 
     private val sampleBot = Bot(

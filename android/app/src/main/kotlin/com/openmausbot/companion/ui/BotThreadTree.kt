@@ -60,9 +60,11 @@ internal fun BotThreadTree(
     onManage: () -> Unit,
     onOpen: (Chat) -> Unit,
     queuedThreadIds: Set<String> = emptySet(),
+    hideExpandControls: Boolean = false,
 ) {
     val searching = query.isNotBlank()
     val isExpanded = searching || expanded
+    if (hideExpandControls && !isExpanded) return
     val now = rememberSnoozeNow(bot.tasks.orEmpty())
     val groups = bot.threadGroups(
         matching = if (bot.name.contains(query, ignoreCase = true)) "" else query,
@@ -76,39 +78,41 @@ internal fun BotThreadTree(
             .fillMaxWidth()
             .padding(start = 88.dp, end = 18.dp, bottom = if (isExpanded) 12.dp else 0.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("threads-toggle.${bot.id}")
-                    .semantics(mergeDescendants = true) {
-                        contentDescription = "${bot.name}'s threads"
-                        stateDescription = "${if (isExpanded) "Expanded" else "Collapsed"}, $count threads"
-                    }
-                    .clickable(enabled = !searching, role = Role.Button, onClick = onToggle)
-                    .heightIn(min = 48.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                DisclosureIcon(isExpanded)
-                Text("Threads", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = secondaryTint)
-                Text(count.toString(), fontSize = 13.sp, color = secondaryTint)
-            }
-            if (isExpanded) {
-                TouchTarget(
-                    onClick = onCreate,
-                    enabled = !creating,
-                    size = 48.dp,
-                    contentDescription = "New thread with ${bot.name}",
+        if (!hideExpandControls) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("threads-toggle.${bot.id}")
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = "${bot.name}'s threads"
+                            stateDescription = "${if (isExpanded) "Expanded" else "Collapsed"}, $count threads"
+                        }
+                        .clickable(enabled = !searching, role = Role.Button, onClick = onToggle)
+                        .heightIn(min = 48.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Filled.Add, contentDescription = null, tint = secondaryTint)
+                    DisclosureIcon(isExpanded)
+                    Text("Threads", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = secondaryTint)
+                    Text(count.toString(), fontSize = 13.sp, color = secondaryTint)
                 }
-                TouchTarget(
-                    onClick = onManage,
-                    size = 48.dp,
-                    contentDescription = "Manage ${bot.name}'s threads",
-                ) {
-                    Icon(Icons.Filled.MoreVert, contentDescription = null, tint = secondaryTint)
+                if (isExpanded) {
+                    TouchTarget(
+                        onClick = onCreate,
+                        enabled = !creating,
+                        size = 48.dp,
+                        contentDescription = "New thread with ${bot.name}",
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = null, tint = secondaryTint)
+                    }
+                    TouchTarget(
+                        onClick = onManage,
+                        size = 48.dp,
+                        contentDescription = "Manage ${bot.name}'s threads",
+                    ) {
+                        Icon(Icons.Filled.MoreVert, contentDescription = null, tint = secondaryTint)
+                    }
                 }
             }
         }
@@ -126,14 +130,22 @@ internal fun BotThreadTree(
                             .testTag("thread-folder.$key")
                             .semantics(mergeDescendants = true) {
                                 contentDescription = "${folder.name} folder"
-                                stateDescription = if (folderExpanded) "Expanded" else "Collapsed"
+                                if (!hideExpandControls) {
+                                    stateDescription = if (folderExpanded) "Expanded" else "Collapsed"
+                                }
                             }
-                            .clickable(enabled = !searching, role = Role.Button) { onToggleFolder(key) }
+                            .then(
+                                if (hideExpandControls) {
+                                    Modifier
+                                } else {
+                                    Modifier.clickable(enabled = !searching, role = Role.Button) { onToggleFolder(key) }
+                                },
+                            )
                             .heightIn(min = 48.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        DisclosureIcon(folderExpanded)
+                        if (!hideExpandControls) DisclosureIcon(folderExpanded)
                         Text(folder.emoji?.takeIf { it.isNotBlank() } ?: "📁", fontSize = 13.sp)
                         Text(
                             folder.name,

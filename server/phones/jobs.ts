@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 
 import { isPhoneWrite } from "../../shared/phone-apps.ts";
-import type { PhoneJobDelivery, PhoneJobOutcome } from "../../shared/phone-jobs.ts";
+import type { PhoneJobDelivery, PhoneJobOutcome, PhoneLocationChatBinding } from "../../shared/phone-jobs.ts";
 
-export { PHONE_JOB_CODES, phoneJobOutcome, type PhoneJobCode, type PhoneJobDelivery, type PhoneJobOutcome } from "../../shared/phone-jobs.ts";
+export { PHONE_JOB_CODES, phoneJobOutcome, type PhoneJobCode, type PhoneJobDelivery, type PhoneJobOutcome, type PhoneLocationChatBinding } from "../../shared/phone-jobs.ts";
 
 export const PHONE_JOB_TIMEOUT_MS = 45_000;
 export const PHONE_SEND_TIMEOUT_MS = 120_000;
@@ -14,10 +14,11 @@ export const PHONE_RESULT_MAX_BYTES = 262_144;
 export const PHONE_RECONNECT_WAIT_MS = 15_000;
 const RESTARTING = "This server is restarting. Phone jobs resume by themselves once it is back.";
 
-export type PhoneJobOptions = { active: () => boolean; timeoutMs: number; offlineText: string; online: () => boolean; background?: boolean };
+export type PhoneJobOptions = { active: () => boolean; timeoutMs: number; offlineText: string; online: () => boolean; background?: boolean; locationChat?: PhoneLocationChatBinding };
 
 type Job = {
   id: string; tool: string; args: Record<string, unknown>; active: () => boolean; background: boolean; seq: number; expiresAt: number;
+  locationChat?: PhoneLocationChatBinding;
   sent: boolean; leased: boolean; nudged: boolean; resolve: (outcome: PhoneJobOutcome) => void; timer: NodeJS.Timeout; delivery?: NodeJS.Timeout;
   offline?: NodeJS.Timeout;
 };
@@ -51,7 +52,7 @@ export class PhoneJobs {
     const seconds = Math.round(options.timeoutMs / 1000);
     return new Promise<PhoneJobOutcome>(resolve => {
       const job: Job = { id: randomUUID(), tool, args, active: background ? () => true : options.active, background, seq: ++this.seq,
-        expiresAt: Date.now() + options.timeoutMs, sent: false, leased: false, nudged: false, resolve,
+        expiresAt: Date.now() + options.timeoutMs, ...(options.locationChat ? { locationChat: options.locationChat } : {}), sent: false, leased: false, nudged: false, resolve,
         // A job the phone never took never ran; one it took may have.
         timer: setTimeout(() => this.finish(key, phone, job, { ok: false, code: "timeout", error: job.sent || job.leased
           ? `${tool} did not finish on the phone within ${seconds} seconds. It may still have run; check before repeating.`
@@ -95,7 +96,8 @@ export class PhoneJobs {
       const job = this.front(key, phone);
       if (!job) return null;
       this.send(key, phone, job);
-      return { id: job.id, tool: job.tool, arguments: job.args, expiresAt: job.expiresAt, remainingMs: Math.max(0, job.expiresAt - Date.now()) };
+      return { id: job.id, tool: job.tool, arguments: job.args, expiresAt: job.expiresAt, remainingMs: Math.max(0, job.expiresAt - Date.now()),
+        ...(job.locationChat ? { locationChat: job.locationChat } : {}) };
     };
     const queued = next();
     if (queued) return queued;

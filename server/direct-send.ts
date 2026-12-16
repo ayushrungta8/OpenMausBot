@@ -21,6 +21,8 @@ export interface DirectSendInput {
   threadId: string;
   text: string;
   sendId?: string;
+  /** Authenticated phone key for an accepted direct chat send. */
+  phoneChatSource?: string;
   replyTo?: Message;
   sender?: ResolvedSender;
   trigger: UsageTrigger;

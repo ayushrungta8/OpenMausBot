@@ -1,6 +1,7 @@
 package com.openmausbot.companion.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,6 +18,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
@@ -39,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.openmausbot.companion.R
@@ -288,6 +291,208 @@ internal fun SettingsStudioSwitchRow(
             ),
         )
     }
+}
+
+@Composable
+internal fun SettingsGroup(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val palette = studioPalette()
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(palette.surface)
+            .border(1.dp, palette.line.copy(alpha = 0.75f), RoundedCornerShape(20.dp))
+            .padding(vertical = 2.dp),
+        content = content,
+    )
+}
+
+@Composable
+internal fun SettingsGroupDivider(
+    modifier: Modifier = Modifier,
+    inset: Dp = 14.dp,
+) {
+    val palette = studioPalette()
+    HorizontalDivider(
+        modifier = modifier.padding(start = inset, end = 14.dp),
+        thickness = 0.5.dp,
+        color = palette.line.copy(alpha = 0.65f),
+    )
+}
+
+@Composable
+internal fun SettingsGroupRow(
+    title: String,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    value: String? = null,
+    icon: Int? = null,
+    tone: StudioTone = StudioTone.VIOLET,
+    enabled: Boolean = true,
+    destructive: Boolean = false,
+    showChevron: Boolean = true,
+    expanded: Boolean? = null,
+    onClick: (() -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    val palette = studioPalette()
+    val chevron = when {
+        expanded == null -> R.drawable.ic_studio_chevron_right
+        expanded -> R.drawable.visual_settings_chevron_up
+        else -> R.drawable.visual_settings_chevron_down
+    }
+    val base = modifier
+        .fillMaxWidth()
+        .alpha(if (enabled) 1f else 0.45f)
+        .heightIn(min = 56.dp)
+    val rowModifier = if (onClick != null) {
+        base
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+    } else {
+        base
+    }
+    Row(
+        modifier = rowModifier.padding(horizontal = 14.dp, vertical = 9.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) {
+            SettingsStudioTile(icon = icon, tone = tone, size = 34)
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = when {
+                    !enabled -> palette.sub
+                    destructive -> palette.danger
+                    else -> palette.ink
+                },
+                fontSize = 16.sp,
+                lineHeight = 21.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = Int.MAX_VALUE,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    color = palette.sub,
+                    fontSize = 14.sp,
+                    lineHeight = 19.sp,
+                    fontWeight = FontWeight.Normal,
+                    maxLines = Int.MAX_VALUE,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+        }
+        trailing?.invoke()
+        if (trailing == null && !value.isNullOrBlank()) {
+            Text(
+                text = value,
+                color = palette.sub,
+                fontSize = 14.sp,
+                lineHeight = 19.sp,
+                fontWeight = FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (showChevron) {
+            Icon(
+                painter = painterResource(chevron),
+                contentDescription = null,
+                tint = palette.sub,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun SettingsGroupSwitchRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    icon: Int? = null,
+    tone: StudioTone = StudioTone.VIOLET,
+    enabled: Boolean = true,
+    subtitleError: Boolean = false,
+) {
+    val palette = studioPalette()
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.45f)
+            .heightIn(min = 56.dp)
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Switch,
+                onValueChange = onCheckedChange,
+            )
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) {
+            SettingsStudioTile(icon = icon, tone = tone, size = 34)
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = palette.ink,
+                fontSize = 16.sp,
+                lineHeight = 21.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    color = if (subtitleError) palette.danger else palette.sub,
+                    fontSize = 14.sp,
+                    lineHeight = 19.sp,
+                    fontWeight = FontWeight.Normal,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = null,
+            enabled = enabled,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = palette.canvas,
+                checkedTrackColor = palette.ink,
+                uncheckedThumbColor = palette.sub,
+                uncheckedTrackColor = palette.wash,
+            ),
+        )
+    }
+}
+
+@Composable
+internal fun SettingsGroupMessage(
+    text: String,
+    modifier: Modifier = Modifier,
+    error: Boolean = false,
+) {
+    val palette = studioPalette()
+    Text(
+        text = text,
+        color = if (error) palette.danger else palette.sub,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+    )
 }
 
 @Composable

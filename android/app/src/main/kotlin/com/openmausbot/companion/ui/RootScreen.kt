@@ -25,6 +25,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.key
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -207,6 +209,7 @@ fun CompanionRoot(
         ThemePreference.DARK -> true
     }
     SideEffect { onThemeChanged(darkTheme) }
+    val pairedState = key(bondGeneration, connection?.id) { rememberSaveableStateHolder() }
     CompanionTheme(darkTheme = darkTheme) {
         // One place for system insets: the app draws edge to edge, and every
         // screen wants the same answer — keep content clear of the status bar,
@@ -283,7 +286,7 @@ fun CompanionRoot(
                             )
                         }
 
-                        OnboardingRoute.CHATS -> {
+                        OnboardingRoute.CHATS -> pairedState.SaveableStateProvider("paired:$bondGeneration:${connection?.id}") {
                             PairedScreen(
                                 resolution = resolution,
                                 bondGeneration = bondGeneration,
@@ -384,14 +387,25 @@ private fun PairedScreen(
     val agenda = remember(bondGeneration, connection?.id) { HomeAgenda() }
     val tasksTab = destination == Destination.Tasks &&
         navigator.stack.size == 2 && navigator.stack.first() == Destination.Roster
-    Column(Modifier.fillMaxSize()) {
-        Box(Modifier.weight(1f)) {
+    var requestedService by rememberSaveable(connection?.id) { mutableStateOf("") }
+    val screenStates = rememberSaveableStateHolder()
+    val keys = CompanionNavigator.encode(navigator.stack).mapIndexed { index, route -> "$index:$route" }
+    var previous by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    SideEffect {
+        previous.filterNot(keys::contains).forEach(screenStates::removeState)
+        if (previous != keys) previous = keys
+    }
+    Box(Modifier.fillMaxSize()) {
+        screenStates.SaveableStateProvider(keys.last()) {
             when (destination) {
                 Destination.Roster -> RosterScreen(navigator, botCreation, agenda)
                 Destination.Settings -> SettingsScreen(
                     onBack = navigator::pop,
                     onOpenRoutines = { navigator.push(Destination.Routines()) },
-                    onOpenConnectedApps = { navigator.push(Destination.ConnectedApps) },
+                    onOpenConnectedApps = {
+                        requestedService = ""
+                        navigator.push(Destination.ConnectedApps)
+                    },
                     onOpenVoice = { navigator.push(Destination.Voice) },
                 )
                 is Destination.Routines -> RoutinesScreen(
@@ -405,9 +419,12 @@ private fun PairedScreen(
                     onBack = if (tasksTab) null else navigator::pop,
                     onHome = if (tasksTab) navigator::pop else null,
                     homeAgenda = agenda,
-                    onOpenConnectedApps = { navigator.push(Destination.ConnectedApps) },
+                    onOpenConnectedApps = { service ->
+                        requestedService = service
+                        navigator.push(Destination.ConnectedApps)
+                    },
                 )
-                Destination.ConnectedApps -> ConnectedAppsScreen(onBack = navigator::pop)
+                Destination.ConnectedApps -> ConnectedAppsScreen(onBack = navigator::pop, initialService = requestedService)
                 Destination.Voice -> VoiceSettingsScreen(onBack = navigator::pop)
                 // One branch for both shapes of chat address, so a notification's thread
                 // becoming an addressed chat re-reads the same screen instead of

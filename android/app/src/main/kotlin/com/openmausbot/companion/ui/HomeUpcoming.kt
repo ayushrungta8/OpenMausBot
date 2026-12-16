@@ -27,7 +27,6 @@ import com.openmausbot.companion.R
 import com.openmausbot.companion.core.AgendaEvent
 import com.openmausbot.companion.core.AgendaResponse
 import com.openmausbot.companion.core.AgendaSourceState
-import com.openmausbot.companion.core.Bot
 import com.openmausbot.companion.core.Session
 import java.time.Instant
 import java.time.format.DateTimeFormatter
@@ -40,34 +39,29 @@ internal data class HomeUpcomingEvent(
 )
 
 internal class HomeAgenda {
-    private var botId: String? = null
     private var response: AgendaResponse? = null
     private var expires = Instant.MIN
     private var event: HomeUpcomingEvent? = null
 
-    fun upcoming(botId: String?, now: Instant = Instant.now()): HomeUpcomingEvent? =
-        if (this.botId == botId && now < expires) HomeUpcoming.visible(event, now) else null
+    fun upcoming(now: Instant = Instant.now()): HomeUpcomingEvent? =
+        if (now < expires) HomeUpcoming.visible(event, now) else null
 
 
-    fun store(botId: String, response: AgendaResponse?, now: Instant = Instant.now()) {
-        this.botId = botId
+    fun store(response: AgendaResponse?, now: Instant = Instant.now(), selection: AgendaSelection = AgendaSelection()) {
         this.response = response
-        event = response?.let { HomeUpcoming.next(it, now) }
+        event = response?.let { HomeUpcoming.next(it, now, selection) }
         expires = now.plusSeconds(60)
     }
 
-    fun take(botId: String, now: Instant = Instant.now()): AgendaResponse? {
+    fun take(now: Instant = Instant.now()): AgendaResponse? {
         val result = response
         response = null
-        return result?.takeIf { botId == this.botId && now < expires }
+        return result?.takeIf { now < expires }
     }
 }
 
 internal object HomeUpcoming {
     private val TIME_FORMAT = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
-
-    fun defaultBot(bots: List<Bot>, preferredId: String? = null): Bot? =
-        bots.firstOrNull { it.id == preferredId && it.hidden != true } ?: bots.firstOrNull { it.hidden != true }
 
     fun active(status: Session.Status, connectionId: String?): Boolean =
         connectionId != null && status == Session.Status.Live
@@ -75,7 +69,7 @@ internal object HomeUpcoming {
     fun canLoad(status: Session.Status, connectionId: String?, searching: Boolean): Boolean =
         !searching && active(status, connectionId)
 
-    fun next(response: AgendaResponse, now: Instant = Instant.now()): HomeUpcomingEvent? {
+    fun next(response: AgendaResponse, now: Instant = Instant.now(), selection: AgendaSelection = AgendaSelection()): HomeUpcomingEvent? {
         val calendar = response.sources.googlecalendar
         val readable = calendar.canRead &&
             (calendar.state == AgendaSourceState.READY || calendar.state == AgendaSourceState.READ_ONLY)
@@ -86,7 +80,7 @@ internal object HomeUpcoming {
         val today = AgendaRules.today(zoneName, now)
         return response.events
             .asSequence()
-            .filter { !it.allDay && it.status != "cancelled" }
+            .filter { selection.isCalendarSelected(it.calendarId) && !it.allDay && it.status != "cancelled" }
             .mapNotNull { event ->
                 val start = AgendaRules.eventInstant(event, zoneName) ?: return@mapNotNull null
                 if (!start.isAfter(now) || start.atZone(zone).toLocalDate().toString() != today) {

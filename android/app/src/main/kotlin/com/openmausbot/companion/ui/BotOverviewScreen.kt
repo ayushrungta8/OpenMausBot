@@ -10,6 +10,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -21,8 +22,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.openmausbot.companion.R
+import com.openmausbot.companion.core.Bot
 import com.openmausbot.companion.core.BotOverview
 import kotlinx.coroutines.launch
 
@@ -45,18 +50,26 @@ fun BotOverviewScreen(botId: String, onBack: () -> Unit) {
     val connection by session.connection.collectAsState()
     val connectionId = connection?.id
     val scope = rememberCoroutineScope()
+    val bot = remember(state, botId) { state.bot(botId) }
 
     var overview by remember(botId, connectionId) { mutableStateOf<BotOverview?>(null) }
     var loading by remember(botId, connectionId) { mutableStateOf(true) }
     var refreshing by remember(botId, connectionId) { mutableStateOf(false) }
-    var failed by remember(botId, connectionId) { mutableStateOf(false) }
+    var failure by remember(botId, connectionId) { mutableStateOf<OverviewFailure?>(null) }
 
     suspend fun refresh(showProgress: Boolean = false) {
+        if (refreshing || (showProgress && loading)) return
         if (showProgress) refreshing = true
         try {
-            val loaded = session.loadOverview(botId, reportError = false)
-            failed = loaded == null
-            if (loaded != null) overview = loaded
+            var error: Throwable? = null
+            val result = session.loadOverview(botId) { error = it }
+            if (session.connection.value?.id != connectionId) return
+            if (result != null) {
+                overview = result
+                failure = null
+            } else {
+                failure = OverviewRules.loadFailure(session.status.value, error)
+            }
         } finally {
             if (showProgress) refreshing = false
         }
@@ -64,6 +77,7 @@ fun BotOverviewScreen(botId: String, onBack: () -> Unit) {
 
     LaunchedEffect(botId, connectionId) {
         loading = true
+        failure = null
         try {
             refresh()
         } finally {
@@ -71,7 +85,7 @@ fun BotOverviewScreen(botId: String, onBack: () -> Unit) {
         }
     }
 
-    val name = overview?.who?.name ?: state.bot(botId)?.name.orEmpty()
+    val name = overview?.who?.name ?: bot?.name.orEmpty()
     val title = OverviewRules.title(name)
 
     SettingsStudioPage {
@@ -79,7 +93,9 @@ fun BotOverviewScreen(botId: String, onBack: () -> Unit) {
 
         PullToRefreshBox(
             isRefreshing = refreshing,
-            onRefresh = { scope.launch { refresh(showProgress = true) } },
+            onRefresh = {
+                if (failure?.canRetry != false) scope.launch { refresh(showProgress = true) }
+            },
             modifier = Modifier.fillMaxWidth().weight(1f),
         ) {
             Column(
@@ -102,26 +118,29 @@ fun BotOverviewScreen(botId: String, onBack: () -> Unit) {
                         },
                     )
                     else -> {
-                        if (failed) {
+                        failure?.let { problem ->
                             SettingsStudioNotice(
-                                title = if (current == null) OverviewRules.FAILED else "Couldn’t refresh the overview",
-                                text = if (current == null) {
-                                    "Check the connection to your computer and try again."
-                                } else {
-                                    "Showing the last loaded details."
-                                },
+                                title = if (current == null) problem.title else "Couldn’t refresh the overview",
+                                text = listOfNotNull(problem.message, problem.nextStep).joinToString("\n\n"),
+                                error = true,
                                 modifier = Modifier.padding(top = 12.dp),
                             )
-                            SettingsStudioRow(
-                                icon = R.drawable.visual_settings_refresh,
-                                tone = StudioTone.BLUE,
-                                title = "Try again",
-                                enabled = !refreshing,
-                                showChevron = false,
-                                onClick = { scope.launch { refresh(showProgress = true) } },
-                            )
+                            if (problem.canRetry) {
+                                SettingsStudioRow(
+                                    icon = R.drawable.visual_settings_refresh,
+                                    tone = StudioTone.BLUE,
+                                    title = "Try again",
+                                    enabled = !refreshing,
+                                    showChevron = false,
+                                    onClick = { scope.launch { refresh(showProgress = true) } },
+                                )
+                            }
                         }
-                        if (current != null) OverviewBody(current)
+                        if (current != null) {
+                            OverviewBody(current, bot)
+                        } else if (failure != null && bot != null) {
+                            OverviewFallback(bot)
+                        }
                     }
                 }
             }
@@ -130,8 +149,11 @@ fun BotOverviewScreen(botId: String, onBack: () -> Unit) {
 }
 
 @Composable
-private fun OverviewBody(overview: BotOverview) {
+private fun OverviewBody(overview: BotOverview, bot: Bot?) {
     val instructions = remember(overview.who.soulLead) { OverviewRules.instructions(overview.who.soulLead) }
+    val browser = remember(overview.reaches) { OverviewRules.browserCapability(overview) }
+    val computer = remember(overview.reaches, bot) { OverviewRules.computerCapability(overview, bot) }
+    val otherReaches = remember(overview.reaches) { OverviewRules.otherReaches(overview.reaches) }
     var instructionsExpanded by rememberSaveable { mutableStateOf(false) }
 
     SettingsStudioSectionLabel(OverviewRules.WHO)
@@ -158,6 +180,9 @@ private fun OverviewBody(overview: BotOverview) {
         }
     }
 
+    SettingsStudioSectionLabel(OverviewRules.ACCESS)
+    CapabilityRows(browser, computer)
+
     SettingsStudioSectionLabel(OverviewRules.DOES)
     if (overview.does.isEmpty()) {
         SettingsStudioFootnote(OverviewRules.EMPTY_DOES)
@@ -172,9 +197,9 @@ private fun OverviewBody(overview: BotOverview) {
         }
     }
 
-    if (overview.reaches.isNotEmpty()) {
+    if (otherReaches.isNotEmpty()) {
         SettingsStudioSectionLabel(OverviewRules.REACHES)
-        overview.reaches.forEach { line ->
+        otherReaches.forEach { line ->
             SettingsStudioRow(
                 icon = R.drawable.ic_hub,
                 tone = StudioTone.BLUE,
@@ -209,4 +234,58 @@ private fun OverviewBody(overview: BotOverview) {
             )
         }
     }
+}
+
+@Composable
+private fun OverviewFallback(bot: Bot) {
+    val browser = OverviewRules.browserCapability(null)
+    val computer = OverviewRules.computerCapability(null, bot)
+
+    SettingsStudioSectionLabel(OverviewRules.WHO)
+    SettingsStudioRow(
+        icon = R.drawable.ic_studio_overview,
+        tone = StudioTone.VIOLET,
+        title = bot.name,
+        subtitle = bot.title.takeIf { it.isNotBlank() },
+        showChevron = false,
+    )
+    if (bot.description.isNotBlank()) {
+        SettingsStudioFootnote(bot.description)
+    }
+
+    SettingsStudioSectionLabel(OverviewRules.ACCESS)
+    CapabilityRows(browser, computer)
+}
+
+@Composable
+private fun CapabilityRows(browser: BrowserCapability, computer: ComputerCapability) {
+    SettingsStudioRow(
+        icon = R.drawable.ic_hub,
+        tone = StudioTone.BLUE,
+        title = OverviewRules.BROWSER,
+        subtitle = browser.detail,
+        showChevron = false,
+        trailing = { OverviewValue(browser.value) },
+    )
+    SettingsStudioRow(
+        icon = R.drawable.ic_display,
+        tone = StudioTone.MINT,
+        title = OverviewRules.COMPUTER,
+        subtitle = computer.detail,
+        showChevron = false,
+        trailing = { OverviewValue(computer.value) },
+    )
+}
+
+@Composable
+private fun OverviewValue(text: String) {
+    val palette = studioPalette()
+    Text(
+        text = text,
+        color = palette.sub,
+        fontSize = 14.sp,
+        lineHeight = 19.sp,
+        fontWeight = FontWeight.Medium,
+        textAlign = TextAlign.End,
+    )
 }

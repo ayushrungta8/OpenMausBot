@@ -1,20 +1,18 @@
 package com.openmausbot.companion.ui
 
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -25,6 +23,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -36,11 +35,11 @@ import com.openmausbot.companion.core.QuickReply
 import com.openmausbot.companion.storage.ChatPreferences
 
 /**
- * The editor behind Settings → Chat → Quick replies.
+ * The editor behind Settings → Quick replies.
  *
- * Material dialogs do not have iOS's built-in list edit mode, so ordering is
- * explicit with Move up/down controls. It is equally available to keyboard and
- * TalkBack users and, unlike a drag-only list, works on a narrow handset.
+ * One phone-wide list, shared by every bot and group. Material sheets do not
+ * have iOS's built-in list edit mode, so ordering is explicit with Move up/down
+ * controls; that also works for keyboard and TalkBack users on a narrow phone.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -52,65 +51,99 @@ fun QuickRepliesEditor(
     var editing by remember { mutableStateOf<QuickReply?>(null) }
     var adding by remember { mutableStateOf(false) }
     var confirmReset by remember { mutableStateOf(false) }
+    val palette = studioPalette()
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Quick replies") },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    if (replies.isEmpty()) {
-                        "Add a prompt you want to reuse in chat."
-                    } else {
-                        "These prompts appear above an empty chat composer."
-                    },
-                    fontSize = 13.sp,
-                    color = secondaryTint,
-                )
+    StudioCompactSheet(
+        title = "Quick replies",
+        subtitle = QuickRepliesPolicy.SCOPE,
+        onDismiss = onDismiss,
+    ) {
+        if (replies.isEmpty()) {
+            Text(
+                text = QuickRepliesPolicy.emptyExample(),
+                color = palette.sub,
+                fontSize = 14.sp,
+                lineHeight = 19.sp,
+                modifier = Modifier.padding(start = 2.dp, bottom = 12.dp),
+            )
+        } else {
+            SettingsGroup {
                 replies.forEachIndexed { index, reply ->
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Row(modifier = Modifier.fillMaxWidth()) {
+                    if (index > 0) SettingsGroupDivider()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 4.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(reply.title, fontWeight = FontWeight.Medium, maxLines = 1)
                                 Text(
-                                    reply.prompt,
-                                    fontSize = 12.sp,
-                                    color = secondaryTint,
+                                    text = reply.title,
+                                    color = palette.ink,
+                                    fontSize = 16.sp,
+                                    lineHeight = 21.sp,
+                                    fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                                Text(
+                                    text = reply.prompt,
+                                    color = palette.sub,
+                                    fontSize = 14.sp,
+                                    lineHeight = 19.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
                             }
-                            TextButton(onClick = { editing = reply }) { Text("Edit") }
+                            SettingsStudioQuietButton(text = "Edit", onClick = { editing = reply })
                         }
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            TextButton(
-                                enabled = index > 0,
+                            SettingsStudioQuietButton(
+                                text = "Move up",
+                                enabled = QuickRepliesPolicy.canMoveUp(index),
                                 onClick = { preferences.setQuickReplies(replies.move(index, index - 1)) },
-                            ) { Text("Move up") }
-                            TextButton(
-                                enabled = index < replies.lastIndex,
+                            )
+                            SettingsStudioQuietButton(
+                                text = "Move down",
+                                enabled = QuickRepliesPolicy.canMoveDown(index, replies.size),
                                 onClick = { preferences.setQuickReplies(replies.move(index, index + 1)) },
-                            ) { Text("Move down") }
-                            TextButton(
+                            )
+                            SettingsStudioQuietButton(
+                                text = "Remove",
+                                destructive = true,
                                 onClick = { preferences.setQuickReplies(replies.filterNot { it.id == reply.id }) },
-                            ) { Text("Remove") }
+                            )
                         }
-                        HorizontalDivider()
                     }
                 }
-                TextButton(onClick = { confirmReset = true }) {
-                    Text("Restore defaults")
-                }
             }
-        },
-        confirmButton = {
-            Button(onClick = { adding = true }) { Text("Add reply") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Done") } },
-    )
+        }
+        Spacer(Modifier.padding(top = 12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SettingsStudioQuietButton(
+                text = "Restore defaults",
+                onClick = { confirmReset = true },
+            )
+            Spacer(Modifier.weight(1f))
+            SettingsStudioQuietButton(
+                text = "Done",
+                onClick = onDismiss,
+            )
+        }
+        Spacer(Modifier.padding(top = 4.dp))
+        StudioButton(
+            text = "Add reply",
+            onClick = { adding = true },
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
 
     editing?.let { reply ->
         QuickReplyForm(
@@ -136,7 +169,7 @@ fun QuickRepliesEditor(
         AlertDialog(
             onDismissRequest = { confirmReset = false },
             title = { Text("Restore default replies?") },
-            text = { Text("The four default replies will replace your current list.") },
+            text = { Text(QuickRepliesPolicy.resetMessage()) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -165,10 +198,21 @@ private fun QuickReplyForm(
     val haptics = rememberHaptics()
     val cleanTitle = title.trim()
     val cleanPrompt = prompt.trim()
+    val palette = studioPalette()
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (initial.title.isBlank()) "New quick reply" else "Edit quick reply") },
+        containerColor = palette.surface,
+        titleContentColor = palette.ink,
+        textContentColor = palette.ink,
+        title = {
+            Text(
+                if (initial.title.isBlank()) "New quick reply" else "Edit quick reply",
+                fontSize = 18.sp,
+                lineHeight = 24.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(
@@ -188,7 +232,7 @@ private fun QuickReplyForm(
                     maxLines = 5,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Text("Icon", fontSize = 13.sp, color = secondaryTint)
+                Text("Icon", fontSize = 14.sp, color = palette.sub)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
