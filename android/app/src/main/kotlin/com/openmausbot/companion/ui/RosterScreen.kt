@@ -139,7 +139,6 @@ internal fun rememberHomeBotCreation(bondGeneration: Int = 0): HomeBotCreation {
 internal fun RosterScreen(
     navigator: CompanionNavigator,
     botCreation: HomeBotCreation = rememberHomeBotCreation(),
-    homeAgenda: HomeAgenda? = null,
 ) {
     val palette = studioPalette()
     val environment = LocalCompanion.current
@@ -149,6 +148,7 @@ internal fun RosterScreen(
     val state by session.state.collectAsState()
     val connection by session.connection.collectAsState()
     val status by session.status.collectAsState()
+    val savedChats by session.showingSavedChats.collectAsState()
     // The same preference the transcript folds by, from the same store: a reader
     // who turned activity off must not still read tool names here.
     val activityDetail by environment.chatPreferences.activityDetail.collectAsState()
@@ -169,29 +169,31 @@ internal fun RosterScreen(
     val query = bar.query.trim()
     val connectionId = connection?.id
     val listState = rememberLazyListState()
-    val canLoadUpcoming = HomeUpcoming.canLoad(status, connectionId, bar.searchOpen)
-    var upcoming by remember(session, connectionId) {
-        mutableStateOf(homeAgenda?.upcoming())
+    val canShowUpcoming = HomeUpcoming.canShow(status, connectionId)
+    var upcoming by remember(session, connectionId) { mutableStateOf<HomeUpcomingEvent?>(null) }
+
+    suspend fun loadUpcoming(reuseFresh: Boolean) {
+        if (session.connection.value?.id != connectionId) return
+        val loaded = session.loadAgenda(null, reuseFresh = reuseFresh) { code ->
+            if (code == 401 || code == 403 || code == 404) upcoming = null
+        }
+        if (loaded != null && HomeUpcoming.active(session.status.value, connectionId)) {
+            if (!listState.canScrollBackward && !listState.isScrollInProgress) listState.requestScrollToItem(0)
+            upcoming = HomeUpcoming.next(loaded, selection = AgendaSelectionStore.get(session))
+        }
     }
-    var upcomingLoaded by remember(session, connectionId) {
-        mutableStateOf(false)
-    }
-    LaunchedEffect(session, connectionId, canLoadUpcoming) {
-        if (!HomeUpcoming.active(session.status.value, connectionId)) {
+
+    LaunchedEffect(session, connectionId, status, bar.searchOpen, refreshing) {
+        if (!canShowUpcoming) {
             upcoming = null
-            upcomingLoaded = false
             return@LaunchedEffect
         }
-        if (!canLoadUpcoming || upcomingLoaded) return@LaunchedEffect
-        val loaded = session.loadAgenda(null)
-        val stillActive = session.connection.value?.id == connectionId &&
-            session.status.value == Session.Status.Live
-        if (stillActive) {
-            val selection = AgendaSelectionStore.get(session)
-            homeAgenda?.store(loaded, selection = selection)
-            if (!listState.canScrollBackward && !listState.isScrollInProgress) listState.requestScrollToItem(0)
-            upcoming = loaded?.let { HomeUpcoming.next(it, selection = selection) }
-            upcomingLoaded = true
+        if (bar.searchOpen || refreshing) return@LaunchedEffect
+        if (upcoming == null) {
+            upcoming = session.cachedAgenda()?.let { HomeUpcoming.next(it, selection = AgendaSelectionStore.get(session)) }
+        }
+        if (HomeUpcoming.canLoad(status, connectionId, bar.searchOpen)) {
+            loadUpcoming(reuseFresh = true)
         }
     }
     val density = LocalDensity.current
@@ -411,10 +413,14 @@ internal fun RosterScreen(
                 onRefresh = {
                     scope.launch {
                         refreshing = true
-                        // Session.refresh waits until the stream leaves connecting
-                        // (or 10s), so the spinner means what it appears to mean.
-                        session.refresh()
-                        refreshing = false
+                        try {
+                            session.refresh()
+                            if (HomeUpcoming.active(session.status.value, connectionId) && !bar.searchOpen) {
+                                loadUpcoming(reuseFresh = false)
+                            }
+                        } finally {
+                            refreshing = false
+                        }
                     }
                 },
                 modifier = Modifier
@@ -513,10 +519,11 @@ internal fun RosterScreen(
                             }
                         }
                         val upcomingEvent = HomeUpcoming.visible(upcoming)
-                        if (upcomingEvent != null && HomeUpcoming.active(status, connectionId)) {
+                        if (upcomingEvent != null && canShowUpcoming) {
                             item(key = "up-next") {
                                 HomeUpcomingCard(
                                     event = upcomingEvent,
+                                    saved = status != Session.Status.Live,
                                     onClick = { navigator.push(Destination.Tasks) },
                                 )
                             }
@@ -530,7 +537,7 @@ internal fun RosterScreen(
                         if (unsectioned.isNotEmpty()) {
                             item(key = "chats-label") {
                                 HomeSectionLabel(
-                                    "Chats",
+                                    if (savedChats) "Chats · Saved on this phone" else "Chats",
                                     icon = R.drawable.ic_home_chat,
                                     modifier = Modifier.padding(start = StudioGutter, end = StudioGutter, top = 4.dp, bottom = 4.dp),
                                 )
