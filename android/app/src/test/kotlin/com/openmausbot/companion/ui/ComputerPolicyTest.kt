@@ -55,7 +55,7 @@ class ComputerPolicyTest {
     @Test
     fun `the VNC note names the desktop section that exists`() {
         assertEquals(
-            "Allow this phone in the computer’s Phone settings.",
+            "Open Settings → Remote access on your computer to manage this phone’s access.",
             ComputerPolicy.VNC_NOTE,
         )
     }
