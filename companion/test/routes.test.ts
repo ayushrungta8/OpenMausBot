@@ -733,6 +733,8 @@ describe("what it may not", () => {
 describe("browser control", () => {
   it("allows the live stream and the action channel, and nothing else under browser/", () => {
     expect(allowed("GET", "/api/bots/b1/browser/live")).toBe(true);
+    expect(allowed("GET", "/api/bots/b1/browser/preview")).toBe(true);
+    expect(allowed("POST", "/api/bots/b1/browser/preview")).toBe(false);
     expect(allowed("POST", "/api/bots/b1/browser/action")).toBe(true);
     expect(allowed("POST", "/api/bots/b1/browser/live")).toBe(false);
     expect(allowed("GET", "/api/bots/b1/browser/action")).toBe(false);
@@ -742,6 +744,7 @@ describe("browser control", () => {
 
   it("classifies exactly the two routes as needing the browser capability", () => {
     expect(isBrowserControlAccess("GET", "/api/bots/b1/browser/live")).toBe(true);
+    expect(isBrowserControlAccess("GET", "/api/bots/b1/browser/preview")).toBe(true);
     expect(isBrowserControlAccess("POST", "/api/bots/b1/browser/action")).toBe(true);
     expect(isBrowserControlAccess("GET", "/api/bots/b1/messages")).toBe(false);
     expect(isBrowserControlAccess("POST", "/api/bots/b1/computer/join")).toBe(false);

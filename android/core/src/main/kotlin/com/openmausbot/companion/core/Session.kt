@@ -5,6 +5,7 @@ import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -15,6 +16,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -140,7 +145,10 @@ class Session(
     val pairingRequested: StateFlow<Boolean> = _pairingRequested.asStateFlow()
 
     private var registry = ConnectionRegistry()
-    private var client: CompanionClient? = null
+    private val activeClients = MutableStateFlow<CompanionClient?>(null)
+    private var client: CompanionClient?
+        get() = activeClients.value
+        set(value) { activeClients.value = value }
     private var token: String? = null
     private var rotation = CandidateRotation(emptyList())
     private var streamJob: Job? = null
@@ -1577,6 +1585,24 @@ class Session(
 
     suspend fun interrupt(bot: Bot) {
         perform { it.interrupt(bot.id, bot.threadId) }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun browserPreview(botId: String, threadId: String?): Flow<BrowserPreview> = flow {
+        val computerId = _connection.value?.id
+        emitAll(
+            activeClients.transformLatest { activeClient ->
+                if (activeClient == null || computerId == null || activeClient.connection.id != computerId) {
+                    emit(BrowserPreview.Offline)
+                } else {
+                    emitAll(pollBrowserPreview {
+                        val preview = activeClient.browserPreview(botId, threadId)
+                        if (client !== activeClient) throw CancellationException()
+                        preview
+                    })
+                }
+            }.buffer(0),
+        )
     }
 
     suspend fun cloudDesktop(forBot: Bot): URI {

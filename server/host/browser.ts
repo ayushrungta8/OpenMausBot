@@ -1,7 +1,7 @@
 // The bots' browser as the server hosts it: the engine's runtime and live view, which session a bot's browser is, and
 // the integration a turn mounts. browserEngine.engine picks agent-browser (the default) or the new Chrome engine; a
 // person's own Chrome (My Chrome) stays on agent-browser either way.
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -36,7 +36,7 @@ import { BrowserSweep, browserIdleMs, type BrowserCleanupWireRequest } from "../
 import { AudienceBrowsers, audienceBrowserSuffix } from "../browser/audience.ts";
 import type { BrowserSitesTarget } from "../browser-sites.ts";
 import { namedUploadPaths } from "../browser-upload.ts";
-import { createBrowserDaemons } from "./browser-daemons.ts";
+import { existingBrowsers } from "./existing-browsers.ts";
 import type { BrowserSitesRef } from "../routes/browser-sites.ts";
 import { chromeLauncher } from "../browser/chrome/launcher.ts";
 import { LAUNCHER_SECCOMP_FD, browserLanguage, type LauncherBox } from "../browser/chrome/wrapper.ts";
@@ -783,30 +783,10 @@ export function createBrowserHost(deps: BrowserHostDeps) {
     if (chromeTarget(session, spec)) return chromeEngine.service.runs(session);
     return existsSync(browserDaemonFile(browserRuntimeEnv({ ...spec?.env, AGENT_BROWSER_SESSION: session }), ".pid"));
   }
-  const browserDaemons = createBrowserDaemons();
-  /** Each running agent-browser daemon (its session's pid file) with the bots whose browser it is: one bot's own, or a
-   * profile's several bots share. For the per-bot footprint (perf/bot-footprint.ts): one small file read a session. */
-  function browserOwners(): Array<{ pid: number; start?: string; session: string; botIds: string[]; kind: "browser" }> {
-    return [...usedBrowserSessions].flatMap(([session, spec]) => {
-      // A browser attached to the person's own Chrome is theirs, not a bot's.
-      if (attachesToChrome(spec.env)) return [];
-      const target = chromeTarget(session, spec);
-      if (target) {
-        const profile = chromeEngine.service.profiles().find((p) => p.key === target.key);
-        const pid = profile?.run?.opened.surface === "pane" ? null : (profile?.run?.opened.pid ?? null);
-        if (!pid || pid <= 0) return [];
-        const botIds = store.bots.filter((bot) => browserSessionsOf(bot.id, bot.browserProfile).includes(session)).map((bot) => bot.id);
-        return [{ pid, session, botIds, kind: "browser" as const }];
-      }
-      let pid: number;
-      try { pid = Number(readFileSync(browserDaemonFile(browserRuntimeEnv({ ...spec.env, AGENT_BROWSER_SESSION: session }), ".pid"), "utf8").trim()); } catch { return []; }
-      // Only a pid checked to run this session's daemon (the file may outlive it on a Cloud's volume): browser-daemons.ts.
-      const daemon = browserDaemons.owner(spec.command, session, pid);
-      if (!daemon) return [];
-      const botIds = store.bots.filter((bot) => browserSessionsOf(bot.id, bot.browserProfile).includes(session)).map((bot) => bot.id);
-      return [{ ...daemon, session, botIds, kind: "browser" as const }];
-    });
-  }
+  const { browserOwners, browserPreview } = existingBrowsers({
+    store, enabled: () => builtInBrowserEnabled(cfg), usesMyChrome, temporaryBrowserSessions, currentBrowserSession, usedBrowserSessions,
+    isRemote: (session) => Boolean(remoteOf(session)), browserRunning, browserRuntime, turnResources, browserSessionsOf, browserFrame, chromeEngine,
+  });
   /** Closes the browsers of the conversations whose engine the memory cap stopped (bot-memory-cap.ts), as one stopped for
    * memory is: each conversation's own session, so on a Team Cloud the same bot's browsers for other members stay open;
    * never one on the person's own Chrome, never a profile another bot uses. */
@@ -991,7 +971,7 @@ export function createBrowserHost(deps: BrowserHostDeps) {
     currentBrowserSession, forgetTemporaryBrowser, myChromeAvailable, browserProfilesForStatus, lentChromeSummary, usesMyChrome, browserSessionSpec, browserIntegration,
     browserReady, currentBrowserSpec, loginInput, browserSystemPrompt, signedInSitesRefusal, closeBrowser, browserEngineSwitched,
     eraseDeletedBrowser, engineSummary, engineBrowsers, browserAudience, browserSessionsOf, signedInSitesTarget, uploadPaths,
-    eraseAudienceBrowsers, browserOwners, closeCapBrowsers, signInBackupRoutes, browserPageUrl, browserFrame,
+    eraseAudienceBrowsers, browserOwners, closeCapBrowsers, signInBackupRoutes, browserPageUrl, browserFrame, browserPreview,
     cloudBrowserBusy: (owner: string) => cloudBrowser?.busy(owner) ?? false,
     cloudBrowserReport: () => cloudBrowser?.report() ?? null,
     /** The browser sandbox's idle sweep, run now (it runs on its own every 30 s while a session is open). */

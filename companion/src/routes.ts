@@ -34,7 +34,7 @@ export const CLOUD_DESKTOP_CONTROL_ROUTE = {
  * a bot's browser is normally signed into the person's real accounts. */
 export const BROWSER_LIVE_ROUTE = {
   method: "GET",
-  path: /^\/api\/bots\/[\w-]+\/browser\/live$/,
+  path: /^\/api\/bots\/[\w-]+\/browser\/(?:live|preview)$/,
 } as const;
 
 export const BROWSER_ACTION_ROUTE = {

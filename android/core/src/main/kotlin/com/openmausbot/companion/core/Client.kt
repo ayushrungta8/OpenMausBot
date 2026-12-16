@@ -6,6 +6,7 @@ import java.net.InetAddress
 import java.net.NetworkInterface
 import java.net.URI
 import java.net.UnknownHostException
+import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
@@ -162,6 +163,11 @@ class CompanionClient(
         .connectTimeout(ACTION_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .readTimeout(STREAM_IDLE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .writeTimeout(ACTION_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .build()
+
+    private val browserPreviewClient = actionClient.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
         .build()
 
     private val avatarGenerationClient = baseClient.newBuilder()
@@ -991,6 +997,45 @@ class CompanionClient(
         sendUnit(makeRequest("POST", "/api/groups/${segment(roomId)}/read", body = jsonBody("threadId" to threadId)))
     }
 
+    internal suspend fun browserPreview(botId: String, threadId: String?): BrowserPreview {
+        val request = makeRequest(
+            "GET",
+            "/api/bots/${segment(botId)}/browser/preview",
+            threadId?.let { listOf("threadId" to it) }.orEmpty(),
+        )
+        val response = perform(request, browserPreviewClient, maxBodyBytes = BROWSER_PREVIEW_MAX_BYTES)
+        return when (response.code) {
+            200 -> decodeBrowserPreview(response.data)
+            204 -> BrowserPreview.Closed
+            401, 403 -> BrowserPreview.PermissionDenied
+            404 -> throw APIError.Status(404)
+            502, 503, 504 -> BrowserPreview.Offline
+            else -> BrowserPreview.Unavailable
+        }
+    }
+
+    private fun decodeBrowserPreview(body: ByteArray): BrowserPreview {
+        val frame = try {
+            CompanionJson.decodeFromString<BrowserPreviewBody>(body.toString(Charsets.UTF_8))
+        } catch (_: SerializationException) {
+            return BrowserPreview.Unavailable
+        }
+        val signature = when (frame.format) {
+            "jpeg" -> "/9j/"
+            "png" -> "iVBORw0KGgo"
+            else -> return BrowserPreview.Unavailable
+        }
+        if (!frame.data.startsWith(signature)) return BrowserPreview.Unavailable
+        return try {
+            BrowserPreview.Frame(Base64.getDecoder().decode(frame.data))
+        } catch (_: IllegalArgumentException) {
+            BrowserPreview.Unavailable
+        }
+    }
+
+    @Serializable
+    private data class BrowserPreviewBody(val data: String, val format: String)
+
     fun events(since: String?, screens: Boolean = false): Flow<StreamFrame> {
         val query = buildList {
             add("screens" to if (screens) "on" else "off")
@@ -1069,18 +1114,20 @@ class CompanionClient(
     private suspend fun perform(
         request: Request,
         requestClient: OkHttpClient = actionClient,
+        maxBodyBytes: Long? = null,
     ): RawResponse {
         if (token != null && connection.serverEnvironmentId != null &&
             environment().environmentId != connection.serverEnvironmentId
         ) {
             throw APIError.Status(401, "This address belongs to a different server. Pair again to continue.")
         }
-        return performUnchecked(request, requestClient)
+        return performUnchecked(request, requestClient, maxBodyBytes)
     }
 
     private suspend fun performUnchecked(
         request: Request,
         requestClient: OkHttpClient = actionClient,
+        maxBodyBytes: Long? = null,
     ): RawResponse = suspendCancellableCoroutine { continuation ->
         val call = requestClient.newCall(request)
         continuation.invokeOnCancellation { call.cancel() }
@@ -1099,7 +1146,17 @@ class CompanionClient(
                         val result = RawResponse(
                             code = response.code,
                             headers = response.headers,
-                            data = response.body?.bytes() ?: ByteArray(0),
+                            data = response.body?.let { body ->
+                                if (maxBodyBytes == null) {
+                                    body.bytes()
+                                } else {
+                                    val source = body.source()
+                                    if (source.request(maxBodyBytes + 1)) {
+                                        throw IOException("The computer sent a response that was too large.")
+                                    }
+                                    source.readByteArray()
+                                }
+                            } ?: ByteArray(0),
                         )
                         if (continuation.isActive) continuation.resume(result)
                     }
@@ -1131,6 +1188,7 @@ class CompanionClient(
          */
         const val ALREADY_DRAINED = "no such queued message"
 
+        private const val BROWSER_PREVIEW_MAX_BYTES = 4L * 1024 * 1024
         private const val ACTION_TIMEOUT_SECONDS = 20L
         private const val AVATAR_GENERATION_TIMEOUT_SECONDS = 150L
         /** The harness allows the updater three minutes; leave room to hear back. */

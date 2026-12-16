@@ -61,6 +61,7 @@ import com.openmausbot.companion.core.forTask
 import com.openmausbot.companion.core.target
 import java.util.Calendar
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -103,6 +104,7 @@ class AndroidThreadNavigationTest {
     private val requests = ConcurrentLinkedQueue<RecordedRequest>()
     private var answerAction: (RecordedRequest) -> MockResponse = { MockResponse().setResponseCode(503) }
     private var answerHistory: () -> MockResponse = { json("""{"messages":[],"hasMore":false}""") }
+    private var answerBrowserPreview: () -> MockResponse = { MockResponse().setResponseCode(404) }
     private var answerRoutines: () -> MockResponse = { MockResponse().setResponseCode(404) }
     private val sceneIds = AtomicInteger()
     private val unavailable = "The computer answered with an error (503)."
@@ -126,6 +128,7 @@ class AndroidThreadNavigationTest {
                     request.path == "/api/config" -> json("{}")
                     request.path == "/api/instances" -> json("""{"instances":[]}""")
                     request.path == "/api/routines" -> answerRoutines()
+                    request.requestUrl?.encodedPath?.endsWith("/browser/preview") == true -> answerBrowserPreview()
                     request.path?.startsWith("/api/search") == true -> json("""{"hits":[]}""")
                     request.path?.startsWith("/api/threads/") == true -> answerHistory()
                     else -> MockResponse().setResponseCode(404)
@@ -142,15 +145,49 @@ class AndroidThreadNavigationTest {
     }
 
     @Test
-    fun `the idle computer shows a static explanation`() {
+    fun `the idle computer with no preview shows a static state`() {
         mount(bot = fixture.copy(busy = false)) {
             ComputerScreen(fixture.id, onBack = {})
         }
 
-        compose.onNodeWithText("Computer is idle").assertIsDisplayed()
-        compose.onNodeWithText("A preview appears while this bot is working.").assertIsDisplayed()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText("No live preview").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("No live preview").assertIsDisplayed()
         compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo))
             .assertDoesNotExist()
+    }
+
+    @Test
+    fun `the idle computer shows the open browser in this thread and drops its frame when it closes`() {
+        val open = AtomicBoolean(true)
+        answerBrowserPreview = {
+            if (open.get()) {
+                json("""{"format":"png","data":"iVBORw0KGgoAAAANSUhEUgAAACAAAAASCAIAAAC1qksFAAAAH0lEQVR4nGMInnmLpohh1IJRC0YtGLVg1IJRC+hhAQAcp/2uxG2B9wAAAABJRU5ErkJggg=="}""")
+            } else {
+                MockResponse().setResponseCode(204)
+            }
+        }
+        mount(bot = fixture.copy(busy = false, computer = "browser")) {
+            ComputerScreen(fixture.id, onBack = {}, threadId = "second")
+        }
+
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText("Live preview").fetchSemanticsNodes().isNotEmpty()
+        }
+        val previewDescription = "${fixture.name}'s computer"
+        compose.onNodeWithContentDescription(previewDescription).assertIsDisplayed()
+        assertTrue(requests.any {
+            it.method == "GET" &&
+                it.requestUrl?.encodedPath == "/api/bots/${fixture.id}/browser/preview" &&
+                it.requestUrl?.queryParameter("threadId") == "second"
+        })
+
+        open.set(false)
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText("Nothing open to watch").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithContentDescription(previewDescription).assertDoesNotExist()
     }
 
     @Test
@@ -159,6 +196,9 @@ class AndroidThreadNavigationTest {
             ComputerScreen(fixture.id, onBack = {})
         }
 
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText("Waiting for a preview…").fetchSemanticsNodes().isNotEmpty()
+        }
         compose.onNodeWithText("Waiting for a preview…").assertIsDisplayed()
         compose.onNode(
             SemanticsMatcher.expectValue(SemanticsProperties.ProgressBarRangeInfo, ProgressBarRangeInfo.Indeterminate),
@@ -168,7 +208,7 @@ class AndroidThreadNavigationTest {
     @Test
     @Config(qualifiers = "w360dp-h800dp-mdpi")
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun `bot chat keeps call in the header and computer in chat actions`() {
+    fun `bot chat puts call beside dictation and keeps computer in chat actions`() {
         var computerBotId: String? = null
         mount {
             CompanionTheme(darkTheme = true) {
@@ -185,11 +225,30 @@ class AndroidThreadNavigationTest {
         compose.onNodeWithText("First thread").assertDoesNotExist()
         val back = compose.onNodeWithContentDescription("Back").fetchSemanticsNode().boundsInRoot
         val identity = compose.onNodeWithText(fixture.name).fetchSemanticsNode().boundsInRoot
-        val call = compose.onNodeWithContentDescription("Start call").fetchSemanticsNode().boundsInRoot
-        val mic = compose.onNodeWithContentDescription("Start dictation").fetchSemanticsNode().boundsInRoot
+        val call = compose.onNodeWithContentDescription("Start call")
+        val mic = compose.onNodeWithContentDescription("Start dictation")
+        val plus = compose.onNodeWithContentDescription("Add attachment").fetchSemanticsNode().boundsInRoot
+        val callBounds = call.fetchSemanticsNode().boundsInRoot
+        val micBounds = mic.fetchSemanticsNode().boundsInRoot
+        val input = compose.onNode(hasSetTextAction())
+        val inputBounds = input.fetchSemanticsNode().boundsInRoot
         assertEquals(back.height, identity.height)
-        assertEquals(back.center.y, call.center.y)
-        assertTrue(call.bottom < mic.top)
+        assertTrue(back.bottom < callBounds.top)
+        assertEquals(plus.center.y, callBounds.center.y)
+        assertEquals(micBounds.center.y, callBounds.center.y)
+        assertTrue(plus.right <= inputBounds.left)
+        assertTrue(inputBounds.right <= micBounds.left)
+        assertEquals(micBounds.right, callBounds.left)
+
+        val send = compose.onNodeWithContentDescription("Send message")
+        input.performTextInput("Draft")
+        call.assertDoesNotExist()
+        mic.assertIsDisplayed()
+        assertEquals(callBounds.center.x, send.fetchSemanticsNode().boundsInRoot.center.x)
+        input.performTextReplacement("")
+        send.assertDoesNotExist()
+        call.assertIsDisplayed()
+
         compose.onNodeWithContentDescription("Computer").assertDoesNotExist()
         compose.onNodeWithContentDescription("Chat actions").performClick()
         compose.onNodeWithText("Watch computer").performClick()
@@ -202,6 +261,22 @@ class AndroidThreadNavigationTest {
         compose.onNodeWithText("Markdown", substring = false).assertIsDisplayed()
         compose.onNodeWithText("JSON", substring = false).assertIsDisplayed()
         assertTrue(requests.none { it.path?.contains("/export") == true })
+    }
+
+    @Test
+    fun `room chat keeps dictation available without offering a live call`() {
+        val chat = Chat.RoomChat(room())
+        mount(fleet = Fleet(listOf(fixture), listOf(chat.room))) {
+            ChatScreen(
+                Destination.Chat(chat.target),
+                onResolved = {}, onBack = {},
+                onOpenComputer = {},
+                onOpenOverview = {},
+            )
+        }
+
+        compose.onNodeWithContentDescription("Start dictation").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Start call").assertDoesNotExist()
     }
 
     @Test

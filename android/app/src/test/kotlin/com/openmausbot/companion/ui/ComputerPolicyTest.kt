@@ -1,9 +1,12 @@
 package com.openmausbot.companion.ui
 
+import com.openmausbot.companion.core.BrowserPreview
+import com.openmausbot.companion.core.ChatTarget
 import com.openmausbot.companion.core.Session
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -71,6 +74,56 @@ class ComputerPolicyTest {
         assertEquals(ComputerPreview.INVALID_FRAME, ComputerPolicy.preview(working, Session.Status.Live, false, invalidFrame = true))
         assertEquals(ComputerPreview.LIVE, ComputerPolicy.preview(working, Session.Status.Live, true))
         assertEquals(ComputerPreview.LAST_FRAME, ComputerPolicy.preview(working, offline, true))
+    }
+
+    @Test
+    fun `an open browser stays live after work ends while the active desktop takes priority`() {
+        val frame = BrowserPreview.Frame(byteArrayOf(1))
+        val idle = bot(id = "b", busy = false)
+        val working = idle.copy(busy = true)
+        assertEquals(
+            ComputerPreview.BROWSER_LIVE,
+            ComputerPolicy.preview(idle, Session.Status.Live, hasImage = true, browser = frame, hasBrowserImage = true),
+        )
+        assertEquals(
+            ComputerPreview.LIVE,
+            ComputerPolicy.preview(working, Session.Status.Live, hasImage = true, browser = frame, hasBrowserImage = true),
+        )
+        assertEquals(
+            ComputerPreview.BROWSER_LIVE,
+            ComputerPolicy.preview(working, Session.Status.Live, hasImage = false, browser = frame, hasBrowserImage = true),
+        )
+    }
+
+    @Test
+    fun `browser placeholders reflect observed states and hide a frame on lost connection`() {
+        val browserOnly = bot(id = "b", busy = true).copy(computer = "browser")
+        val states = listOf(
+            BrowserPreview.Loading to ComputerPreview.BROWSER_LOADING,
+            BrowserPreview.Closed to ComputerPreview.BROWSER_CLOSED,
+            BrowserPreview.Unavailable to ComputerPreview.BROWSER_UNAVAILABLE,
+            BrowserPreview.PermissionDenied to ComputerPreview.PERMISSION_DENIED,
+            BrowserPreview.Offline to ComputerPreview.UNAVAILABLE,
+            BrowserPreview.Frame(byteArrayOf(1)) to ComputerPreview.INVALID_FRAME,
+        )
+        states.forEach { (browser, expected) ->
+            assertEquals(expected, ComputerPolicy.preview(browserOnly, Session.Status.Live, hasImage = false, browser = browser))
+        }
+        assertEquals(
+            ComputerPreview.UNAVAILABLE,
+            ComputerPolicy.preview(
+                browserOnly, Session.Status.Offline("Lost connection."), hasImage = false,
+                browser = BrowserPreview.Frame(byteArrayOf(1)), hasBrowserImage = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `the preview follows the conversation underneath it`() {
+        assertEquals("thread-2", ComputerPolicy.conversationThread("b", Destination.Chat(ChatTarget.Bot("b", "thread-2"))))
+        assertEquals("thread-2", ComputerPolicy.conversationThread("b", Destination.Thread("thread-2")))
+        assertNull(ComputerPolicy.conversationThread("b", Destination.Chat(ChatTarget.Bot("other", "thread-2"))))
+        assertNull(ComputerPolicy.conversationThread("b", Destination.Roster))
     }
 
     @Test

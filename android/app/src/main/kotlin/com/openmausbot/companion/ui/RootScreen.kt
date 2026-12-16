@@ -461,6 +461,9 @@ private fun PairedScreen(
                 is Destination.Computer -> ComputerScreen(
                     botId = destination.botId,
                     onBack = navigator::pop,
+                    threadId = ComputerPolicy.conversationThread(
+                        destination.botId, navigator.stack.getOrNull(navigator.stack.lastIndex - 1),
+                    ),
                 )
                 is Destination.Overview -> BotOverviewScreen(
                     botId = destination.botId,
