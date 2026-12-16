@@ -3,6 +3,7 @@ package com.openmausbot.companion.ui
 import com.openmausbot.companion.core.AttachedMessageContent
 import com.openmausbot.companion.core.Bot
 import com.openmausbot.companion.core.Chat
+import com.openmausbot.companion.core.ChatMode
 import com.openmausbot.companion.core.ChatSummary
 import com.openmausbot.companion.core.ChatTarget
 import com.openmausbot.companion.core.CompanionState
@@ -168,6 +169,65 @@ object SearchPolicy {
 }
 
 /**
+ * Thread management belongs to a bot's Multiple threads mode and nowhere else.
+ * Main chat and groups keep the conversation on screen; searching every chat
+ * still lives on Home.
+ */
+object ChatThreadControls {
+    fun showsThreadActions(chat: Chat, chatMode: ChatMode): Boolean =
+        chat is Chat.BotChat && chat.supportsTasks && chatMode == ChatMode.MULTIPLE
+}
+
+/**
+ * Routine approvals carry their whole configuration and instructions in one
+ * subtitle. Chat shows the decision first and keeps the full text one explicit
+ * expansion away, so the instructions remain reviewable without pushing the
+ * buttons off screen or hiding a security notice.
+ */
+object ApprovalDetails {
+    data class Presentation(
+        val compact: Boolean,
+        val summary: String,
+        val detail: String,
+        val showLabel: String,
+        val hideLabel: String,
+    )
+
+    private const val INSTRUCTIONS = "Instructions:"
+    private val SUMMARY_FIELDS = listOf("Action", "Name", "For", "Schedule", "Next run", "Run limit")
+    private val FIELD = Regex(
+        "^(Action|Name|For|Schedule|Next run|Next 3 runs[^:]*|Runs on|Model|Run limit|Continuity|While busy|On startup):",
+        RegexOption.IGNORE_CASE,
+    )
+
+    fun of(subtitle: String): Presentation {
+        val lines = subtitle.lines()
+        val instructionsAt = lines.indexOfFirst { it.trim() == INSTRUCTIONS }
+        if (instructionsAt <= 0) return plain(subtitle)
+        val header = lines.take(instructionsAt).map { it.trim() }.filter { it.isNotEmpty() }
+        if (header.none { FIELD.containsMatchIn(it) }) return plain(subtitle)
+        val summary = header.filter { line ->
+            SUMMARY_FIELDS.any { field -> line.startsWith("$field:", ignoreCase = true) }
+        }.joinToString("\n").ifEmpty { header.first() }
+        return Presentation(
+            compact = true,
+            summary = summary,
+            detail = subtitle.trim(),
+            showLabel = "Show instructions and details",
+            hideLabel = "Hide instructions and details",
+        )
+    }
+
+    private fun plain(subtitle: String) = Presentation(
+        compact = false,
+        summary = subtitle,
+        detail = subtitle,
+        showLabel = "",
+        hideLabel = "",
+    )
+}
+
+/**
  * Everything the composer's + can do — the port of `plusActions` in
  * `ios/App/ChatView.swift`.
  *
@@ -197,7 +257,12 @@ object ChatActions {
      * fresh thread over the one question on screen that only a person can
      * answer.
      */
-    fun sheet(chat: Chat, hasPendingApproval: Boolean, canAddAttachment: Boolean): List<ChatAction> {
+    fun sheet(
+        chat: Chat,
+        hasPendingApproval: Boolean,
+        canAddAttachment: Boolean,
+        threadActions: Boolean = true,
+    ): List<ChatAction> {
         val bot = (chat as? Chat.BotChat)?.bot
         val out = mutableListOf<ChatAction>()
         // Attachments first, for a bot and a room alike — the order of iOS's
@@ -216,17 +281,19 @@ object ChatActions {
             enabled = canAddAttachment,
         )
         if (bot != null) {
-            out += ChatAction(
-                id = ChatActionId.NEW_TASK,
-                title = "New thread",
-                subtitle = "Start a fresh thread with ${bot.name}",
-                enabled = TaskRules.canCreate(bot),
-            )
-            out += ChatAction(
-                id = ChatActionId.TASKS,
-                title = "Threads",
-                subtitle = "Switch, rename or remove one",
-            )
+            if (chat.supportsTasks && threadActions) {
+                out += ChatAction(
+                    id = ChatActionId.NEW_TASK,
+                    title = "New thread",
+                    subtitle = "Start a fresh thread with ${bot.name}",
+                    enabled = TaskRules.canCreate(bot),
+                )
+                out += ChatAction(
+                    id = ChatActionId.TASKS,
+                    title = "Threads",
+                    subtitle = "Switch, rename or remove one",
+                )
+            }
             out += ChatAction(
                 id = ChatActionId.SETTINGS,
                 title = "Bot settings",
@@ -237,7 +304,7 @@ object ChatActions {
                 title = "Watch computer",
                 subtitle = "Live view of what ${bot.name} is doing",
             )
-        } else if (chat.supportsTasks) {
+        } else if (chat.supportsTasks && threadActions) {
             out += ChatAction(
                 id = ChatActionId.NEW_TASK,
                 title = "New thread",

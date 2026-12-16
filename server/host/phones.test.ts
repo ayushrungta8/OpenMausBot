@@ -4,11 +4,12 @@
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { CloudLendingTurn } from "../cloud-lending.ts";
 import { splitSessionPrompt, type PromptSplitReceipt } from "../drivers/prompt-split.ts";
 import { PHONE_PLACE_PROMPT } from "../phones/instructions.ts";
+import { PhoneJobs } from "../phones/jobs.ts";
 import type { PhoneToolsList } from "../phones/rpc.ts";
 import type { RequestAuth } from "../request-auth.ts";
 import type { SessionRecord } from "../sessions.ts";
@@ -16,7 +17,9 @@ import type { BotRecord } from "../store.ts";
 import { buildSystemPrompt } from "../system-prompt.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import { personKey } from "../person-key.ts";
+import type { PhoneRegistration } from "../phones/registry.ts";
 import { createPhones, type PhonesDeps } from "./phones.ts";
+import type { PhoneToolResult } from "../phones/tools.ts";
 
 const THREAD = "thread-1";
 const TURN = { botId: "chief", threadId: THREAD, generation: "gen-1" };
@@ -29,16 +32,15 @@ const chief = { id: "chief", name: "MausBot", color: "teal", chiefOfStaff: true 
 const dirs: string[] = [];
 afterEach(async () => { for (const dir of dirs.splice(0)) await removeTempDir(dir); });
 
-function world(overrides: Partial<PhonesDeps> = {}) {
+function world(overrides: Partial<PhonesDeps> = {}, registration: PhoneRegistration = { installId: "install-0001", name: "Omkar's iPhone", platform: "ios", appVersion: "1.6.0", timeZone: "Asia/Kolkata", capabilities: { calendar: "full" } }) {
   const dir = mkdtempSync(join(tmpdir(), "omb-phones-host-"));
   dirs.push(dir);
-  // The owner's iPhone, paired as a session, allowing Calendar.
   writeFileSync(join(dir, "phones.json"), JSON.stringify({ version: 1, phones: [{
     key: `session:${PHONE_SESSION.id}`, owner: "owner", registeredAt: 1, seen: Date.now(), lastUsedAt: null,
-    registration: { installId: "install-0001", name: "Omkar's iPhone", platform: "ios", appVersion: "1.6.0", timeZone: "Asia/Kolkata", capabilities: { calendar: "full" } },
+    registration,
   }] }));
   const lines: Array<{ id: string; role: string; sendId?: string; sender?: { id: string } }> = [];
-  const requests = new Map<string, { messageId?: string; automation?: unknown; origin?: { kind: string } }>();
+  const requests = new Map<string, { messageId?: string; automation?: unknown; origin?: { kind: string }; generations?: ReadonlySet<string> }>();
   const phones = createPhones({
     dataDir: dir, shared: false, cloudHome: false, cloudOwnerKey: null, loopbackTrust: "owner", sharedMembership: () => false,
     store: { messagesFor: () => lines, bot: () => chief, groupByThread: () => undefined, appendMessage: () => {} } as unknown as PhonesDeps["store"],
@@ -51,10 +53,11 @@ function world(overrides: Partial<PhonesDeps> = {}) {
     ...overrides,
   });
   /** A person's line in the thread and the direct request it starts. */
-  const send = (sendId: string, request: { automation?: unknown; origin?: { kind: string } } = { origin: { kind: "user" } }, sender?: string) => {
+  const send = (sendId: string, request: { automation?: unknown; origin?: { kind: string }; generations?: ReadonlySet<string> } = { origin: { kind: "user" } }, sender?: string) => {
     const id = `line-${lines.length + 1}`;
     lines.push({ id, role: "user", sendId, ...(sender ? { sender: { id: sender } } : {}) });
     requests.set(THREAD, { messageId: id, ...request });
+    return id;
   };
   return { phones, send };
 }
@@ -238,5 +241,51 @@ describe("whose phones", () => {
     expect(phones.promptParts(chief, { mounted: true, offered: true, turn: TURN, place: "unattended" })).toEqual([
       { id: "device", label: "Phone", text: expect.stringContaining("Paired: Omkar's iPhone.") },
     ]);
+  });
+});
+
+
+describe("Android location chat provenance", () => {
+  const androidRegistration: PhoneRegistration = {
+    installId: "install-0001", name: "Galaxy", platform: "android", appVersion: "1", timeZone: "Asia/Bangkok",
+    capabilities: { location: "when_in_use" }, supportedTools: ["PHONE_GET_LOCATION"], locationChats: true,
+  };
+  const locate = { method: "tools/call", params: { name: "PHONE_GET_LOCATION", arguments: {} } };
+
+  it("binds Android location only to a direct message sent by that same registered phone", async () => {
+    const { phones, send } = world({}, androidRegistration);
+    const request = vi.spyOn(PhoneJobs.prototype, "request").mockResolvedValue({ ok: true, result: { latitude: 1, longitude: 2 } });
+
+    // A desktop send, a routine's run of a phone line, a stale generation and an unbound legacy note are all refused.
+    send(phones.sendIdFor(loopback));
+    expect(await phones.handle(locate, TURN, () => {})).toMatchObject({ isError: true, structuredContent: { code: "denied" } });
+    const routineSendId = phones.sendIdFor(session(PHONE_SESSION));
+    phones.noteChatSend(THREAD, routineSendId, `session:${PHONE_SESSION.id}`);
+    send(routineSendId, { automation: { routineId: "r1" }, origin: { kind: "user" } });
+    const routine = await phones.handle(locate, TURN, () => {}) as PhoneToolResult;
+    expect(routine.isError).toBe(true);
+    expect(["denied", "refused"]).toContain(routine.structuredContent?.code);
+    send(phones.sendIdFor(session(DESK_SESSION)));
+    expect(await phones.handle(locate, TURN, () => {})).toMatchObject({ isError: true, structuredContent: { code: "denied" } });
+    const oldSendId = phones.sendIdFor(session(PHONE_SESSION));
+    phones.noteChatSend(THREAD, oldSendId, `session:${PHONE_SESSION.id}`);
+    send(oldSendId, { origin: { kind: "user" }, generations: new Set(["other-generation"]) });
+    expect(await phones.handle(locate, TURN, () => {})).toMatchObject({ isError: true, structuredContent: { code: "denied" } });
+    phones.noteSend("manual-unbound-send-0001");
+    send("manual-unbound-send-0001");
+    expect(await phones.handle(locate, TURN, () => {})).toMatchObject({ isError: true, structuredContent: { code: "denied" } });
+    expect(request).not.toHaveBeenCalled();
+
+    const sendId = phones.sendIdFor(session(PHONE_SESSION));
+    phones.noteChatSend("different-thread", sendId, `session:${PHONE_SESSION.id}`);
+    const messageId = send(sendId);
+    expect(await phones.handle(locate, TURN, () => {})).toMatchObject({ isError: true, structuredContent: { code: "denied" } });
+
+    phones.noteChatSend(THREAD, sendId, `session:${PHONE_SESSION.id}`);
+    const result = await phones.handle(locate, TURN, () => {}) as PhoneToolResult;
+    expect(result.isError).toBeUndefined();
+    expect(request.mock.calls.at(-1)![3]).toMatchObject({
+      locationChat: { phoneKey: `session:${PHONE_SESSION.id}`, threadId: THREAD, messageId, sendId },
+    });
   });
 });

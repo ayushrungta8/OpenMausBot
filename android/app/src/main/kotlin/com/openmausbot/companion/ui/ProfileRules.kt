@@ -357,4 +357,35 @@ object ProfileRules {
         AvatarCrop.ROUNDED -> "Rounded"
         AvatarCrop.SQUARE -> "Square"
     }
+
+    /** The Bot settings summary for the Voice row: the per-bot spoken-replies switch. */
+    fun voiceSummary(speakReplies: Boolean): String = if (speakReplies) "On" else "Off"
+
+    /** The Bot settings summary for Routines, from the bot's loaded routine count. */
+    fun routineSummary(total: Int?, active: Int?): String {
+        if (total == null) return "Schedules and run history"
+        if (total == 0) return "None"
+        val on = active ?: 0
+        return if (on == total) "$on active" else "$on of $total active"
+    }
+
+    /**
+     * The footer under this bot's direct Notifications switch, naming whose
+     * alerts the switch controls so it cannot be mistaken for app-wide
+     * notification permission.
+     */
+    fun notificationsFooter(name: String): String {
+        val bot = name.trim().ifBlank { "this bot" }
+        return "Notify me when $bot finishes or needs my input."
+    }
+
+    /** The scope note on the Voice page: voice, spoken replies and preview are per bot. */
+    fun voiceScopeNote(name: String): String {
+        val bot = name.trim().ifBlank { "this bot" }
+        return "Voice, spoken replies and voice preview for $bot only. Other bots keep their own voice."
+    }
+
+    /** The current avatar summary: an image crop only applies while an image is shown. */
+    fun avatarSummary(hasImage: Boolean, crop: AvatarCrop): String =
+        if (hasImage && crop != AvatarCrop.MASCOT) "Image · ${cropLabel(crop)}" else "Mascot"
 }

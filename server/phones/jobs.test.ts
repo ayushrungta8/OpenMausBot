@@ -242,4 +242,20 @@ describe("phone jobs", () => {
     expect(phoneJobOutcome.safeParse({ ok: false, error: "Plain." }).data).toEqual({ ok: false, error: "Plain." });
     expect(phoneJobOutcome.safeParse({ bad: true }).success).toBe(false);
   });
+
+  it("keeps a location chat binding across redelivery and hands it to the phone", async () => {
+    vi.useFakeTimers();
+    const jobs = new PhoneJobs();
+    const locationChat = { phoneKey: "session:1", threadId: "thread-1", messageId: "message-1", sendId: "send-1" };
+    const outcome = jobs.request(KEY, "PHONE_GET_LOCATION", {}, { ...turn(), locationChat });
+    const first = await jobs.poll(KEY);
+    expect(first?.locationChat).toEqual(locationChat);
+    await vi.advanceTimersByTimeAsync(10_000);
+    const second = await jobs.poll(KEY);
+    expect(second?.locationChat).toEqual(locationChat);
+    jobs.lease(KEY, second!.id);
+    jobs.complete(KEY, second!.id, { ok: true, result: { latitude: 1, longitude: 2 } });
+    await expect(outcome).resolves.toEqual({ ok: true, result: { latitude: 1, longitude: 2 } });
+  });
+
 });

@@ -39,7 +39,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
@@ -98,6 +97,8 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import kotlinx.coroutines.launch
 
+private val RoutineFieldShape = RoundedCornerShape(12.dp)
+
 /**
  * Making or editing one routine — the port of `RoutineEditorView` in
  * `ios/App/TasksRoutinesView.swift`.
@@ -122,6 +123,7 @@ internal fun RoutineEditorSheet(
 ) {
     val session = LocalCompanion.current.session
     val state by session.state.collectAsState()
+    val connection by session.connection.collectAsState()
     val scope = rememberCoroutineScope()
 
     val opened = remember { target }
@@ -147,7 +149,6 @@ internal fun RoutineEditorSheet(
             ),
         )
     }
-    var additionalBotsExpanded by rememberSaveable { mutableStateOf(originalAdditionalBots.isNotEmpty()) }
     var runOn by rememberSaveable(stateSaver = RunLocationSaver) {
         mutableStateOf(seed?.runLocation ?: RoutineRunLocation.MAUS)
     }
@@ -195,10 +196,13 @@ internal fun RoutineEditorSheet(
     val legacyDurationMinutes = seed?.durationMinutes ?: RoutineRules.LEGACY_DURATION_MINUTES
     var timeoutMinutes by rememberSaveable { mutableStateOf(seed?.timeoutMinutes) }
     var newIntervalTimeoutApplied by rememberSaveable { mutableStateOf(seed != null) }
-    var advancedExpanded by rememberSaveable {
+    var optionalExpanded by rememberSaveable {
         mutableStateOf(
-            seed?.modelSelection != null || !seed?.pushLine.isNullOrEmpty() ||
-                (seed?.timeoutMinutes?.let { it != RoutineRules.DEFAULT_INTERVAL_TIMEOUT } ?: false),
+            originalAdditionalBots.isNotEmpty() ||
+                seed?.runLocation == RoutineRunLocation.CLOUD ||
+                !seed?.pushLine.isNullOrEmpty() ||
+                seed?.timeoutMinutes != null ||
+                seed?.sameConversation == false,
         )
     }
     var saving by remember { mutableStateOf(false) }
@@ -207,8 +211,10 @@ internal fun RoutineEditorSheet(
     var availabilityLoaded by remember { mutableStateOf(false) }
     var pickingDate by rememberSaveable { mutableStateOf(false) }
     var pickingTime by rememberSaveable { mutableStateOf(false) }
+    var instances by remember { mutableStateOf<List<Instance>?>(null) }
 
     val bots = remember(state) { state.bots.filter { it.hidden != true } }
+    val computerName = connection?.name?.trim()?.takeIf { it.isNotEmpty() }
 
     // `onAppear`, not a subscription: the first agent is a default applied once.
     // The effect itself re-runs after an Activity recreation, so what makes it a
@@ -232,6 +238,9 @@ internal fun RoutineEditorSheet(
     val canEditPushLine = seed?.deliver != "brief"
     val modelBot = bots.firstOrNull { it.id == agent.botId }
         ?.takeIf { agent.additionalBots.isEmpty() && (seed == null || seed.target == "bot") }
+    LaunchedEffect(session, modelBot?.id) {
+        if (modelBot != null) instances = session.modelInstances()
+    }
     val canSave = RoutineRules.canSave(
         saving = saving,
         kind = kind,
@@ -247,12 +256,10 @@ internal fun RoutineEditorSheet(
         skipPartiallyExpanded = true,
         confirmValueChange = remember { { value: SheetValue -> value != SheetValue.Hidden || !saving } },
     )
-    ModalBottomSheet(
+    StudioBottomSheet(
         onDismissRequest = dismiss,
         sheetState = sheetState,
         sheetGesturesEnabled = !saving,
-        containerColor = palette.canvas,
-        contentColor = palette.ink,
     ) {
         val focus = LocalFocusManager.current
         Text(
@@ -266,13 +273,13 @@ internal fun RoutineEditorSheet(
         Column(
             modifier = Modifier.weight(1f, fill = false)
                 .verticalScroll(rememberScrollState())
-                .padding(bottom = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+                .padding(bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            PlannerFormSection(header = "Work") {
+            PlannerFormSection(header = null) {
                 OutlinedTextField(
                     colors = plannerOutlinedFieldColors(),
-                    shape = PlannerFieldShape,
+                    shape = RoutineFieldShape,
                     value = name,
                     onValueChange = { name = it },
                     label = { Text("Routine name") },
@@ -290,81 +297,30 @@ internal fun RoutineEditorSheet(
                         agent = agent.choose(it)
                     },
                 )
-                if (seed?.allowsSeveralBots != false && (bots.size > 1 || agent.additionalBots.isNotEmpty())) {
-                    TextButton(onClick = { additionalBotsExpanded = !additionalBotsExpanded }) {
-                        Text(if (additionalBotsExpanded) "Hide additional agents" else "Also run for other agents")
-                    }
-                    if (additionalBotsExpanded) {
-                        val botNames = bots.associate { it.id to it.name }
-                        val choices = (botNames.keys + agent.additionalBots) - agent.botId
-                        choices.forEach { id ->
-                            val checked = id in agent.additionalBots
-                            Row(
-                                modifier = Modifier.fillMaxWidth().heightIn(min = MIN_TOUCH_TARGET)
-                                    .toggleable(
-                                        value = checked,
-                                        enabled = !saving && (checked || agent.additionalBots.size < 9),
-                                        role = Role.Checkbox,
-                                        onValueChange = { agent = agent.toggleAdditional(id) },
-                                    ),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Checkbox(checked = checked, onCheckedChange = null)
-                                Text(botNames[id] ?: RoutineRules.DELETED_AGENT)
-                            }
-                        }
-                    }
-                }
 
                 OutlinedTextField(
                     colors = plannerOutlinedFieldColors(),
-                    shape = PlannerFieldShape,
+                    shape = RoutineFieldShape,
                     value = prompt,
                     onValueChange = { prompt = it },
-                    label = { Text("What should the agent do?") },
+                    label = { Text("Instructions") },
+                    placeholder = { Text("What should the bot do?") },
                     enabled = !saving,
-                    minLines = 4,
-                    maxLines = 10,
+                    minLines = 3,
+                    maxLines = 8,
                     modifier = Modifier.fillMaxWidth(),
                 )
 
-            }
-
-            PlannerFormSection(
-                header = "Where does it run?",
-                footer = RoutineRules.locationFooter(runOn, availability),
-            ) {
-                RadioRow(
-                    label = RoutineRules.locationLabel(RoutineRunLocation.MAUS),
-                    painter = R.drawable.ic_display,
-                    selected = runOn == RoutineRunLocation.MAUS,
-                    enabled = !saving,
-                    onSelect = { runOn = RoutineRunLocation.MAUS },
-                )
-                RadioRow(
-                    label = RoutineRules.locationLabel(RoutineRunLocation.CLOUD),
-                    painter = R.drawable.ic_cloud,
-                    selected = runOn == RoutineRunLocation.CLOUD,
-                    enabled = cloudSelectable && !saving,
-                    onSelect = { runOn = RoutineRunLocation.CLOUD },
-                )
-                if (!availabilityLoaded) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                        )
-                        Text(RoutineRules.CHECKING_CLOUD, fontSize = 13.sp, color = secondaryTint)
+                if (modelBot != null) {
+                    RoutineModelFields(
+                        botDefault = modelBot.modelSelection,
+                        value = modelSelection,
+                        instances = instances.orEmpty(),
+                        enabled = !saving,
+                        botName = modelBot.name,
+                    ) { selection ->
+                        modelParts = selection?.let { arrayListOf(it.instanceId, it.model, it.effort.orEmpty()) }
                     }
-                } else if (availability == null) {
-                    IconNote(
-                        text = RoutineRules.CLOUD_STATUS_UNAVAILABLE,
-                        icon = Icons.Filled.Warning,
-                    )
                 }
             }
 
@@ -503,8 +459,8 @@ internal fun RoutineEditorSheet(
                         if (intervalUsesCustom) {
                             val invalidCustomInterval = customIntervalEdited && intervalMinutes == null
                             OutlinedTextField(
-                    colors = plannerOutlinedFieldColors(),
-                    shape = PlannerFieldShape,
+                                colors = plannerOutlinedFieldColors(),
+                                shape = RoutineFieldShape,
                                 value = intervalMinutesText,
                                 onValueChange = { value ->
                                     if (value.length <= 4 && value.all(Char::isDigit)) {
@@ -550,23 +506,108 @@ internal fun RoutineEditorSheet(
 
             PlannerFormSection(
                 header = null,
-                footer = if (advancedExpanded) {
-                    "Optional. This only stops a stuck run; it does not control how often the routine starts."
+                footer = if (optionalExpanded) {
+                    "Optional. The timeout only stops a stuck run; it does not change how often the routine starts."
                 } else {
                     null
                 },
             ) {
                 ValueRow(
-                    label = "Advanced",
+                    label = "Optional settings",
                     enabled = !saving,
-                    value = if (advancedExpanded) {
+                    value = if (optionalExpanded) {
                         "Hide"
                     } else {
-                        timeoutMinutes?.let { "$it min limit" } ?: "No limit"
+                        buildList {
+                            add(
+                                if (runOn == RoutineRunLocation.CLOUD) {
+                                    RoutineRules.locationLabel(RoutineRunLocation.CLOUD)
+                                } else {
+                                    RoutineRules.locationLabel(RoutineRunLocation.MAUS, computerName)
+                                },
+                            )
+                            val extra = agent.additionalBots.size
+                            if (extra > 0) add("+$extra ${if (extra == 1) "bot" else "bots"}")
+                            timeoutMinutes?.let { add("$it min limit") }
+                        }.joinToString(" · ")
                     },
-                    onClick = { advancedExpanded = !advancedExpanded },
+                    onClick = { optionalExpanded = !optionalExpanded },
                 )
-                if (advancedExpanded) {
+                if (optionalExpanded) {
+                    Text(
+                        text = "Where it runs",
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.sub,
+                    )
+                    RadioRow(
+                        label = RoutineRules.locationLabel(RoutineRunLocation.MAUS, computerName),
+                        painter = R.drawable.ic_display,
+                        selected = runOn == RoutineRunLocation.MAUS,
+                        enabled = !saving,
+                        onSelect = { runOn = RoutineRunLocation.MAUS },
+                    )
+                    RadioRow(
+                        label = RoutineRules.locationLabel(RoutineRunLocation.CLOUD),
+                        painter = R.drawable.ic_cloud,
+                        selected = runOn == RoutineRunLocation.CLOUD,
+                        enabled = cloudSelectable && !saving,
+                        onSelect = { runOn = RoutineRunLocation.CLOUD },
+                    )
+                    if (!availabilityLoaded) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Text(RoutineRules.CHECKING_CLOUD, fontSize = 13.sp, color = secondaryTint)
+                        }
+                    } else if (availability == null) {
+                        IconNote(
+                            text = RoutineRules.CLOUD_STATUS_UNAVAILABLE,
+                            icon = Icons.Filled.Warning,
+                        )
+                    }
+                    Text(
+                        text = RoutineRules.locationFooter(runOn, availability),
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        color = secondaryTint,
+                    )
+
+                    if (seed?.allowsSeveralBots != false && (bots.size > 1 || agent.additionalBots.isNotEmpty())) {
+                        Text(
+                            text = "Also run for other bots",
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.sub,
+                        )
+                        val botNames = bots.associate { it.id to it.name }
+                        val choices = (botNames.keys + agent.additionalBots) - agent.botId
+                        choices.forEach { id ->
+                            val checked = id in agent.additionalBots
+                            Row(
+                                modifier = Modifier.fillMaxWidth().heightIn(min = MIN_TOUCH_TARGET)
+                                    .toggleable(
+                                        value = checked,
+                                        enabled = !saving && (checked || agent.additionalBots.size < 9),
+                                        role = Role.Checkbox,
+                                        onValueChange = { agent = agent.toggleAdditional(id) },
+                                    ),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Checkbox(checked = checked, onCheckedChange = null)
+                                Text(botNames[id] ?: RoutineRules.DELETED_AGENT)
+                            }
+                        }
+                    }
+
                     TimeoutPicker(value = timeoutMinutes, enabled = !saving, onSelect = { timeoutMinutes = it })
                     if (canKeepConversation) {
                         Row(
@@ -581,17 +622,10 @@ internal fun RoutineEditorSheet(
                             Text("Keep one conversation")
                         }
                     }
-                    if (modelBot != null) {
-                        var instances by remember { mutableStateOf<List<Instance>>(emptyList()) }
-                        LaunchedEffect(session) { instances = session.modelInstances() }
-                        RoutineModelFields(modelBot.modelSelection, modelSelection, instances, !saving) { selection ->
-                            modelParts = selection?.let { arrayListOf(it.instanceId, it.model, it.effort.orEmpty()) }
-                        }
-                    }
                     if (canEditPushLine) {
                         OutlinedTextField(
-                    colors = plannerOutlinedFieldColors(),
-                    shape = PlannerFieldShape,
+                            colors = plannerOutlinedFieldColors(),
+                            shape = RoutineFieldShape,
                             value = pushLine,
                             onValueChange = { text ->
                                 val end = text.offsetByCodePoints(
@@ -872,7 +906,7 @@ private fun TimeoutPicker(value: Int?, enabled: Boolean, onSelect: (Int?) -> Uni
     ) {
         OutlinedTextField(
                     colors = plannerOutlinedFieldColors(),
-                    shape = PlannerFieldShape,
+                    shape = RoutineFieldShape,
             value = value?.let { "$it minutes" } ?: "No limit",
             onValueChange = {},
             readOnly = true,
@@ -915,7 +949,7 @@ private fun AgentPicker(
 ) {
     var expanded by remember { mutableStateOf(false) }
     val canChoose = enabled && bots.isNotEmpty()
-    val label = bots.firstOrNull { it.id == selected }?.name ?: "Choose an agent"
+    val label = bots.firstOrNull { it.id == selected }?.name ?: "Choose a bot"
     ExposedDropdownMenuBox(
         expanded = expanded,
         onExpandedChange = { if (canChoose) expanded = it },
@@ -923,13 +957,13 @@ private fun AgentPicker(
     ) {
         OutlinedTextField(
                     colors = plannerOutlinedFieldColors(),
-                    shape = PlannerFieldShape,
+                    shape = RoutineFieldShape,
             value = label,
             enabled = canChoose,
             singleLine = true,
             onValueChange = {},
             readOnly = true,
-            label = { Text("Agent") },
+            label = { Text("Bot") },
             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
             modifier = Modifier
                 .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable, enabled = canChoose)
@@ -937,7 +971,7 @@ private fun AgentPicker(
         )
         ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             DropdownMenuItem(
-                text = { Text("Choose an agent") },
+                text = { Text("Choose a bot") },
                 modifier = Modifier.semantics { this.selected = selected.isEmpty() },
                 onClick = {
                     expanded = false

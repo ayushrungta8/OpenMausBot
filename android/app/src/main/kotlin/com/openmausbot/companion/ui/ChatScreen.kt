@@ -53,7 +53,6 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -730,6 +729,15 @@ private fun LoadedChat(
     }
 
     val bot = (chat as? Chat.BotChat)?.bot
+    val phoneLocation = (context.applicationContext as? com.openmausbot.companion.OpenMausApp)?.phoneLocation
+    val chatVisible = bot != null && !showingProfile && !showingTasks && !showingCall && !showingLiveCall &&
+        !showingPlus && !showingShare && filePreview == null
+    if (chatVisible && phoneLocation != null) {
+        androidx.lifecycle.compose.LifecycleResumeEffect(phoneLocation, threadId, connection?.id) {
+            phoneLocation.setActiveChat(threadId)
+            onPauseOrDispose { phoneLocation.setActiveChat(null) }
+        }
+    }
     val mainTarget = remember(bot) { bot?.let(ConversationRouting::resolveMainTarget) }
     val destinationTitle = remember(chat, threadId) { chat.threadTitle }
     val showingDestinationBanner = origin == ChatOrigin.DESTINATION
@@ -737,9 +745,13 @@ private fun LoadedChat(
     // The computer is bot-only; a non-DM room exposes task navigation when the
     // paired desktop supplied a task list. Both answers are constants.
     val commands = SlashCommands.forChat(chat)
-    val (attachmentActions, conversationActions) = remember(chat, pendingApproval, canAddAttachment) {
-        ChatActions.sheet(chat, hasPendingApproval = pendingApproval, canAddAttachment = canAddAttachment)
-            .partition { it.id == ChatActionId.PHOTOS || it.id == ChatActionId.FILES }
+    val (attachmentActions, conversationActions) = remember(chat, pendingApproval, canAddAttachment, chatMode) {
+        ChatActions.sheet(
+            chat,
+            hasPendingApproval = pendingApproval,
+            canAddAttachment = canAddAttachment,
+            threadActions = ChatThreadControls.showsThreadActions(chat, chatMode),
+        ).partition { it.id == ChatActionId.PHOTOS || it.id == ChatActionId.FILES }
     }
     val onAction: (ChatActionId) -> Unit = { action ->
         when (action) {
@@ -1111,11 +1123,7 @@ private fun LoadedChat(
                 },
                 onOpenTitle = {
                     focusManager.clearFocus()
-                    when {
-                        bot != null -> showingProfile = true
-                        chat.supportsTasks -> onAction(ChatActionId.TASKS)
-                        else -> showingPlus = true
-                    }
+                    if (bot != null) showingProfile = true else showingPlus = true
                 },
                 modifier = Modifier
                     .align(Alignment.CenterHorizontally)
@@ -1247,54 +1255,31 @@ private fun LoadedChat(
     }
 
     if (showingShare) {
-        AlertDialog(
-            onDismissRequest = { showingShare = false },
-            title = { Text("Share transcript") },
-            text = {
-                Column {
-                    DropdownMenuItem(
-                        text = { Text("Markdown") },
-                        onClick = {
-                            showingShare = false
-                            onAction(ChatActionId.SHARE_MARKDOWN)
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("JSON") },
-                        onClick = {
-                            showingShare = false
-                            onAction(ChatActionId.SHARE_JSON)
-                        },
-                    )
-                }
+        TranscriptShareSheet(
+            onDismiss = { showingShare = false },
+            onSelect = { format ->
+                showingShare = false
+                onAction(
+                    if (format == ShareFormat.MARKDOWN) ChatActionId.SHARE_MARKDOWN
+                    else ChatActionId.SHARE_JSON,
+                )
             },
-            confirmButton = {},
-            dismissButton = { TextButton(onClick = { showingShare = false }) { Text("Cancel") } },
         )
     }
 
     if (showingTasks) {
-        if (chat.supportsTasks) TaskSheet(chat = chat, onDismiss = { showingTasks = false }, onSelectTask = onSelectTask, onDeletedCurrent = onBack)
+        if (chat.supportsTasks) TaskSheet(chat = chat, onDismiss = { showingTasks = false }, onSelectTask = { showingProfile = false; onSelectTask(it) }, onDeletedCurrent = onBack)
     }
 
-    if (showingProfile && bot != null) {
+    if (showingProfile && !showingTasks && bot != null) {
         AgentProfileSheet(
             bot = bot,
             onDismiss = { showingProfile = false },
-            onOpenOverview = {
-                onOpenOverview(it)
-                showingProfile = false
-            },
-            onOpenThreads = if (chat.supportsTasks) {
-                {
-                    showingProfile = false
-                    showingTasks = true
-                }
+            onOpenOverview = onOpenOverview,
+            onOpenThreads = if (chat.supportsTasks && chatMode == ChatMode.MULTIPLE) {
+                { showingTasks = true }
             } else null,
-            onOpenRoutines = { botId ->
-                showingProfile = false
-                onOpenRoutines(botId)
-            },
+            onOpenRoutines = onOpenRoutines,
             onShareTranscript = {
                 showingProfile = false
                 openTranscriptShare()
@@ -1405,24 +1390,26 @@ private fun ChatHeader(
                     onDismissRequest = { actionsOpen = false },
                     modifier = Modifier.width(256.dp),
                 ) {
-                    DropdownMenuItem(
-                        text = { Text("Search threads") },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Filled.Search,
-                                contentDescription = null,
-                                tint = palette.sub,
-                            )
-                        },
-                        onClick = {
-                            actionsOpen = false
-                            onOpenThreads()
-                        },
-                    )
-                    actions.firstOrNull { it.id == ChatActionId.NEW_TASK }?.let { action ->
-                        ConversationMenuItem(action.title, action.id, enabled = action.enabled) {
-                            actionsOpen = false
-                            onAction(action.id)
+                    if (ChatThreadControls.showsThreadActions(chat, chatMode)) {
+                        DropdownMenuItem(
+                            text = { Text("Search threads") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.Search,
+                                    contentDescription = null,
+                                    tint = palette.sub,
+                                )
+                            },
+                            onClick = {
+                                actionsOpen = false
+                                onOpenThreads()
+                            },
+                        )
+                        actions.firstOrNull { it.id == ChatActionId.NEW_TASK }?.let { action ->
+                            ConversationMenuItem(action.title, action.id, enabled = action.enabled) {
+                                actionsOpen = false
+                                onAction(action.id)
+                            }
                         }
                     }
                     actions.firstOrNull { it.id == ChatActionId.WATCH_COMPUTER }?.let { action ->
@@ -1447,6 +1434,10 @@ private fun ChatHeader(
                             },
                         )
                     }
+                    ConversationMenuItem("Share transcript", ChatActionId.SHARE_MARKDOWN) {
+                        actionsOpen = false
+                        onOpenShare()
+                    }
                 }
             }
         } else {
@@ -1462,12 +1453,6 @@ private fun ChatHeader(
                     onDismissRequest = { actionsOpen = false },
                     modifier = Modifier.width(256.dp),
                 ) {
-                    actions.firstOrNull { it.id == ChatActionId.NEW_TASK }?.let { action ->
-                        ConversationMenuItem(action.title, action.id, enabled = action.enabled) {
-                            actionsOpen = false
-                            onAction(action.id)
-                        }
-                    }
                     ConversationMenuItem("Share transcript", ChatActionId.SHARE_MARKDOWN) {
                         actionsOpen = false
                         onOpenShare()
@@ -1727,18 +1712,14 @@ private fun ConversationTitle(
     modifier: Modifier = Modifier,
 ) {
     val palette = studioPalette()
-    val subtitle = if (chat.supportsTasks) chat.threadTitle else chat.subtitle
+    val subtitle = chat.subtitle
     Row(
         modifier = modifier
             .heightIn(min = MIN_TOUCH_TARGET)
             .clip(RoundedCornerShape(14.dp))
             .clickable(
                 role = Role.Button,
-                onClickLabel = when {
-                    chat.supportsTasks -> "Switch thread"
-                    chat is Chat.BotChat -> "Open bot profile"
-                    else -> "Open attachment options"
-                },
+                onClickLabel = "Open attachment options",
                 onClick = onOpen,
             ),
         horizontalArrangement = Arrangement.spacedBy(9.dp),
@@ -2144,57 +2125,62 @@ private fun Composer(
                 )
             }
 
-            if (!canSend || dictationListening) TouchTarget(
-                onClick = onToggleDictation,
-                contentDescription = if (dictationListening) {
-                    "Stop dictation"
-                } else {
-                    "Start dictation"
-                },
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .background(if (dictationListening) palette.error else palette.ink, CircleShape),
-                    contentAlignment = Alignment.Center,
+                if (!canSend || dictationListening) TouchTarget(
+                    onClick = onToggleDictation,
+                    contentDescription = if (dictationListening) {
+                        "Stop dictation"
+                    } else {
+                        "Start dictation"
+                    },
                 ) {
-                    Icon(
-                        painter = painterResource(
-                            if (dictationListening) R.drawable.ic_mic else R.drawable.ic_studio_audio_lines,
-                        ),
-                        contentDescription = null,
-                        tint = if (dictationListening) palette.danger else palette.canvas,
-                        modifier = Modifier.size(if (dictationListening) 19.dp else 21.dp),
-                    )
-                }
-            }
-
-            if (onStopResponse != null) {
-                TouchTarget(onClick = onStopResponse, contentDescription = "Stop response") {
                     Box(
-                        modifier = Modifier.size(48.dp).background(palette.ink, CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Box(
-                            Modifier.size(12.dp)
-                                .background(palette.canvas, RoundedCornerShape(2.dp)),
-                        )
-                    }
-                }
-            }
-
-            if (canSend) {
-                TouchTarget(onClick = onSend, contentDescription = "Send message") {
-                    Box(
-                        modifier = Modifier.size(48.dp).background(palette.ink, CircleShape),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .background(if (dictationListening) palette.error else palette.ink, CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            painter = painterResource(R.drawable.ic_studio_arrow_up),
+                            painter = painterResource(
+                                if (dictationListening) R.drawable.ic_mic else R.drawable.ic_studio_audio_lines,
+                            ),
                             contentDescription = null,
-                            tint = palette.canvas,
-                            modifier = Modifier.size(21.dp),
+                            tint = if (dictationListening) palette.danger else palette.canvas,
+                            modifier = Modifier.size(if (dictationListening) 19.dp else 21.dp),
                         )
+                    }
+                }
+
+                if (onStopResponse != null) {
+                    TouchTarget(onClick = onStopResponse, contentDescription = "Stop response") {
+                        Box(
+                            modifier = Modifier.size(48.dp).background(palette.ink, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                Modifier.size(12.dp)
+                                    .background(palette.canvas, RoundedCornerShape(2.dp)),
+                            )
+                        }
+                    }
+                }
+
+                if (canSend) {
+                    TouchTarget(onClick = onSend, contentDescription = "Send message") {
+                        Box(
+                            modifier = Modifier.size(48.dp).background(palette.ink, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_studio_arrow_up),
+                                contentDescription = null,
+                                tint = palette.canvas,
+                                modifier = Modifier.size(21.dp),
+                            )
+                        }
                     }
                 }
             }

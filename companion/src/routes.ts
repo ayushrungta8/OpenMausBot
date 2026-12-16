@@ -158,6 +158,11 @@ const ALLOWED: ReadonlyArray<{ method: string; path: RegExp }> = [
   { method: "PATCH", path: /^\/api\/bots\/[\w-]+\/agenda\/events\/[^/]+$/ },
   { method: "POST", path: /^\/api\/bots\/[\w-]+\/agenda\/tasks$/ },
   { method: "PATCH", path: /^\/api\/bots\/[\w-]+\/agenda\/tasks\/[^/]+$/ },
+  { method: "GET", path: /^\/api\/agenda$/ },
+  { method: "POST", path: /^\/api\/agenda\/events$/ },
+  { method: "PATCH", path: /^\/api\/agenda\/events\/[^/]+$/ },
+  { method: "POST", path: /^\/api\/agenda\/tasks$/ },
+  { method: "PATCH", path: /^\/api\/agenda\/tasks\/[^/]+$/ },
   // Read-only: no settings, no transcript.
   { method: "GET", path: /^\/api\/bots\/[\w-]+\/overview$/ },
   { method: "GET", path: /^\/api\/bots\/[\w-]+\/memory\/capacity$/ },

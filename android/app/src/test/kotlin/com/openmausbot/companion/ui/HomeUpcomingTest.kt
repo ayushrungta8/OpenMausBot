@@ -5,8 +5,6 @@ import com.openmausbot.companion.core.AgendaResponse
 import com.openmausbot.companion.core.AgendaSourceState
 import com.openmausbot.companion.core.AgendaSourceStatus
 import com.openmausbot.companion.core.AgendaSources
-import com.openmausbot.companion.core.Bot
-import com.openmausbot.companion.core.ModelSelection
 import com.openmausbot.companion.core.Session
 import java.time.Instant
 import kotlin.test.Test
@@ -18,7 +16,7 @@ import kotlin.test.assertTrue
 
 class HomeUpcomingTest {
     @Test
-    fun `home passes a fresh snapshot once to the same bot only`() {
+    fun `home passes a fresh snapshot once within the active connection`() {
         val agenda = HomeAgenda()
         val now = Instant.parse("2026-12-16T10:00:00Z")
         val data = AgendaResponse(
@@ -26,16 +24,29 @@ class HomeUpcomingTest {
             sources = readable(),
             events = listOf(event("later", "Later", start = "2026-12-16T12:00:00Z")),
         )
-        agenda.store("a", data, now)
-        assertNull(agenda.take("b", now))
-        agenda.store("a", data, now)
-        assertNull(agenda.take("a", now.plusSeconds(60)))
-        agenda.store("a", data, now)
-        assertEquals(data, agenda.take("a", now.plusSeconds(30)))
-        assertNull(agenda.take("a", now.plusSeconds(31)))
-        assertEquals("Later", agenda.upcoming("a", now.plusSeconds(31))?.title)
-        assertNull(agenda.upcoming("a", now.plusSeconds(60)))
-        assertNull(agenda.upcoming("b", now))
+        agenda.store(data, now)
+        assertNull(agenda.take(now.plusSeconds(60)))
+        agenda.store(data, now)
+        assertEquals(data, agenda.take(now.plusSeconds(30)))
+        assertNull(agenda.take(now.plusSeconds(31)))
+        assertEquals("Later", agenda.upcoming(now.plusSeconds(31))?.title)
+        assertNull(agenda.upcoming(now.plusSeconds(60)))
+    }
+
+    @Test
+    fun `hidden calendars stay out of Up next without dropping the full agenda`() {
+        val now = Instant.parse("2026-12-16T10:00:00Z")
+        val data = AgendaResponse(
+            sources = readable(),
+            events = listOf(
+                event("1", "Meeting", start = "2026-12-16T11:00:00Z").copy(calendarId = "work"),
+                event("2", "Lunch", start = "2026-12-16T12:00:00Z").copy(calendarId = "home"),
+            ),
+        )
+        val agenda = HomeAgenda()
+        agenda.store(data, now, AgendaSelection(hiddenCalendarIds = setOf("work")))
+        assertEquals("Lunch", agenda.upcoming(now)?.title)
+        assertEquals(data, agenda.take(now))
     }
 
     @Test
@@ -141,14 +152,7 @@ class HomeUpcomingTest {
     }
 
     @Test
-    fun `default bot skips hidden bots and the read needs a live paired connection`() {
-        val hidden = bot("hidden").copy(hidden = true)
-        val first = bot("first")
-        val second = bot("second")
-
-        assertEquals("first", HomeUpcoming.defaultBot(listOf(hidden, first, second))?.id)
-        assertNull(HomeUpcoming.defaultBot(listOf(hidden, bot("other").copy(hidden = true))))
-
+    fun `the personal agenda needs a live paired connection`() {
         assertTrue(HomeUpcoming.canLoad(Session.Status.Live, "computer-1", searching = false))
         assertFalse(HomeUpcoming.canLoad(Session.Status.Live, "computer-1", searching = true))
         assertFalse(HomeUpcoming.canLoad(Session.Status.Live, null, searching = false))
@@ -219,18 +223,5 @@ class HomeUpcomingTest {
         end = "",
         timeZone = timeZone,
         status = status,
-    )
-
-    private fun bot(id: String): Bot = Bot(
-        id = id,
-        threadId = "$id-main",
-        name = id,
-        title = "",
-        description = "",
-        notifications = true,
-        color = "purple",
-        unread = false,
-        modelSelection = ModelSelection("instance-1", "model-1"),
-        createdAt = 0.0,
     )
 }

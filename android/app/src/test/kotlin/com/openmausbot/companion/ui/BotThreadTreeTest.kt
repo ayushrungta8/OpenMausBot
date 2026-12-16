@@ -138,6 +138,26 @@ class BotThreadTreeTest {
     }
 
     @Test
+    fun `main chat search reveals matching threads without expand controls`() {
+        compose.setContent {
+            CompanionTheme(darkTheme = false) {
+                BotThreadTree(
+                    fixture, query = "Release", expanded = false,
+                    collapsedFolders = emptySet(), creating = false,
+                    onToggle = {}, onToggleFolder = {}, onCreate = {}, onManage = {}, onOpen = {},
+                    hideExpandControls = true,
+                )
+            }
+        }
+
+        compose.onNodeWithTag("thread.second").assertIsDisplayed()
+        compose.onNodeWithText("Launch").assertIsDisplayed()
+        compose.onNodeWithTag("threads-toggle.${fixture.id}").assertDoesNotExist()
+        compose.onNodeWithContentDescription("New thread with ${fixture.name}").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Manage ${fixture.name}'s threads").assertDoesNotExist()
+    }
+
+    @Test
     fun `roster filtering keeps bots matched by a thread or folder`() {
         val summary = ChatSummary(Chat.BotChat(fixture), preview = "", lastActivity = 0.0, pinned = false)
         assertEquals(listOf(summary), rosterThreadRows(listOf(summary), "RELEASE NOTES"))

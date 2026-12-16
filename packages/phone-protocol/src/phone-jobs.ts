@@ -19,6 +19,8 @@ export const phoneRegistration = z.object({
   timeZone: z.string().max(64),
   /** Optional subset of tools implemented by this client. */
   supportedTools: z.array(z.string().max(80)).max(100).transform((tools) => tools.filter(isPhoneToolName)).optional(),
+  /** This client binds Android location jobs to the active foreground chat on the same phone. */
+  locationChats: z.literal(true).optional(),
   /** Capability → the OS grant the phone holds ("full", "limited", "when_in_use", "send", "listener"); present means allowed. */
   capabilities: z.preprocess(knownCapabilities, z.partialRecord(z.enum(PHONE_CAPABILITIES), z.string().min(1).max(32))),
 });
@@ -35,5 +37,8 @@ export const phoneJobOutcome = z.union([
   z.object({ ok: z.literal(false), error: z.string().max(2000), code: z.preprocess((code) => (KNOWN_CODES.includes(code) ? code : undefined), z.enum(PHONE_JOB_CODES).optional()) }),
 ]);
 
+/** The server-verified phone chat a location job came from. */
+export type PhoneLocationChatBinding = { phoneKey: string; threadId: string; messageId: string; sendId: string };
+
 /** One job as GET /api/phones/self/jobs hands it to the phone. */
-export type PhoneJobDelivery = { id: string; tool: string; arguments: Record<string, unknown>; expiresAt: number; remainingMs?: number };
+export type PhoneJobDelivery = { id: string; tool: string; arguments: Record<string, unknown>; expiresAt: number; remainingMs?: number; locationChat?: PhoneLocationChatBinding };
