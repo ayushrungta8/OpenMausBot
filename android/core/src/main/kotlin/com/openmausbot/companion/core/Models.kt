@@ -1161,9 +1161,11 @@ data class RoutineSchedule(
     val weekdays: List<Int>? = null,
     val everyMinutes: Int? = null,
     val anchorAt: Long? = null,
+    val expression: String? = null,
+    val timeZone: String? = null,
 ) {
     @Serializable(with = RoutineScheduleKindSerializer::class)
-    enum class Kind { ONCE, DAILY, INTERVAL, UNKNOWN }
+    enum class Kind { ONCE, DAILY, INTERVAL, CRON, UNKNOWN }
 
     companion object {
         fun once(atMillis: Double): RoutineSchedule = RoutineSchedule(Kind.ONCE, at = atMillis)
@@ -1177,6 +1179,9 @@ data class RoutineSchedule(
                 everyMinutes = everyMinutes,
                 anchorAt = anchorAtMillis,
             )
+
+        fun cron(expression: String, timeZone: String): RoutineSchedule =
+            RoutineSchedule(Kind.CRON, expression = expression, timeZone = timeZone)
     }
 }
 
@@ -1187,6 +1192,7 @@ object RoutineScheduleKindSerializer : KSerializer<RoutineSchedule.Kind> {
         "once" -> RoutineSchedule.Kind.ONCE
         "daily" -> RoutineSchedule.Kind.DAILY
         "interval" -> RoutineSchedule.Kind.INTERVAL
+        "cron" -> RoutineSchedule.Kind.CRON
         else -> RoutineSchedule.Kind.UNKNOWN
     }
 
@@ -1234,6 +1240,7 @@ data class Routine(
         RoutineSchedule.Kind.INTERVAL ->
             (schedule.everyMinutes ?: 0) in 5..1_440 && schedule.anchorAt != null
         RoutineSchedule.Kind.ONCE -> (schedule.at ?: Double.NEGATIVE_INFINITY) > atMillis
+        RoutineSchedule.Kind.CRON -> !schedule.expression.isNullOrBlank()
         RoutineSchedule.Kind.UNKNOWN -> false
     }
 }

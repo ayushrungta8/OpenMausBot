@@ -188,6 +188,51 @@ class RoutineRulesTest {
     }
 
     @Test
+    fun `cron schedules read as concise daily or cadence summaries`() {
+        assertEquals(
+            "Every 2 hr · 08:00–22:00",
+            cronSummary("0 8,10,12,14,16,18,20,22 * * *"),
+        )
+        assertEquals("Daily · 11:00", cronSummary("0 11 * * *"))
+        assertEquals("Daily · 20:30", cronSummary("30 20 * * *"))
+        assertEquals("Every 30 min · 09:00–21:30", cronSummary("0,30 9-21 * * *"))
+        assertEquals("Daily · 08:00, 14:00, 20:00", cronSummary("0 8,14,20 * * *"))
+    }
+
+    @Test
+    fun `cron summaries show their timezone only when it differs`() {
+        assertEquals(
+            "Daily · 11:00",
+            cronSummary("0 11 * * *", timeZone = "UTC"),
+        )
+        assertEquals(
+            "Daily · 11:00 · Asia/Kolkata",
+            cronSummary("0 11 * * *", timeZone = "Asia/Kolkata"),
+        )
+        assertEquals(
+            "Cron 45 8 * * 3 · America/New_York",
+            cronSummary("45 8 * * 3", timeZone = "America/New_York"),
+        )
+    }
+
+    @Test
+    fun `unrecognised or missing cron expressions fall back safely`() {
+        assertEquals("Cron 45 8 * * 3", cronSummary("45 8 * * 3"))
+        assertEquals("Cron 0 9 L * *", cronSummary("0 9 L * *"))
+        assertEquals("Cron 0,10 9-21 * * *", cronSummary("0,10 9-21 * * *"))
+        assertEquals("Cron 1-5/2147483647 9 * * *", cronSummary("1-5/2147483647 9 * * *"))
+        assertEquals("Cron not cron", cronSummary("not cron"))
+        assertEquals(
+            "Custom schedule",
+            RoutineRules.scheduleSummary(RoutineSchedule.cron("", "UTC"), utc, en),
+        )
+        assertEquals(
+            "Custom schedule",
+            RoutineRules.scheduleSummary(RoutineSchedule(RoutineSchedule.Kind.CRON), utc, en),
+        )
+    }
+
+    @Test
     fun `a routine subtitle names the agent, the schedule and where it runs`() {
         val routine = routine(schedule = RoutineSchedule.daily("09:00", listOf(1, 2, 3, 4, 5)))
 
@@ -357,6 +402,7 @@ class RoutineRulesTest {
             ),
         )
         assertFalse(ok(RoutineSchedule.Kind.UNKNOWN, setOf(1)))
+        assertFalse(ok(RoutineSchedule.Kind.CRON, setOf(1)))
 
         assertFalse(RoutineRules.canSave(true, RoutineSchedule.Kind.ONCE, "n", "p", "b", setOf(1)))
         assertFalse(RoutineRules.canSave(false, RoutineSchedule.Kind.ONCE, " ", "p", "b", setOf(1)))
@@ -883,6 +929,9 @@ class RoutineRulesTest {
             append(if (Character.getType(it) == Character.SPACE_SEPARATOR.toInt()) ' ' else it)
         }
     }
+
+    private fun cronSummary(expression: String, timeZone: String = "UTC"): String =
+        RoutineRules.scheduleSummary(RoutineSchedule.cron(expression, timeZone), utc, en)
 
     private fun routine(
         id: String = "routine-1",
