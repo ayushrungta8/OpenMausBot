@@ -67,7 +67,7 @@ sealed interface Destination {
      */
     sealed interface Conversation : Destination
 
-    data class Chat(val target: ChatTarget) : Conversation
+    data class Chat(val target: ChatTarget, val messageId: String? = null) : Conversation
 
     data class Thread(val threadId: String) : Conversation
 }
@@ -102,6 +102,10 @@ class CompanionNavigator(initial: List<Destination> = listOf(Destination.Roster)
     /** A direct link, notification, search result, history row or quote. */
     fun openDestination(chat: Chat) {
         pushWithOrigin(Destination.Chat(chat.target), ChatOrigin.DESTINATION)
+    }
+
+    internal fun openUpdate(chat: Chat, messageId: String?) {
+        pushWithOrigin(Destination.Chat(chat.target, messageId), ChatOrigin.DESTINATION)
     }
 
     /** A thread chosen from a picker or tree: remembered for the next entry. */
@@ -210,6 +214,8 @@ class CompanionNavigator(initial: List<Destination> = listOf(Destination.Roster)
         private const val THREAD = "thread:"
         private const val COMPUTER = "computer:"
         private const val OVERVIEW = "overview:"
+        private const val BOT_MESSAGE = "botmessage:"
+        private const val ROOM_MESSAGE = "roommessage:"
         private const val BOT_CHAT = "botchat:"
         private const val ROOM_CHAT = "roomchat:"
         private const val STACK_FORMAT = "stack:v2"
@@ -230,8 +236,10 @@ class CompanionNavigator(initial: List<Destination> = listOf(Destination.Roster)
             is Destination.Computer -> COMPUTER + it.botId
             is Destination.Overview -> OVERVIEW + it.botId
             is Destination.Chat -> when (val target = it.target) {
-                is ChatTarget.Bot -> BOT_CHAT + join(target.botId, target.threadId)
-                is ChatTarget.Room -> ROOM_CHAT + join(target.roomId, target.threadId)
+                is ChatTarget.Bot -> it.messageId?.let { id -> BOT_MESSAGE + join(target.botId, join(target.threadId, id)) }
+                    ?: (BOT_CHAT + join(target.botId, target.threadId))
+                is ChatTarget.Room -> it.messageId?.let { id -> ROOM_MESSAGE + join(target.roomId, join(target.threadId, id)) }
+                    ?: (ROOM_CHAT + join(target.roomId, target.threadId))
             }
         }
 
@@ -248,6 +256,12 @@ class CompanionNavigator(initial: List<Destination> = listOf(Destination.Roster)
             it.startsWith(THREAD) -> Destination.Thread(it.removePrefix(THREAD))
             it.startsWith(COMPUTER) -> Destination.Computer(it.removePrefix(COMPUTER))
             it.startsWith(OVERVIEW) -> Destination.Overview(it.removePrefix(OVERVIEW))
+            it.startsWith(BOT_MESSAGE) -> split(it.removePrefix(BOT_MESSAGE))?.let { (owner, rest) ->
+                split(rest)?.let { (thread, message) -> Destination.Chat(ChatTarget.Bot(owner, thread), message) }
+            }
+            it.startsWith(ROOM_MESSAGE) -> split(it.removePrefix(ROOM_MESSAGE))?.let { (owner, rest) ->
+                split(rest)?.let { (thread, message) -> Destination.Chat(ChatTarget.Room(owner, thread), message) }
+            }
             it.startsWith(BOT_CHAT) -> split(it.removePrefix(BOT_CHAT))
                 ?.let { (owner, thread) -> Destination.Chat(ChatTarget.Bot(owner, thread)) }
             it.startsWith(ROOM_CHAT) -> split(it.removePrefix(ROOM_CHAT))

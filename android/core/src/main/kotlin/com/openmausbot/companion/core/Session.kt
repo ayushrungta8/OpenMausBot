@@ -1663,6 +1663,7 @@ class Session(
 
     private fun invalidateQuoteBinding() {
         synchronized(quotePreviewLock) {
+            _focusedMessageId.value = null
             quoteBindingCounter += 1
             quotePreviewGeneration += 1
             _quotePreview.value = null
@@ -1915,6 +1916,43 @@ class Session(
         if (client !== activeClient) throw CancellationException("The active computer changed.")
         _state.update { it.apply(Frame.Room(switched)) }
         return Chat.RoomChat(_state.value.rooms.firstOrNull { it.id == room.id } ?: switched)
+    }
+
+    suspend fun focusMessage(threadId: String, messageId: String): Boolean {
+        if (threadId.isBlank() || messageId.isBlank()) return false
+        val activeClient = gate.withLock { client } ?: return false
+        val requested = mutableSetOf<String?>()
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val before = gate.withLock {
+                if (activeClient !== client) return false
+                val state = _state.value
+                if (state.botForThread(threadId) == null && state.roomForThread(threadId) == null) return false
+                if (state.visibleTranscript(threadId).any { it.id == messageId }) {
+                    _focusedMessageId.value = messageId
+                    return true
+                }
+                if (state.transcript(threadId).any { it.id == messageId }) return false
+                if (state.hasMore[threadId] == false) return false
+                state.transcript(threadId).firstOrNull()?.id.takeIf { state.hasLoadedPage(threadId) }
+            }
+            if (!requested.add(before)) return false
+            val page = try {
+                activeClient.messages(threadId, before = before, limit = 200)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                return false
+            }
+            currentCoroutineContext().ensureActive()
+            gate.withLock {
+                if (activeClient !== client || page.messages.isEmpty()) return false
+                _state.update { state ->
+                    if (before == null) state.merge(page, threadId)
+                    else state.prepend(page, threadId)
+                }
+            }
+        }
     }
 
     fun consumeFocus(messageId: String) {
@@ -2305,6 +2343,27 @@ class Session(
             activeClient.routines()
         } catch (error: Throwable) {
             if (error is kotlinx.coroutines.CancellationException) throw error
+            null
+        }
+    }
+
+    suspend fun loadInbox(): InboxView? {
+        val activeClient = client ?: return null
+        return try {
+            activeClient.inbox().takeIf { client === activeClient }
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            null
+        }
+    }
+
+    suspend fun dismissInboxAsk(id: String): InboxView? {
+        val activeClient = client ?: return null
+        return try {
+            activeClient.dismissInboxAsk(id).takeIf { client === activeClient }
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            if (client === activeClient) _actionError.value = error.message
             null
         }
     }

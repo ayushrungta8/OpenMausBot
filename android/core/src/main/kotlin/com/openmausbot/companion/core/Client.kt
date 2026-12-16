@@ -259,6 +259,11 @@ class CompanionClient(
         query = messages?.let { listOf("messages" to it.toString()) }.orEmpty(),
     ))
 
+    suspend fun inbox(): InboxView = send(makeRequest("GET", "/api/inbox"))
+
+    suspend fun dismissInboxAsk(id: String): InboxView =
+        send(makeRequest("POST", "/api/inbox/${segment(id)}/done"))
+
     suspend fun messages(threadId: String, before: String? = null, limit: Int = 50): ThreadPage {
         val query = buildList {
             add("limit" to limit.toString())

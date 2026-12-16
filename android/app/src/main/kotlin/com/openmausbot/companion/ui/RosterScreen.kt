@@ -83,8 +83,6 @@ import com.openmausbot.companion.core.SearchHit
 import com.openmausbot.companion.core.Session
 import com.openmausbot.companion.core.chat
 import com.openmausbot.companion.core.chatSummaries
-import com.openmausbot.companion.core.displayTitle
-import com.openmausbot.companion.core.forTask
 import com.openmausbot.companion.core.listStamp
 import com.openmausbot.companion.core.threadGroups
 import java.util.Locale
@@ -239,11 +237,22 @@ internal fun RosterScreen(
     val summariesById = remember(summaries) { summaries.associateBy { it.id } }
     // Hoisted out of the list: read inside a lazy item, `state` would make that
     // item's recompose scope the whole fleet.
-    val needsYou = remember(state, approvals) {
-        state.updates(approvals).count { it.kind == UpdateKind.NEEDS_YOU }
+    val inbox = LocalWaitingInbox.current?.view
+    val attention = remember(state, approvals, inbox) {
+        state.updates(approvals, inbox).filter { it.kind == UpdateKind.NEEDS_YOU }
     }
-    val attention = remember(state) { state.crossBotAttention().filter { it.task.activity == "waiting-on-you" } }
-    val attentionBots = remember(attention) { attention.mapTo(mutableSetOf()) { it.botId } }
+    val needsYou = attention.size
+    val attentionBots = remember(attention) {
+        attention.mapNotNullTo(mutableSetOf()) { (it.chat as? Chat.BotChat)?.bot?.id }
+    }
+    fun openUpdate(update: ChatUpdate) {
+        scope.launch {
+            val chat = session.openUpdateChat(update.chat) ?: return@launch
+            if (navigator.current != Destination.Roster) return@launch
+            showingUpdates = false
+            navigator.openUpdate(chat, update.messageId)
+        }
+    }
     val canCreateSection = remember(state) { SectionRules.selectable(state).isNotEmpty() }
 
     fun createBot() {
@@ -499,15 +508,8 @@ internal fun RosterScreen(
                                     modifier = Modifier.padding(start = StudioGutter, end = StudioGutter, top = 2.dp, bottom = 4.dp),
                                 )
                             }
-                            items(attention, key = { "attention-${it.id}" }) { attentionEntry ->
-                                HomeAttentionRow(
-                                    entry = attentionEntry,
-                                    onClick = {
-                                        state.bots.firstOrNull { it.id == attentionEntry.botId }
-                                            ?.let { bot -> Chat.BotChat(bot.forTask(attentionEntry.task.threadId) ?: bot) }
-                                            ?.let(navigator::open)
-                                    },
-                                )
+                            items(attention, key = { "attention-${it.id}" }) { update ->
+                                HomeAttentionRow(update = update, onClick = { openUpdate(update) })
                             }
                         }
                         val upcomingEvent = HomeUpcoming.visible(upcoming)
@@ -629,10 +631,7 @@ internal fun RosterScreen(
 
     if (showingUpdates) {
         UpdatesSheet(
-            onOpen = { chat ->
-                showingUpdates = false
-                navigator.openDestination(chat)
-            },
+            onOpen = ::openUpdate,
             onDismiss = { showingUpdates = false },
         )
     }
@@ -1125,34 +1124,37 @@ private fun BotGridCard(
 }
 
 @Composable
-private fun HomeAttentionRow(entry: AttentionEntry, onClick: () -> Unit) {
+internal fun HomeAttentionRow(update: ChatUpdate, onClick: () -> Unit) {
     val palette = studioPalette()
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = StudioGutter, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .clickable(
+                role = Role.Button,
+                onClickLabel = if (update.routineQuestion) "Open question" else "Open thread",
+                onClick = onClick,
+            )
+            .padding(horizontal = StudioGutter, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = entry.task.displayTitle,
-                color = if (entry.task.activity == "waiting-on-you") palette.amber else palette.ink,
-                fontSize = 15.sp,
-                lineHeight = 20.sp,
-                fontWeight = if (entry.task.unread == true) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = "${entry.botName} · ${entry.statusLine()}",
-                color = palette.sub,
-                fontSize = 12.sp,
-                lineHeight = 16.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        Text(
+            text = update.line.ifBlank { update.card?.title ?: "Waiting on you" },
+            color = palette.ink,
+            fontSize = 15.sp,
+            lineHeight = 20.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = update.attentionSource,
+            color = palette.sub,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        UpdateActions(update)
     }
 }
 
