@@ -2,6 +2,7 @@ package com.openmausbot.companion.ui
 
 import com.openmausbot.companion.core.APIError
 import com.openmausbot.companion.core.Bot
+import com.openmausbot.companion.core.BrowserPreview
 import com.openmausbot.companion.core.ModelSelection
 import com.openmausbot.companion.core.Session
 import kotlin.test.Test
@@ -31,19 +32,24 @@ class ComputerRecoveryPolicyTest {
     )
 
     @Test
-    fun `off and browser-only bots never claim a computer preview`() {
+    fun `an off bot never displays frames and a browser-only bot ignores desktop frames`() {
         val off = bot(computer = "off")
-        val browser = bot(computer = "browser")
-        assertEquals(ComputerPreview.OFF, ComputerPolicy.preview(off, Session.Status.Live, hasImage = true))
-        assertEquals(ComputerPreview.BROWSER_ONLY, ComputerPolicy.preview(browser, Session.Status.Live, hasImage = true))
-        assertTrue(ComputerPolicy.placeholder(ComputerPreview.OFF, Session.Status.Live)?.message.orEmpty().contains("no desktop"))
-        assertTrue(ComputerPolicy.placeholder(ComputerPreview.BROWSER_ONLY, Session.Status.Live)?.message.orEmpty().contains("browser only"))
+        val browserOnly = bot(computer = "browser")
+        val frame = BrowserPreview.Frame(byteArrayOf(1))
+        assertEquals(
+            ComputerPreview.OFF,
+            ComputerPolicy.preview(off, Session.Status.Live, hasImage = true, browser = frame, hasBrowserImage = true),
+        )
+        assertEquals(
+            ComputerPreview.BROWSER_CLOSED,
+            ComputerPolicy.preview(browserOnly, Session.Status.Live, hasImage = true, browser = BrowserPreview.Closed),
+        )
     }
 
     @Test
     fun `unavailable preview gives an Android next step for offline and unpaired states`() {
         val offline = assertNotNull(ComputerPolicy.placeholder(ComputerPreview.UNAVAILABLE, Session.Status.Offline("Connection lost.")))
-        assertTrue(offline.message.contains("Connection lost."))
+        assertTrue(offline.message.orEmpty().contains("Connection lost."))
         assertTrue(offline.nextStep.orEmpty().contains("Settings → Connection"))
 
         val unpaired = assertNotNull(ComputerPolicy.placeholder(ComputerPreview.UNAVAILABLE, Session.Status.Unauthorized))

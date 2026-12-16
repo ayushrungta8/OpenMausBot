@@ -81,7 +81,7 @@ internal object OverviewRules {
             BrowserCapability(
                 state = BrowserCapabilityState.AVAILABLE,
                 value = "Available",
-                detail = "This bot can use its built-in browser during chats.",
+                detail = "See open pages in Watch computer.",
             )
         } else {
             BrowserCapability(
@@ -101,8 +101,8 @@ internal object OverviewRules {
         if (overview != null) {
             return ComputerCapability(
                 preference = ComputerPreference.OFF,
-                value = "No computer",
-                detail = "This bot can’t use a computer.",
+                value = "Off",
+                detail = "This bot can’t use desktop apps.",
             )
         }
         return ComputerPolicy.capabilityForBot(bot)
@@ -137,8 +137,8 @@ internal object OverviewRules {
             )
             lower.startsWith("browser only") -> ComputerCapability(
                 preference = ComputerPreference.BROWSER_ONLY,
-                value = "Browser only",
-                detail = "The bot uses the built-in browser instead of a computer.",
+                value = "Off",
+                detail = "This bot can work on web pages only.",
             )
             lower.startsWith("auto") -> ComputerCapability(
                 preference = ComputerPreference.AUTO,
@@ -231,9 +231,9 @@ internal object OverviewRules {
     const val FAILED: String = "Overview unavailable"
 
     const val WHO: String = "About"
-    const val ACCESS: String = "Browser and computer"
-    const val BROWSER: String = "Built-in browser"
-    const val COMPUTER: String = "Computer"
+    const val ACCESS: String = "Computer"
+    const val BROWSER: String = "Web browsing"
+    const val COMPUTER: String = "Desktop"
     const val DOES: String = "What it does"
     const val REACHES: String = "Can reach"
     const val WONT: String = "Won't"

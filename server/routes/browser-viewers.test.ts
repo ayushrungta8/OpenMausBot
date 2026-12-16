@@ -77,7 +77,8 @@ afterEach(async () => {
   for (const folder of folders.splice(0)) await removeTempDir(folder);
 });
 
-async function serve({ attach, current = () => true, download, audience = () => "team", action = async () => ({ ok: true }), inputLog, desktopView = true, hold = () => null, authorize = async () => null }: {
+async function serve({ preview = async () => null, attach, current = () => true, download, audience = () => "team", action = async () => ({ ok: true }), inputLog, desktopView = true, hold = () => null, authorize = async () => null }: {
+  preview?: BrowserViewerRouteDeps["preview"];
   desktopView?: boolean;
   attach?: (options: ViewerOptions, push: (output: ViewerOutput) => void) => Promise<Viewer>;
   current?: () => boolean;
@@ -104,6 +105,7 @@ async function serve({ attach, current = () => true, download, audience = () => 
   const upgrades = createUpgrades();
   const deps: BrowserViewerRouteDeps = {
     upgrades,
+    preview,
     dataDir: fixture.dataDir,
     person: (auth) => (auth.kind === "session" ? `person-of-${auth.session.id}` : "local-owner"),
     viewers: {
@@ -630,5 +632,44 @@ describe("the person's hold on a desktop pane tab", () => {
     const refused = await post(fixture, { held: true, tab: "t1" });
     expect(refused.status).toBe(409);
     expect((await refused.json() as { error: string }).error).toContain("desktop app");
+  });
+});
+
+describe("watching an existing browser", () => {
+  const picture = (f: Fixture) => fetch(`http://${f.origin}/api/bots/pepper/browser/preview?threadId=chat`);
+  it("serves only the frame, without launching a viewer or opening a browser", async () => {
+    const f = await serve({
+      audience: (thread) => thread === "chat" ? "team" : null,
+      preview: async (bot, scope, current) => {
+        expect([bot, scope]).toEqual(["pepper", "team"]);
+        expect(current("existing")).toBe(true);
+        return { session: "existing", data: "picture", format: "jpeg" };
+      },
+    });
+    const response = await picture(f);
+    expect(await response.json()).toEqual({ data: "picture", format: "jpeg" });
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(f.opened).toEqual([]);
+  });
+
+  it("discards pixels if the session changes while capturing", async () => {
+    let allowed = true;
+    const f = await serve({
+      current: () => allowed,
+      preview: async () => {
+        allowed = false;
+        return { session: "old", data: "private", format: "jpeg" };
+      },
+    });
+    const response = await picture(f);
+    expect(response.status).toBe(403);
+    expect(await response.text()).not.toContain("private");
+  });
+
+  it("refuses hidden conversations and expired sign-ins before capture", async () => {
+    const preview = vi.fn(async () => null);
+    expect((await picture(await serve({ preview, audience: () => null }))).status).toBe(404);
+    expect((await picture(await serve({ preview, authorize: async () => ({ status: 403, error: "expired" }) }))).status).toBe(403);
+    expect(preview).not.toHaveBeenCalled();
   });
 });
