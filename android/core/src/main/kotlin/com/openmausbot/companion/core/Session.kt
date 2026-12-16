@@ -80,6 +80,7 @@ class Session(
     },
     /** Test seam for the handoff between a completed transfer and its caller. */
     private val afterAttachmentDownload: suspend () -> Unit = {},
+    private val snapshotStore: SnapshotStore? = null,
 ) {
     sealed interface Status {
         data object Unpaired : Status
@@ -159,6 +160,10 @@ class Session(
     private val gate = Mutex()
     private val notificationGate = Mutex()
     private val attachmentDownloads = AttachmentDownloadCache(scope)
+    private val snapshotDisk = Mutex()
+    private var snapshots: SessionSnapshots? = null
+    private val _showingSavedChats = MutableStateFlow(false)
+    val showingSavedChats = _showingSavedChats.asStateFlow()
     private val restored = CompletableDeferred<Unit>()
     /** QR credentials authoritatively rejected or redeemed — never start a new request (§6). */
     private val spentQrCredentials = mutableSetOf<String>()
@@ -284,6 +289,8 @@ class Session(
                 }
 
                 stopActiveRuntimeLocked()
+                eraseSnapshots(stored.id)
+                snapshots = SessionSnapshots(scope, snapshotStore, snapshotDisk, stored.id, pairedToken)
                 registry = updatedRegistry
                 _connections.value = registry.connections
                 _connection.value = stored
@@ -483,7 +490,10 @@ class Session(
     private suspend fun unpairLocked() {
         val id = _connection.value?.id ?: registry.activeConnectionId
         stopActiveRuntimeLocked()
-        if (id != null) tokenStore.remove(id)
+        if (id != null) {
+            eraseSnapshots(id)
+            tokenStore.remove(id)
+        }
         registry = id?.let(registry::remove) ?: ConnectionRegistry()
         _connections.value = registry.connections
         connectionStore.saveRegistry(registry)
@@ -550,6 +560,7 @@ class Session(
                 if (registry.connection(id) == null) return@withLock
                 val wasActive = registry.activeConnectionId == id
                 if (wasActive) stopActiveRuntimeLocked()
+                eraseSnapshots(id)
                 tokenStore.remove(id)
                 registry = registry.remove(id)
                 _connections.value = registry.connections
@@ -566,7 +577,16 @@ class Session(
         }
     }
 
+    private suspend fun eraseSnapshots(id: String) = SessionSnapshots.erase(snapshotStore, snapshotDisk, id)
+
+    private fun detachSnapshots() {
+        snapshots?.stop()
+        snapshots = null
+        _showingSavedChats.value = false
+    }
+
     private fun stopActiveRuntimeLocked() {
+        detachSnapshots()
         attachmentDownloads.clear()
         streamGeneration += 1
         streamJob?.cancel()
@@ -702,6 +722,7 @@ class Session(
                     return
                 }
                 TokenStore.ReadResult.Missing -> {
+                    eraseSnapshots(saved.id)
                     registry = registry.remove(saved.id)
                     _connections.value = registry.connections
                     connectionStore.saveRegistry(registry)
@@ -725,6 +746,15 @@ class Session(
         rotation = CandidateRotation(saved.orderedEndpoints)
         val first = rotation.currentEndpoint?.let(saved::dialing) ?: saved
         client = clientFactory(first, storedToken)
+        val cache = SessionSnapshots(scope, snapshotStore, snapshotDisk, saved.id, storedToken)
+        snapshots = cache
+        if (snapshotStore != null) scope.launch {
+            val savedChats = cache.restoreChats() ?: return@launch
+            if (cache === snapshots && _state.value.cursor == null && _state.value == CompanionState()) {
+                _showingSavedChats.value = true
+                _state.value = savedChats
+            }
+        }
         _restoreState.value = RestoreState.Ready
         _status.value = Status.Connecting
     }
@@ -836,6 +866,14 @@ class Session(
         endpointRefreshJob = null
     }
 
+    private suspend fun revokeAccess() {
+        val id = _connection.value?.id
+        detachSnapshots()
+        _state.value = CompanionState()
+        _status.value = Status.Unauthorized
+        if (id != null) eraseSnapshots(id)
+    }
+
     private suspend fun runStream() {
         while (currentCoroutineContext().isActive) {
             val activeClient = client ?: return
@@ -845,7 +883,7 @@ class Session(
                 activeClient.connection.serverEnvironmentId?.let { expected ->
                     // Fail closed before sending the bearer if the address serves a new workspace.
                     if (activeClient.environment().environmentId != expected) {
-                        _status.value = Status.Unauthorized
+                        revokeAccess()
                         return
                     }
                 }
@@ -857,10 +895,12 @@ class Session(
                         when (val payload = frame.frame) {
                             is Frame.Hello -> {
                                 receivedHello = true
-                                if (!payload.resumed) {
+                                if (!payload.resumed || _showingSavedChats.value) {
                                     hydrate()
                                     _state.update { it.resetCursor(payload.cursor) }
                                 }
+                                _showingSavedChats.value = false
+                                snapshots?.watchChats(state)
                                 _status.value = Status.Live
                                 promoteWorkingRoute()
                                 refreshConnectionMetadata(activeClient)
@@ -886,7 +926,7 @@ class Session(
                 }
                 val apiError = error as? APIError
                 if (apiError?.isUnauthorized == true) {
-                    _status.value = Status.Unauthorized
+                    revokeAccess()
                     return
                 }
                 _status.value = Status.Offline(failureMessage(error))
@@ -900,7 +940,10 @@ class Session(
 
     private suspend fun hydrate() {
         val activeClient = client ?: return
+        snapshots?.clearFreshness()
         val fleet = hydrateFn(activeClient, 50)
+        currentCoroutineContext().ensureActive()
+        if (client !== activeClient) return
         _state.update { it.hydrate(fleet) }
         notificationSink.setBadge(_state.value.unreadCount)
         // Deliberately off hydrate's critical path: this only words the
@@ -1168,7 +1211,7 @@ class Session(
             throw error
         } catch (error: APIError) {
             if (client !== activeClient) return false
-            if (error.isUnauthorized) _status.value = Status.Unauthorized
+            if (error.isUnauthorized) revokeAccess()
             _actionError.value = error.message
             return false
         }
@@ -1187,7 +1230,7 @@ class Session(
         } catch (error: CancellationException) {
             throw error
         } catch (error: APIError) {
-            if (error.isUnauthorized) _status.value = Status.Unauthorized
+            if (client === activeClient && error.isUnauthorized) revokeAccess()
             ClaudeUpdateResult.Failed(error.message ?: "Claude Code could not be updated.")
         }
     }
@@ -1282,7 +1325,7 @@ class Session(
             if (error.isUnauthorized) {
                 gate.withLock {
                     if (connectionId != null && _connection.value?.id == connectionId) {
-                        _status.value = Status.Unauthorized
+                        revokeAccess()
                     }
                 }
             }
@@ -1348,7 +1391,7 @@ class Session(
             if (error.isUnauthorized) {
                 gate.withLock {
                     if (connectionId != null && _connection.value?.id == connectionId) {
-                        _status.value = Status.Unauthorized
+                        revokeAccess()
                     }
                 }
             }
@@ -1379,7 +1422,7 @@ class Session(
             val retry = gate.withLock {
                 if (_connection.value?.id != connectionId) null else {
                     // Only the live computer's 401 may mark this session revoked.
-                    if (error.isUnauthorized) _status.value = Status.Unauthorized
+                    if (error.isUnauthorized) revokeAccess()
                     advanceRouteLocked(error)
                     client
                 }
@@ -1516,7 +1559,7 @@ class Session(
             activeClient.sendWidgetReply(chat.id, chat.threadId, messageId, ref, revision, sendId, values)
             null
         } catch (error: APIError) {
-            if (client === activeClient && error.isUnauthorized) _status.value = Status.Unauthorized
+            if (client === activeClient && error.isUnauthorized) revokeAccess()
             (error as? APIError.Status)?.serverMessage ?: "Couldn’t send the response. Try again."
         }
     }
@@ -1618,7 +1661,7 @@ class Session(
                 gate.withLock {
                     // Only the live computer's 401 may mark this session revoked.
                     if (connectionId != null && _connection.value?.id == connectionId) {
-                        _status.value = Status.Unauthorized
+                        revokeAccess()
                     }
                 }
             }
@@ -1639,7 +1682,7 @@ class Session(
         val activeClient = client ?: return
         try {
             val page = activeClient.messages(threadId, limit = 50)
-            _state.update { it.merge(page, threadId) }
+            if (client === activeClient) _state.update { it.merge(page, threadId) }
         } catch (error: Throwable) {
             if (error is kotlinx.coroutines.CancellationException) throw error
             _actionError.value = error.message
@@ -1655,7 +1698,7 @@ class Session(
         val oldest = _state.value.transcript(threadId).firstOrNull() ?: return
         try {
             val page = activeClient.messages(threadId, before = oldest.id, limit = 50)
-            _state.update { it.prepend(page, threadId) }
+            if (client === activeClient) _state.update { it.prepend(page, threadId) }
         } catch (error: Throwable) {
             _actionError.value = error.message
         }
@@ -2355,7 +2398,9 @@ class Session(
     suspend fun authorizeConnector(slug: String, alias: String?): URI? {
         val activeClient = client ?: return null
         return try {
-            activeClient.authorizeConnector(slug, alias)
+            activeClient.authorizeConnector(slug, alias).also {
+                if (client === activeClient) snapshots?.agenda?.invalidate()
+            }
         } catch (error: Throwable) {
             if (error is kotlinx.coroutines.CancellationException) throw error
             _actionError.value = error.message
@@ -2363,12 +2408,26 @@ class Session(
         }
     }
 
-    suspend fun loadRoutines(): RoutinesResponse? {
+    suspend fun cachedRoutines(): RoutinesResponse? = snapshots?.routines?.saved("all")
+
+    fun rememberRoutines(connectionId: String?, response: RoutinesResponse) {
+        if (_connection.value?.id == connectionId) snapshots?.routines?.remember("all", response)
+    }
+
+    suspend fun loadRoutines(
+        reuseFresh: Boolean = false,
+        onFailure: (Int?) -> Unit = {},
+    ): RoutinesResponse? {
         val activeClient = client ?: return null
+        val cache = snapshots ?: return null
         return try {
-            activeClient.routines()
-        } catch (error: Throwable) {
-            if (error is kotlinx.coroutines.CancellationException) throw error
+            cache.routines.load("all", reuseFresh) { activeClient.routines() }
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            if (client === activeClient) {
+                if (error is APIError && error.isUnauthorized) revokeAccess()
+                onFailure((error as? APIError.Status)?.code)
+            }
             null
         }
     }
@@ -2394,18 +2453,33 @@ class Session(
         }
     }
 
+    private fun agendaKey(from: String?, to: String?) = "${from.orEmpty()}/${to.orEmpty()}"
+
+    fun rememberAgenda(connectionId: String?, from: String?, to: String?, response: AgendaResponse) {
+        if (_connection.value?.id == connectionId) snapshots?.agenda?.remember(agendaKey(from, to), response)
+    }
+
+    suspend fun cachedAgenda(from: String? = null, to: String? = null): AgendaResponse? =
+        snapshots?.agenda?.saved(agendaKey(from, to))
+
     suspend fun loadAgenda(
         botId: String?,
         from: String? = null,
         to: String? = null,
+        reuseFresh: Boolean = false,
         onFailure: (Int?) -> Unit = {},
     ): AgendaResponse? {
         val activeClient = client ?: return null
+        val cache = snapshots ?: return null
         return try {
-            activeClient.agenda(botId, from, to)
-        } catch (error: Throwable) {
-            if (error is kotlinx.coroutines.CancellationException) throw error
-            onFailure((error as? APIError.Status)?.code)
+            if (botId != null) return activeClient.agenda(botId, from, to).takeIf { client === activeClient }
+            cache.agenda.load(agendaKey(from, to), reuseFresh) { activeClient.agenda(null, from, to) }
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            if (client === activeClient) {
+                if (error is APIError && error.isUnauthorized) revokeAccess()
+                onFailure((error as? APIError.Status)?.code)
+            }
             null
         }
     }
@@ -2417,14 +2491,19 @@ class Session(
         onFailure: (Throwable) -> Unit = { _actionError.value = it.message },
     ): AgendaEvent? {
         val activeClient = client ?: return null
+        val cache = snapshots
         return try {
-            if (eventId == null) {
+            val result = if (eventId == null) {
                 activeClient.createAgendaEvent(botId, input)
             } else {
                 activeClient.updateAgendaEvent(botId, eventId, input)
             }
+            if (cache !== snapshots) return null
+            cache?.agenda?.invalidate()
+            result
         } catch (error: Throwable) {
             if (error is kotlinx.coroutines.CancellationException) throw error
+            if (client === activeClient && error is APIError && error.isUnauthorized) revokeAccess()
             onFailure(error)
             null
         }
@@ -2436,10 +2515,15 @@ class Session(
         onFailure: (Throwable) -> Unit = { _actionError.value = it.message },
     ): AgendaTask? {
         val activeClient = client ?: return null
+        val cache = snapshots
         return try {
-            activeClient.createAgendaTask(botId, input)
+            val result = activeClient.createAgendaTask(botId, input)
+            if (cache !== snapshots) return null
+            cache?.agenda?.invalidate()
+            result
         } catch (error: Throwable) {
             if (error is kotlinx.coroutines.CancellationException) throw error
+            if (client === activeClient && error is APIError && error.isUnauthorized) revokeAccess()
             onFailure(error)
             null
         }
@@ -2457,8 +2541,9 @@ class Session(
         onFailure: (Throwable) -> Unit = { _actionError.value = it.message },
     ): AgendaTask? {
         val activeClient = client ?: return null
+        val cache = snapshots
         return try {
-            activeClient.updateAgendaTask(
+            val result = activeClient.updateAgendaTask(
                 botId = botId,
                 taskId = taskId,
                 title = title,
@@ -2468,8 +2553,12 @@ class Session(
                 status = status,
                 listId = listId,
             )
+            if (cache !== snapshots) return null
+            cache?.agenda?.invalidate()
+            result
         } catch (error: Throwable) {
             if (error is kotlinx.coroutines.CancellationException) throw error
+            if (client === activeClient && error is APIError && error.isUnauthorized) revokeAccess()
             onFailure(error)
             null
         }
@@ -2513,10 +2602,15 @@ class Session(
         onFailure: (Throwable) -> Unit = { _actionError.value = it.message },
     ): Routine? {
         val activeClient = client ?: return null
+        val cache = snapshots
         return try {
-            if (id == null) activeClient.createRoutine(input) else activeClient.updateRoutine(id, input)
+            val result = if (id == null) activeClient.createRoutine(input) else activeClient.updateRoutine(id, input)
+            if (cache !== snapshots) return null
+            cache?.routines?.invalidate()
+            result
         } catch (error: Throwable) {
             if (error is kotlinx.coroutines.CancellationException) throw error
+            if (client === activeClient && error is APIError && error.isUnauthorized) revokeAccess()
             onFailure(error)
             null
         }
@@ -2528,10 +2622,15 @@ class Session(
         onFailure: (String?) -> Unit = { _actionError.value = it },
     ): Routine? {
         val activeClient = client ?: return null
+        val cache = snapshots
         return try {
-            activeClient.setRoutineEnabled(routine.id, enabled)
+            val result = activeClient.setRoutineEnabled(routine.id, enabled)
+            if (cache !== snapshots) return null
+            cache?.routines?.invalidate()
+            result
         } catch (error: Throwable) {
             if (error is kotlinx.coroutines.CancellationException) throw error
+            if (client === activeClient && error is APIError && error.isUnauthorized) revokeAccess()
             onFailure(error.message)
             null
         }
@@ -2542,10 +2641,15 @@ class Session(
         onFailure: (String?) -> Unit = { _actionError.value = it },
     ): RoutineRun? {
         val activeClient = client ?: return null
+        val cache = snapshots
         return try {
-            activeClient.runRoutine(routine.id)
+            val result = activeClient.runRoutine(routine.id)
+            if (cache !== snapshots) return null
+            cache?.routines?.invalidate()
+            result
         } catch (error: Throwable) {
             if (error is kotlinx.coroutines.CancellationException) throw error
+            if (client === activeClient && error is APIError && error.isUnauthorized) revokeAccess()
             onFailure(error.message)
             null
         }
@@ -2556,11 +2660,15 @@ class Session(
         onFailure: (String?) -> Unit = { _actionError.value = it },
     ): Boolean {
         val activeClient = client ?: return false
+        val cache = snapshots
         return try {
             activeClient.deleteRoutine(routine.id)
+            if (cache !== snapshots) return false
+            cache?.routines?.invalidate()
             true
         } catch (error: Throwable) {
             if (error is kotlinx.coroutines.CancellationException) throw error
+            if (client === activeClient && error is APIError && error.isUnauthorized) revokeAccess()
             onFailure(error.message)
             false
         }
@@ -2633,7 +2741,7 @@ class Session(
                 gate.withLock {
                     // Only the live computer's 401 may mark this session revoked.
                     if (connectionId != null && _connection.value?.id == connectionId) {
-                        _status.value = Status.Unauthorized
+                        revokeAccess()
                     }
                 }
             } else if (!quietly) {

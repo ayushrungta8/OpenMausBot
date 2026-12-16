@@ -38,28 +38,6 @@ internal data class HomeUpcomingEvent(
     val start: Instant,
 )
 
-internal class HomeAgenda {
-    private var response: AgendaResponse? = null
-    private var expires = Instant.MIN
-    private var event: HomeUpcomingEvent? = null
-
-    fun upcoming(now: Instant = Instant.now()): HomeUpcomingEvent? =
-        if (now < expires) HomeUpcoming.visible(event, now) else null
-
-
-    fun store(response: AgendaResponse?, now: Instant = Instant.now(), selection: AgendaSelection = AgendaSelection()) {
-        this.response = response
-        event = response?.let { HomeUpcoming.next(it, now, selection) }
-        expires = now.plusSeconds(60)
-    }
-
-    fun take(now: Instant = Instant.now()): AgendaResponse? {
-        val result = response
-        response = null
-        return result?.takeIf { now < expires }
-    }
-}
-
 internal object HomeUpcoming {
     private val TIME_FORMAT = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
 
@@ -68,6 +46,9 @@ internal object HomeUpcoming {
 
     fun canLoad(status: Session.Status, connectionId: String?, searching: Boolean): Boolean =
         !searching && active(status, connectionId)
+
+    fun canShow(status: Session.Status, connectionId: String?): Boolean =
+        connectionId != null && status != Session.Status.Unpaired && status != Session.Status.Unauthorized
 
     fun next(response: AgendaResponse, now: Instant = Instant.now(), selection: AgendaSelection = AgendaSelection()): HomeUpcomingEvent? {
         val calendar = response.sources.googlecalendar
@@ -111,6 +92,7 @@ internal object HomeUpcoming {
 @Composable
 internal fun HomeUpcomingCard(
     event: HomeUpcomingEvent,
+    saved: Boolean,
     onClick: () -> Unit,
 ) {
     val palette = studioPalette()
@@ -145,7 +127,7 @@ internal fun HomeUpcomingCard(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
-                text = "Up next · ${event.time}",
+                text = if (saved) "Up next · ${event.time} · Saved" else "Up next · ${event.time}",
                 color = palette.violet,
                 fontSize = 12.sp,
                 lineHeight = 17.sp,

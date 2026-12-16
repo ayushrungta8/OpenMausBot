@@ -112,13 +112,20 @@ internal fun RoutinesScreen(
     val session = LocalCompanion.current.session
     val state by session.state.collectAsState()
     val connectionStatus by session.status.collectAsState()
+    val connection by session.connection.collectAsState()
+    val connectionId = connection?.id
+    val canShowRoutines = connectionId != null &&
+        connectionStatus != Session.Status.Unauthorized && connectionStatus != Session.Status.Unpaired
     val scope = rememberCoroutineScope()
 
-    val loadMutex = remember { Mutex() }
-    var snapshot by remember { mutableStateOf<RoutinesResponse?>(null) }
-    var loadFailed by remember { mutableStateOf(false) }
-    var loading by remember { mutableStateOf(true) }
-    var refreshing by remember { mutableStateOf(false) }
+    val loadMutex = remember(session, connectionId) { Mutex() }
+    var snapshot by remember(session, connectionId) { mutableStateOf<RoutinesResponse?>(null) }
+    var confirmed by remember(session, connectionId) { mutableStateOf(false) }
+    val canWriteRoutines = connectionId != null && connectionStatus == Session.Status.Live && (snapshot == null || confirmed)
+    var loadFailed by remember(session, connectionId) { mutableStateOf(false) }
+    var loadNotice by remember(session, connectionId) { mutableStateOf<String?>(null) }
+    var loading by remember(session, connectionId) { mutableStateOf(true) }
+    var refreshing by remember(session, connectionId) { mutableStateOf(false) }
     var tab by rememberSaveable(botId) { mutableIntStateOf(0) }
     var scopeBotId by rememberSaveable(botId) { mutableStateOf(botId) }
     var filterRoutineId by rememberSaveable(botId) { mutableStateOf<String?>(null) }
@@ -132,21 +139,36 @@ internal fun RoutinesScreen(
     var rowError by remember { mutableStateOf<Pair<String, String>?>(null) }
     var deleteError by remember { mutableStateOf<String?>(null) }
 
-    suspend fun loadSnapshot() {
+    suspend fun loadSnapshot(automatic: Boolean = false) {
+        if (session.connection.value?.id != connectionId || !canShowRoutines) return
         loading = true
         try {
-            val loaded = session.loadRoutines()
+            if (automatic && snapshot == null) snapshot = session.cachedRoutines()
+            if (automatic && session.status.value != Session.Status.Live &&
+                (session.status.value !is Session.Status.Offline || snapshot != null)) return
+            loadNotice = null
+            val loaded = session.loadRoutines(reuseFresh = automatic) { code ->
+                if (code == 401 || code == 403 || code == 404) {
+                    snapshot = null
+                    editor = null
+                    deleting = null
+                    loadNotice = "This phone doesn’t have access to routines. Check your pairing on the computer."
+                }
+            }
             loadFailed = loaded == null
-            if (loaded != null) snapshot = loaded
+            if (loaded != null) {
+                confirmed = session.status.value == Session.Status.Live
+                snapshot = loaded
+            }
         } finally {
             loading = false
         }
     }
 
-    suspend fun reload() = loadMutex.withLock { loadSnapshot() }
+    suspend fun reload(automatic: Boolean = false) = loadMutex.withLock { loadSnapshot(automatic) }
 
     fun request(routine: Routine, action: RoutineAction) {
-        if (pending != null) return
+        if (!canWriteRoutines || pending != null) return
         if (action == RoutineAction.TOGGLE && !routine.canToggle()) return
         pending = PendingRoutineAction(routine.id, action, action.progress(routine))
         rowError = null
@@ -155,6 +177,8 @@ internal fun RoutinesScreen(
             try {
                 // Keep a refresh from overwriting a completed write with an older snapshot.
                 loadMutex.withLock {
+                    if (session.connection.value?.id != connectionId ||
+                        session.status.value != Session.Status.Live) return@withLock
                     val current = snapshot ?: return@withLock
                     val currentRoutine = current.routines.firstOrNull { it.id == routine.id } ?: return@withLock
                     var failure: String? = null
@@ -177,6 +201,7 @@ internal fun RoutinesScreen(
                     if (updated != null) {
                         // A failed follow-up load must leave the accepted change visible.
                         snapshot = updated
+                        session.rememberRoutines(connectionId, updated)
                         if (action == RoutineAction.DELETE) deleting = null
                         if (action == RoutineAction.RUN) {
                             tab = 1
@@ -198,9 +223,19 @@ internal fun RoutinesScreen(
         }
     }
 
-    LaunchedEffect(Unit) { reload() }
+    LaunchedEffect(session, connectionId, connectionStatus) {
+        if (connectionStatus != Session.Status.Live) confirmed = false
+        if (canShowRoutines) {
+            reload(automatic = true)
+        } else {
+            snapshot = null
+            editor = null
+            deleting = null
+            loading = false
+        }
+    }
 
-    val displayedSnapshot = snapshot
+    val displayedSnapshot = snapshot.takeIf { canShowRoutines }
     val allRoutines = remember(displayedSnapshot) {
         RoutineRules.sorted(displayedSnapshot?.routines.orEmpty())
     }
@@ -226,7 +261,11 @@ internal fun RoutinesScreen(
             },
         )
     }
-    val offlineNote = (connectionStatus as? Session.Status.Offline)?.message
+    val offlineNote = when (connectionStatus) {
+        is Session.Status.Offline -> (connectionStatus as Session.Status.Offline).message
+        Session.Status.Connecting -> "Connecting…"
+        else -> null
+    }
     val retry: () -> Unit = { scope.launch { reload() } }
     val palette = studioPalette()
     val zone = remember { ZoneId.systemDefault() }
@@ -289,6 +328,7 @@ internal fun RoutinesScreen(
             PlannerIconAction(
                 icon = Icons.Filled.Add,
                 contentDescription = "New routine",
+                enabled = canWriteRoutines,
                 onClick = { editor = RoutineEditorTarget.new(scopeBotId) },
                 glyph = 22.dp,
             )
@@ -326,8 +366,11 @@ internal fun RoutinesScreen(
             onRefresh = {
                 scope.launch {
                     refreshing = true
-                    reload()
-                    refreshing = false
+                    try {
+                        reload()
+                    } finally {
+                        refreshing = false
+                    }
                 }
             },
             modifier = Modifier.fillMaxSize(),
@@ -357,12 +400,17 @@ internal fun RoutinesScreen(
                                 )
                             }
                         } else {
-                            RoutinesLoadNotice(stale = false, offline = offlineNote, onRetry = retry)
+                            RoutinesLoadNotice(stale = false, offline = offlineNote, message = loadNotice, onRetry = retry)
                         }
                     }
                     return@LazyColumn
                 }
 
+                if (offlineNote != null || (loadFailed && !loading)) {
+                    item(key = "refresh-error") {
+                        RoutinesLoadNotice(stale = true, offline = offlineNote, message = loadNotice, onRetry = retry)
+                    }
+                }
                 if (tab == 0) {
                     if (routines.isEmpty()) {
                         item(key = "routines-empty") {
@@ -386,7 +434,7 @@ internal fun RoutinesScreen(
                                     bot = state.bot(routine.botId),
                                     zone = zone,
                                     showBot = scopeBotId == null,
-                                    actionsEnabled = pending == null,
+                                    actionsEnabled = canWriteRoutines && pending == null,
                                     progress = pending?.takeIf {
                                         it.routineId == routine.id && it.action != RoutineAction.DELETE
                                     }?.label,
@@ -515,11 +563,6 @@ internal fun RoutinesScreen(
                     }
                 }
 
-                if (loadFailed && !loading) {
-                    item(key = "refresh-error") {
-                        RoutinesLoadNotice(stale = true, offline = offlineNote, onRetry = retry)
-                    }
-                }
             }
         }
     }
@@ -570,21 +613,25 @@ internal fun RoutinesScreen(
         )
     }
 
-    editor?.let { target ->
+    editor?.takeIf { canShowRoutines }?.let { target ->
         // Positional scoping, per routine: `rememberSaveable` inside the sheet is
         // keyed by where it sits in the composition, and this is what makes
         // "where" differ between one routine and the next at the same call site.
         key(target.stateKey) {
             RoutineEditorSheet(
                 target = target,
+                canWrite = canWriteRoutines,
                 onSaved = { saved ->
                     scope.launch {
                         loadMutex.withLock {
-                            val current = snapshot ?: RoutinesResponse(emptyList(), emptyList())
-                            val routines = current.routines.toMutableList()
+                            if (session.connection.value?.id != connectionId) return@withLock
+                            val current = snapshot
+                            val routines = current?.routines.orEmpty().toMutableList()
                             val index = routines.indexOfFirst { it.id == saved.id }
                             if (index < 0) routines.add(saved) else routines[index] = saved
-                            snapshot = current.copy(routines = routines)
+                            val updated = RoutinesResponse(routines, current?.runs.orEmpty())
+                            snapshot = updated
+                            if (current != null) session.rememberRoutines(connectionId, updated)
                             loadSnapshot()
                         }
                     }
@@ -594,7 +641,7 @@ internal fun RoutinesScreen(
         }
     }
 
-    deleting?.let { routine ->
+    deleting?.takeIf { canWriteRoutines }?.let { routine ->
         val deletingNow = pending?.action == RoutineAction.DELETE
         val dismiss = {
             if (pending?.action != RoutineAction.DELETE) {
@@ -661,21 +708,31 @@ private fun routineInScope(routine: Routine, botId: String?): Boolean =
     botId == null || routine.botId == botId || routine.botIds?.contains(botId) == true
 
 @Composable
-private fun RoutinesLoadNotice(stale: Boolean, offline: String?, onRetry: () -> Unit) {
+private fun RoutinesLoadNotice(stale: Boolean, offline: String?, message: String?, onRetry: () -> Unit) {
     val palette = studioPalette()
     Column(
         modifier = Modifier.padding(horizontal = RoutinesGutter, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
-            text = if (stale) "Couldn’t refresh routines" else "Couldn’t load routines",
+            text = when {
+                stale && offline != null -> "Saved routines"
+                stale -> "Couldn’t refresh routines"
+                else -> "Couldn’t load routines"
+            },
             fontSize = 16.sp,
             lineHeight = 21.sp,
             fontWeight = FontWeight.SemiBold,
             color = palette.ink,
         )
         Text(
-            text = offline ?: if (stale) "Showing the last loaded routines and receipts." else "Check the connection to your computer and try again.",
+            text = if (stale && offline != null) {
+                offline
+            } else offline ?: message ?: if (stale) {
+                "Showing the last loaded routines and receipts."
+            } else {
+                "Check the connection to your computer and try again."
+            },
             fontSize = 14.sp,
             lineHeight = 20.sp,
             color = palette.sub,

@@ -165,6 +165,7 @@ class TasksAgendaScreenTest {
             compose.onAllNodesWithText(plannerDateHeading(nextWeek, today)).fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithText("Today").assertIsDisplayed()
+        waitForText("No events")
         compose.onNodeWithText("No events").assertIsDisplayed()
         compose.onNodeWithContentDescription("Previous week").performClick()
         waitForText("Holiday")
