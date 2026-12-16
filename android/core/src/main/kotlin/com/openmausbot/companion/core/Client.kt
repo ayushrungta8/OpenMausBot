@@ -229,8 +229,13 @@ class CompanionClient(
 
     suspend fun unregisterPushDevice() = sendUnit(makeRequest("DELETE", "/api/push/device"))
 
-    suspend fun registerPhoneApps(registration: JsonObject) =
-        sendUnit(makeRequest("PUT", "/api/phones/self", body = registration))
+    suspend fun registerPhoneApps(registration: JsonObject): PhoneAppsRegistration {
+        val response = send<PhoneRegistrationResponse>(makeRequest("PUT", "/api/phones/self", body = registration))
+        return PhoneAppsRegistration(
+            phoneKey = response.phone?.key?.takeIf { it.isNotBlank() }.orEmpty(),
+            locationChats = response.locationChats,
+        )
+    }
 
     suspend fun unregisterPhoneApps() =
         sendUnit(makeRequest("DELETE", "/api/phones/self"))
@@ -617,11 +622,14 @@ class CompanionClient(
         sendUnit(makeRequest("DELETE", "/api/routines/${segment(id)}"))
     }
 
-    suspend fun agenda(botId: String, from: String? = null, to: String? = null): AgendaResponse =
+    private fun agendaPath(botId: String?): String =
+        if (botId == null) "/api/agenda" else "/api/bots/${segment(botId)}/agenda"
+
+    suspend fun agenda(botId: String?, from: String? = null, to: String? = null): AgendaResponse =
         send(
             makeRequest(
                 "GET",
-                "/api/bots/${segment(botId)}/agenda",
+                agendaPath(botId),
                 query = buildList {
                     from?.let { add("from" to it) }
                     to?.let { add("to" to it) }
@@ -629,29 +637,29 @@ class CompanionClient(
             ),
         )
 
-    suspend fun createAgendaEvent(botId: String, input: AgendaEventInput): AgendaEvent =
+    suspend fun createAgendaEvent(botId: String?, input: AgendaEventInput): AgendaEvent =
         send<AgendaEventResponse>(
             makeRequest(
                 "POST",
-                "/api/bots/${segment(botId)}/agenda/events",
+                "${agendaPath(botId)}/events",
                 body = agendaEventBody(input),
             ),
         ).event
 
-    suspend fun updateAgendaEvent(botId: String, eventId: String, input: AgendaEventInput): AgendaEvent =
+    suspend fun updateAgendaEvent(botId: String?, eventId: String, input: AgendaEventInput): AgendaEvent =
         send<AgendaEventResponse>(
             makeRequest(
                 "PATCH",
-                "/api/bots/${segment(botId)}/agenda/events/${segment(eventId)}",
+                "${agendaPath(botId)}/events/${segment(eventId)}",
                 body = agendaEventBody(input),
             ),
         ).event
 
-    suspend fun createAgendaTask(botId: String, input: AgendaTaskInput): AgendaTask =
+    suspend fun createAgendaTask(botId: String?, input: AgendaTaskInput): AgendaTask =
         send<AgendaTaskResponse>(
             makeRequest(
                 "POST",
-                "/api/bots/${segment(botId)}/agenda/tasks",
+                "${agendaPath(botId)}/tasks",
                 body = buildJsonObject {
                     put("title", input.title)
                     input.dueDate?.takeIf { it.isNotBlank() }?.let { put("dueDate", it) }
@@ -662,7 +670,7 @@ class CompanionClient(
         ).task
 
     suspend fun updateAgendaTask(
-        botId: String,
+        botId: String?,
         taskId: String,
         title: String? = null,
         dueDate: String? = null,
@@ -673,7 +681,7 @@ class CompanionClient(
     ): AgendaTask = send<AgendaTaskResponse>(
         makeRequest(
             "PATCH",
-            "/api/bots/${segment(botId)}/agenda/tasks/${segment(taskId)}",
+            "${agendaPath(botId)}/tasks/${segment(taskId)}",
             body = buildJsonObject {
                 put("listId", listId)
                 title?.let { put("title", it) }
@@ -1464,8 +1472,33 @@ class CompanionClient(
 }
 
 
+data class PhoneAppsRegistration(val phoneKey: String, val locationChats: Boolean)
+
 @kotlinx.serialization.Serializable
-data class PhoneJob(val id: String, val tool: String, val expiresAt: Long, val remainingMs: Long? = null)
+data class PhoneLocationChat(
+    val phoneKey: String = "",
+    val threadId: String = "",
+    val messageId: String = "",
+    val sendId: String = "",
+)
+
+@kotlinx.serialization.Serializable
+data class PhoneJob(
+    val id: String,
+    val tool: String,
+    val expiresAt: Long,
+    val remainingMs: Long? = null,
+    val locationChat: PhoneLocationChat? = null,
+)
+
+@kotlinx.serialization.Serializable
+private data class PhoneRegistrationPhone(val key: String = "")
+
+@kotlinx.serialization.Serializable
+private data class PhoneRegistrationResponse(
+    val phone: PhoneRegistrationPhone? = null,
+    val locationChats: Boolean = false,
+)
 
 @kotlinx.serialization.Serializable
 private data class PhoneJobPoll(val job: PhoneJob? = null)

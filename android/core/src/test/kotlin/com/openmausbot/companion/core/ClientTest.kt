@@ -4,9 +4,11 @@ import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import kotlin.test.AfterTest
@@ -526,4 +528,24 @@ class ClientTest {
         "unread":false,
         "createdAt":3
     }""".trimIndent()
+
+    @Test
+    fun phoneLocationRegistrationAndJobBindingUseThePairedPhoneContract() = runBlocking {
+        server.enqueue(json("""{"phone":{"key":"session:fixture"},"locationChats":true}"""))
+        server.enqueue(json("""{"job":{"id":"job-1","tool":"PHONE_GET_LOCATION","expiresAt":10,"remainingMs":9,"locationChat":{"phoneKey":"session:fixture","threadId":"thread-1","messageId":"message-1","sendId":"send-1"}}}"""))
+        val registration = client.registerPhoneApps(buildJsonObject {
+            put("platform", "android")
+            put("locationChats", true)
+        })
+        assertEquals("session:fixture", registration.phoneKey)
+        assertTrue(registration.locationChats)
+        val job = requireNotNull(client.nextPhoneJob())
+        assertEquals(PhoneLocationChat("session:fixture", "thread-1", "message-1", "send-1"), job.locationChat)
+        val requests = List(2) { server.takeRequest() }
+        assertEquals(listOf("PUT", "GET"), requests.map { it.method })
+        assertEquals(listOf("/api/phones/self", "/api/phones/self/jobs"), requests.map { it.path })
+        val body = stringBody(requests.first().body.readUtf8())
+        assertEquals("true", body["locationChats"])
+    }
+
 }

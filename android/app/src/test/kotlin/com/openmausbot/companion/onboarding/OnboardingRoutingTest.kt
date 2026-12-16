@@ -2,6 +2,8 @@ package com.openmausbot.companion.onboarding
 
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasClickAction
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -95,7 +97,7 @@ class OnboardingRoutingTest {
         compose.onNodeWithContentDescription("Settings").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Connect a computer").assertIsDisplayed()
-        compose.onNodeWithText("Enable notifications").assertIsDisplayed()
+        compose.onNode(hasText("Notifications") and hasClickAction()).assertIsDisplayed()
         // And nothing that needs a pairing to mean anything.
         compose.onNodeWithText("Unpair this phone").assertDoesNotExist()
         compose.onNodeWithText("Tasks & Routines").assertDoesNotExist()

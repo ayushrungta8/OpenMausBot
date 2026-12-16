@@ -154,16 +154,16 @@ it("a registered phone's tools reach the bot and a job round-trips", async () =>
   expect(body.result.structuredContent).toEqual({ phone: { name: PHONE_NAME, platform: "ios" }, events: [] });
 }, 60_000);
 
-it("the owner's current chat uses Android location after sharing is restored", async () => {
+it("the owner's phone chat uses Android location after sharing is restored", async () => {
   const android = await pair("Galaxy fixture", ["admin", "client"]);
   const self = (method: string, path: string, body?: unknown) => api(method, `/api/phones/self${path}`, body, android.token);
   const registration = {
     installId: "galaxy-fixture", name: "Galaxy fixture", platform: "android", appVersion: "1",
-    timeZone: "Asia/Bangkok", capabilities: { location: "when_in_use" }, supportedTools: ["PHONE_GET_LOCATION"],
+    timeZone: "Asia/Bangkok", capabilities: { location: "when_in_use" }, supportedTools: ["PHONE_GET_LOCATION"], locationChats: true,
   };
   expect((await self("PUT", "", registration)).status).toBe(200);
   const scout = (await api("POST", "/api/bots", { name: "Location fixture" })).body.bot;
-  const launch = await turn(scout, "Use my current phone location.");
+  const launch = await turn(scout, "Use my current phone location.", android.token);
   const token = launch.mcpConfig.mcpServers[PHONE_MCP_SERVER]!.env[harnessMcpTokenEnv("device")]!;
   const locate = () => rpc(token, "tools/call", { name: "PHONE_GET_LOCATION", arguments: { phone: registration.name } });
   try {
@@ -178,7 +178,10 @@ it("the owner's current chat uses Android location after sharing is restored", a
     })).body.result).toMatchObject({ isError: true, structuredContent: { code: "unsupported" } });
     const answer = locate();
     const { job } = (await self("GET", "/jobs")).body;
-    expect(job).toMatchObject({ tool: "PHONE_GET_LOCATION", arguments: {} });
+    expect(job).toMatchObject({
+      tool: "PHONE_GET_LOCATION", arguments: {},
+      locationChat: { phoneKey: `session:${android.session.id}`, threadId: scout.threadId, messageId: expect.any(String), sendId: expect.any(String) },
+    });
     expect((await self("POST", `/jobs/${job.id}/lease`)).body).toEqual({ active: true });
     expect((await self("POST", `/jobs/${job.id}/result`, {
       ok: true, result: { latitude: 10, longitude: 20 },
@@ -330,16 +333,13 @@ it("a bot-created routine and later owner-directed edit keep phone access in the
   expect((await device("PUT", "", {
     installId: "routine-galaxy", name: "Routine location fixture", platform: "android",
     appVersion: "1", timeZone: "Asia/Bangkok", capabilities: { location: "when_in_use" }, supportedTools: ["PHONE_GET_LOCATION"],
+    locationChats: true,
   })).status).toBe(200);
   try {
     const launch = await turn(chat, "Where am I right now?", pairing.token);
     const token = launch.mcpConfig.mcpServers[PHONE_MCP_SERVER]!.env[harnessMcpTokenEnv("device")]!;
-    const pending = rpc(token, "tools/call", { name: "PHONE_GET_LOCATION", arguments: { phone: "Routine location fixture" } });
-    const { job } = (await device("GET", "/jobs")).body;
-    expect(job).toMatchObject({ tool: "PHONE_GET_LOCATION" });
-    expect((await device("POST", `/jobs/${job.id}/lease`)).body).toEqual({ active: true });
-    expect((await device("POST", `/jobs/${job.id}/result`, { ok: true, result: { latitude: 10, longitude: 20 } })).status).toBe(200);
-    expect((await pending).body.result.structuredContent).toMatchObject({ latitude: 10, longitude: 20 });
+    const result = await rpc(token, "tools/call", { name: "PHONE_GET_LOCATION", arguments: { phone: "Routine location fixture" } });
+    expect(result.body.result).toMatchObject({ isError: true, structuredContent: { code: "denied" } });
   } finally {
     await device("DELETE", "");
   }

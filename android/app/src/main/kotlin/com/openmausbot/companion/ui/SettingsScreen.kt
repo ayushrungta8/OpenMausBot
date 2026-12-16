@@ -1,17 +1,15 @@
 package com.openmausbot.companion.ui
 
 import android.content.ClipData
-import com.google.firebase.FirebaseApp
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -19,7 +17,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -37,20 +34,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.openmausbot.companion.R
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.openmausbot.companion.OpenMausApp
-import com.openmausbot.companion.PhoneLocation
+import com.openmausbot.companion.R
 import com.openmausbot.companion.core.ActivityDetail
 import com.openmausbot.companion.core.Connection
 import com.openmausbot.companion.core.EngineUsageLimit
 import com.openmausbot.companion.core.Session
-import com.openmausbot.companion.storage.ListDensity
 import com.openmausbot.companion.storage.ThemePreference
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -59,9 +53,10 @@ import kotlinx.coroutines.launch
  * What little the phone gets to configure — the port of
  * `ios/App/SettingsView.swift`.
  *
- * Almost nothing, on purpose: Phone settings, API keys and pairing all live
- * on the computer, because losing the phone must not mean losing the ability to
- * lock it out (§13). This is a status page with an unpair button.
+ * Almost nothing, on purpose: provider keys, routine secrets and execution
+ * policy stay on the computer, because losing the phone must not mean losing the
+ * ability to lock it out (§13). This is a compact status and preference page
+ * with its computer details one level down.
  *
  * It is also the screen the unpaired home reaches, which is why both actions are
  * optional. `SettingsView(onConnect:)` in `ios/App/SettingsView.swift` does the
@@ -90,29 +85,46 @@ fun SettingsScreen(
     val showBotCards by environment.chatPreferences.showBotCards.collectAsState()
     val hapticsEnabled by environment.chatPreferences.hapticsEnabled.collectAsState()
     val colorMyMessages by environment.chatPreferences.colorMyMessages.collectAsState()
-    val listDensity by environment.chatPreferences.listDensity.collectAsState()
+    val quickReplies by environment.chatPreferences.quickReplies.collectAsState()
+    val pushPreviews by environment.chatPreferences.pushReplyPreviews.collectAsState()
+    val alwaysOnEnabled by environment.alwaysOnEnabled.collectAsState()
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboard.current
+    val context = LocalContext.current
     val haptics = rememberHaptics()
+    val hapticsSample = rememberHaptics(enabled = true)
+    var touchFeedbackEnabled by remember(context) { mutableStateOf(systemTouchFeedbackEnabled(context)) }
+    LifecycleResumeEffect(context) {
+        touchFeedbackEnabled = systemTouchFeedbackEnabled(context)
+        onPauseOrDispose {}
+    }
     val updates = LocalForkUpdates.current
+    val app = context.applicationContext as? OpenMausApp
+    val registeredPushPairing = app?.registeredPushPairing?.collectAsState()?.value
+    val pushConfigured = registeredPushPairing != null && registeredPushPairing == connection?.id &&
+        notifications == NotificationAccess.GRANTED
 
+    var showingComputer by rememberSaveable(connection?.id) { mutableStateOf(false) }
     var editingAddress by remember { mutableStateOf(false) }
     var addressText by remember { mutableStateOf("") }
     var addressError by remember { mutableStateOf<String?>(null) }
-    var showingFullAddress by remember { mutableStateOf(false) }
-    var showingConnectionDetails by rememberSaveable(connection?.id) { mutableStateOf(false) }
+    var showingFullAddress by rememberSaveable(connection?.id) { mutableStateOf(false) }
     var addressCopied by remember { mutableStateOf(false) }
     var reconnecting by remember { mutableStateOf(false) }
     var showingConnectionHelp by rememberSaveable { mutableStateOf(false) }
+    var showingDesktopHelp by rememberSaveable { mutableStateOf(false) }
     var confirmingUnpair by remember { mutableStateOf(false) }
     var pendingComputerRemoval by remember { mutableStateOf<Connection?>(null) }
     var choosingActivity by remember { mutableStateOf(false) }
     var choosingTheme by rememberSaveable { mutableStateOf(false) }
-    var choosingListDensity by rememberSaveable { mutableStateOf(false) }
+    var choosingHomeLayout by rememberSaveable { mutableStateOf(false) }
     var editingQuickReplies by remember { mutableStateOf(false) }
 
+    val bound = connection
     val showRecovery = status is Session.Status.Offline || status == Session.Status.Unauthorized ||
         (!showingConnectionHelp && (status != Session.Status.Live || reconnecting))
+
+    BackHandler(enabled = showingComputer && bound != null) { showingComputer = false }
 
     fun reconnect() {
         if (reconnecting) return
@@ -128,141 +140,75 @@ fun SettingsScreen(
 
     val notificationsSection: @Composable () -> Unit = {
         SettingsStudioSectionLabel("Notifications")
-        SettingsStudioRow(
-            icon = R.drawable.ic_home_bell,
-            tone = StudioTone.ORANGE,
-            title = "Status",
-            subtitle = NotificationPermissionController.statusText(notifications),
-            showChevron = false,
-        )
-        if (NotificationPermissionController.buttonEnabled(notifications)) {
-            SettingsStudioRow(
+        SettingsGroup {
+            SettingsGroupRow(
                 icon = R.drawable.ic_home_bell,
                 tone = StudioTone.ORANGE,
-                title = NotificationPermissionController.buttonText(notifications),
-                onClick = environment.notifications::act,
+                title = "Notifications",
+                subtitle = NotificationPermissionController.statusText(notifications),
+                onClick = { openAppNotificationSettings(context) },
             )
+            if (pushConfigured) {
+                SettingsGroupDivider()
+                SettingsGroupSwitchRow(
+                    icon = R.drawable.ic_studio_threads,
+                    tone = StudioTone.BLUE,
+                    title = "Push reply previews",
+                    checked = pushPreviews,
+                    onCheckedChange = environment.chatPreferences::setPushReplyPreviews,
+                )
+            }
+            if (!pushConfigured || alwaysOnEnabled) {
+                SettingsGroupDivider()
+                SettingsGroupSwitchRow(
+                    icon = R.drawable.visual_settings_shield_check,
+                    tone = StudioTone.MINT,
+                    title = "Stay connected",
+                    subtitle = if (alwaysOnEnabled) {
+                        "Reminders can arrive while the app is closed. A connection notification stays visible."
+                    } else {
+                        "Alerts arrive while MausBot is open or recently in the background."
+                    },
+                    checked = alwaysOnEnabled,
+                    onCheckedChange = { environment.onToggleAlwaysOn() },
+                )
+            }
         }
-        if (FirebaseApp.getApps(LocalContext.current).isNotEmpty()) {
-            val previews by environment.chatPreferences.pushReplyPreviews.collectAsState()
-            SettingsStudioSwitchRow(
-                icon = R.drawable.ic_studio_threads,
-                tone = StudioTone.BLUE,
-                title = "Push reply previews",
-                checked = previews,
-                onCheckedChange = environment.chatPreferences::setPushReplyPreviews,
-            )
+        if (pushConfigured) {
             SettingsStudioFootnote("Show a short excerpt of replies, questions, and approvals. The excerpt is sent through Firebase.")
         }
-        val alwaysOnEnabled by environment.alwaysOnEnabled.collectAsState()
-        SettingsStudioSwitchRow(
-            icon = R.drawable.visual_settings_shield_check,
-            tone = StudioTone.MINT,
-            title = "Stay connected",
-            subtitle = if (alwaysOnEnabled) {
-                "Reminders can arrive while the app is closed. A connection notification stays visible."
-            } else {
-                "Alerts arrive while MausBot is open or recently in the background."
-            },
-            checked = alwaysOnEnabled,
-            onCheckedChange = { environment.onToggleAlwaysOn() },
-        )
     }
 
-    val appearanceSection: @Composable () -> Unit = {
-        SettingsStudioSectionLabel("Appearance")
-        SettingsStudioRow(
-            icon = R.drawable.visual_settings_moon,
-            tone = StudioTone.VIOLET,
-            title = "Theme",
-            subtitle = theme.label,
-            onClick = { choosingTheme = true },
-        )
-        SettingsStudioSwitchRow(
-            icon = R.drawable.visual_settings_smartphone,
-            tone = StudioTone.BLUE,
-            title = "Haptics",
-            subtitle = if (hapticsEnabled) "On" else "Off",
-            checked = hapticsEnabled,
-            onCheckedChange = environment.chatPreferences::setHapticsEnabled,
-        )
-        SettingsStudioRow(
-            icon = R.drawable.ic_studio_threads,
-            tone = StudioTone.MINT,
-            title = "Quick replies",
-            onClick = { editingQuickReplies = true },
-        )
-    }
-
-    val chatSection: @Composable () -> Unit = {
-        SettingsStudioSectionLabel("Chat")
-        SettingsStudioSwitchRow(
-            icon = R.drawable.ic_studio_threads,
-            tone = StudioTone.ORANGE,
-            title = "Color my messages",
-            checked = colorMyMessages,
-            onCheckedChange = environment.chatPreferences::setColorMyMessages,
-        )
-        SettingsStudioRow(
-            icon = R.drawable.visual_settings_sliders,
-            tone = StudioTone.BLUE,
-            title = "Activity detail",
-            subtitle = activityDetail.label,
-            onClick = { choosingActivity = true },
-        )
-        SettingsStudioRow(
-            icon = R.drawable.visual_settings_layers,
-            tone = StudioTone.VIOLET,
-            title = "Chat layout",
-            subtitle = if (showBotCards) "Cards" else "List",
-            onClick = {
-                environment.chatPreferences.setShowBotCards(!showBotCards)
-            },
-        )
-        SettingsStudioRow(
-            icon = R.drawable.visual_settings_sliders,
-            tone = StudioTone.MINT,
-            title = "List density",
-            subtitle = listDensity.label,
-            onClick = { choosingListDensity = true },
-        )
-    }
-
-    SettingsStudioPage {
-        StudioHeader(title = "Settings", onBack = onBack)
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = SettingsStudioGutter)
-                .padding(bottom = 24.dp),
-        ) {
-            SettingsStudioSectionLabel("Connection")
-            val bound = connection
-            if (bound != null) {
-                val address = SettingsPolicy.addressText(bound)
-                SettingsStudioRow(
-                    icon = R.drawable.visual_settings_laptop,
-                    tone = StudioTone.MINT,
-                    title = bound.name,
-                    subtitle = SettingsPolicy.statusText(status),
-                    onClick = { showingConnectionDetails = !showingConnectionDetails },
-                )
-                if (showRecovery) {
-                    SettingsStudioFootnote(troubleshootingText(status))
-                    ReconnectRow(reconnecting, ::reconnect)
-                }
-                if (showingConnectionDetails) {
+    if (showingComputer && bound != null) {
+        val boundConnection = bound
+        SettingsStudioPage {
+            StudioHeader(title = boundConnection.name, onBack = { showingComputer = false })
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = SettingsStudioGutter)
+                    .padding(bottom = 24.dp),
+            ) {
+                SettingsGroup {
+                    SettingsGroupRow(
+                        icon = R.drawable.visual_settings_laptop,
+                        tone = StudioTone.MINT,
+                        title = "Connection",
+                        value = SettingsPolicy.statusText(status),
+                        showChevron = false,
+                    )
+                    SettingsGroupDivider()
                     AddressRow(
-                        address = address,
+                        address = SettingsPolicy.addressText(boundConnection),
                         expanded = showingFullAddress,
                         copied = addressCopied,
                         onToggle = { showingFullAddress = !showingFullAddress },
                         onCopy = {
                             scope.launch {
                                 clipboard.setClipEntry(
-                                    ClipEntry(ClipData.newPlainText(ADDRESS_CLIP_LABEL, address)),
+                                    ClipEntry(ClipData.newPlainText(ADDRESS_CLIP_LABEL, SettingsPolicy.addressText(boundConnection))),
                                 )
                                 addressCopied = true
                                 delay(COPIED_LABEL_MILLIS)
@@ -270,156 +216,299 @@ fun SettingsScreen(
                             }
                         },
                         onEdit = {
-                            addressText = address
+                            addressText = SettingsPolicy.addressText(boundConnection)
                             addressError = null
                             editingAddress = true
                         },
                     )
-                }
-                SettingsStudioRow(
-                    icon = R.drawable.visual_settings_circle_plus,
-                    tone = StudioTone.BLUE,
-                    title = "Pair a computer",
-                    onClick = {
-                        haptics.play(TactileAction.CONNECT_ANOTHER_COMPUTER)
-                        session.beginPairing()
-                    },
-                )
-            } else {
-                SettingsStudioRow(
-                    icon = R.drawable.visual_settings_laptop,
-                    tone = StudioTone.MINT,
-                    title = "Connection",
-                    subtitle = SettingsPolicy.statusText(status),
-                    showChevron = false,
-                )
-                if (onConnect != null) {
-                    SettingsStudioRow(
+                    SettingsGroupDivider()
+                    SettingsGroupRow(
                         icon = R.drawable.visual_settings_circle_plus,
                         tone = StudioTone.BLUE,
-                        title = "Connect a computer",
-                        onClick = onConnect,
-                    )
-                }
-            }
-
-            val otherComputers = connections.filter { it.id != connection?.id }
-            if (otherComputers.isNotEmpty()) {
-                SettingsStudioSectionLabel("Other computers")
-                otherComputers.forEach { computer ->
-                    SettingsStudioRow(
-                        icon = R.drawable.visual_settings_laptop,
-                        tone = StudioTone.BLUE,
-                        title = "Use ${computer.name}",
+                        title = "Pair a computer",
                         onClick = {
-                            haptics.play(TactileAction.SWITCH_COMPUTER)
-                            session.switchComputer(computer.id)
+                            haptics.play(TactileAction.CONNECT_ANOTHER_COMPUTER)
+                            session.beginPairing()
                         },
                     )
-                    SettingsStudioRow(
-                        icon = R.drawable.visual_settings_x,
-                        tone = StudioTone.ORANGE,
-                        title = "Remove ${computer.name}",
-                        destructive = true,
-                        showChevron = false,
-                        onClick = { pendingComputerRemoval = computer },
-                    )
+                    if (onOpenVoice != null) {
+                        SettingsGroupDivider()
+                        SettingsGroupRow(
+                            icon = R.drawable.ic_studio_voice,
+                            tone = StudioTone.ORANGE,
+                            title = "Voice",
+                            value = "Shared setup",
+                            onClick = onOpenVoice,
+                        )
+                    }
                 }
-                SettingsStudioFootnote("Each computer is paired separately. Only the selected computer is active at a time.")
-            }
-
-            if (connection == null) {
-                notificationsSection()
-            }
-
-            // Routine schedules live on the computer this phone is bound to.
-            // With no binding there is nothing to schedule against, so the row
-            // is absent rather than present and dead.
-            if (onOpenRoutines != null || onOpenConnectedApps != null || onOpenVoice != null) {
-                SettingsStudioSectionLabel("Workspace")
-                onOpenConnectedApps?.let { openConnectedApps ->
-                    SettingsStudioRow(
-                        icon = R.drawable.visual_settings_layers,
-                        tone = StudioTone.PINK,
-                        title = "Connected apps",
-                        onClick = openConnectedApps,
-                    )
-                }
-                onOpenVoice?.let { openVoice ->
-                    SettingsStudioRow(
-                        icon = R.drawable.ic_studio_voice,
-                        tone = StudioTone.ORANGE,
-                        title = "Voice",
-                        onClick = openVoice,
-                    )
-                }
-                onOpenRoutines?.let { openRoutines ->
-                    SettingsStudioRow(
-                        icon = R.drawable.ic_studio_routines,
-                        tone = StudioTone.PINK,
-                        title = "Routines",
-                        onClick = openRoutines,
-                    )
-                }
-            }
-
-            appearanceSection()
-            chatSection()
-
-            if (bound != null) {
-                notificationsSection()
-                UsageLimitSettings(session, bound)
-                PhoneLocationSettings(bound)
-            }
-
-            if (connection != null && !showRecovery) {
-                SettingsStudioSectionLabel("Help")
-                SettingsStudioRow(
-                    icon = R.drawable.visual_settings_shield_check,
-                    tone = StudioTone.VIOLET,
-                    title = if (showingConnectionHelp) "Hide connection help" else "Connection help",
-                    expanded = showingConnectionHelp,
-                    onClick = { showingConnectionHelp = !showingConnectionHelp },
-                )
-                if (showingConnectionHelp) {
+                if (showRecovery) {
                     SettingsStudioFootnote(troubleshootingText(status))
-                    ReconnectRow(reconnecting, ::reconnect)
+                    SettingsGroup {
+                        ReconnectRow(reconnecting, ::reconnect)
+                    }
                 }
-            }
 
-            if (updates != null) {
-                SettingsStudioSectionLabel("App updates")
-                SettingsStudioRow(
-                    icon = R.drawable.visual_settings_refresh,
-                    tone = StudioTone.BLUE,
-                    title = if (updates.checking) "Checking for updates…" else "Check for Updates",
-                    enabled = !updates.checking,
-                    showChevron = false,
-                    onClick = { updates.check(manual = true) },
-                    trailing = {
-                        if (updates.checking) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                val otherComputers = connections.filter { it.id != boundConnection.id }
+                if (otherComputers.isNotEmpty()) {
+                    SettingsStudioSectionLabel("Other computers")
+                    SettingsGroup {
+                        otherComputers.forEachIndexed { index, computer ->
+                            if (index > 0) SettingsGroupDivider()
+                            SettingsGroupRow(
+                                icon = R.drawable.visual_settings_laptop,
+                                tone = StudioTone.BLUE,
+                                title = "Use ${computer.name}",
+                                onClick = {
+                                    haptics.play(TactileAction.SWITCH_COMPUTER)
+                                    session.switchComputer(computer.id)
+                                },
+                            )
+                            SettingsGroupDivider()
+                            SettingsGroupRow(
+                                icon = R.drawable.visual_settings_x,
+                                tone = StudioTone.ORANGE,
+                                title = "Remove ${computer.name}",
+                                destructive = true,
+                                showChevron = false,
+                                onClick = { pendingComputerRemoval = computer },
+                            )
                         }
-                    },
-                )
-            }
-
-            if (connection != null) {
-                Column(Modifier.padding(top = 12.dp)) {
-                    SettingsStudioRow(
-                        icon = R.drawable.visual_settings_x,
-                        tone = StudioTone.ORANGE,
-                        title = if (connections.size > 1) "Remove this computer" else "Unpair this phone",
-                        destructive = true,
-                        showChevron = false,
-                        onClick = { confirmingUnpair = true },
-                    )
-                    SettingsStudioFootnote(SettingsPolicy.UNPAIR_FOOTER)
+                    }
+                    SettingsStudioFootnote("Each computer is paired separately. Only the selected computer is active at a time.")
                 }
             }
+        }
+    } else {
+        SettingsStudioPage {
+            StudioHeader(title = "Settings", onBack = onBack)
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = SettingsStudioGutter)
+                    .padding(bottom = 24.dp),
+            ) {
+                SettingsStudioSectionLabel("Connection")
+                SettingsGroup {
+                    if (bound != null) {
+                        SettingsGroupRow(
+                            icon = R.drawable.visual_settings_laptop,
+                            tone = StudioTone.MINT,
+                            title = bound.name,
+                            subtitle = SettingsPolicy.statusText(status),
+                            onClick = { showingComputer = true },
+                        )
+                    } else {
+                        SettingsGroupRow(
+                            icon = R.drawable.visual_settings_laptop,
+                            tone = StudioTone.MINT,
+                            title = "Connection",
+                            subtitle = SettingsPolicy.statusText(status),
+                            showChevron = false,
+                        )
+                        if (onConnect != null) {
+                            SettingsGroupDivider()
+                            SettingsGroupRow(
+                                icon = R.drawable.visual_settings_circle_plus,
+                                tone = StudioTone.BLUE,
+                                title = "Connect a computer",
+                                onClick = onConnect,
+                            )
+                        }
+                    }
+                }
+                if (bound != null && showRecovery) {
+                    SettingsStudioFootnote(troubleshootingText(status))
+                    SettingsGroup {
+                        ReconnectRow(reconnecting, ::reconnect)
+                    }
+                }
 
-            SettingsStudioSectionLabel("Not here")
-            SettingsStudioNotice(SettingsPolicy.NOT_HERE)
+                if (bound != null) {
+                    UsageLimitSettings(session, bound)
+                }
+
+                val hasVoiceHere = bound == null && onOpenVoice != null
+                if (onOpenConnectedApps != null || onOpenRoutines != null || hasVoiceHere) {
+                    SettingsStudioSectionLabel("Workspace")
+                    SettingsGroup {
+                        if (onOpenConnectedApps != null) {
+                            SettingsGroupRow(
+                                icon = R.drawable.visual_settings_layers,
+                                tone = StudioTone.PINK,
+                                title = "Connected apps",
+                                onClick = onOpenConnectedApps,
+                            )
+                            if (onOpenRoutines != null || hasVoiceHere) SettingsGroupDivider()
+                        }
+                        if (onOpenRoutines != null) {
+                            SettingsGroupRow(
+                                icon = R.drawable.ic_studio_routines,
+                                tone = StudioTone.PINK,
+                                title = "Routines",
+                                onClick = onOpenRoutines,
+                            )
+                            if (hasVoiceHere) SettingsGroupDivider()
+                        }
+                        if (hasVoiceHere) {
+                            SettingsGroupRow(
+                                icon = R.drawable.ic_studio_voice,
+                                tone = StudioTone.ORANGE,
+                                title = "Voice",
+                                value = "Shared setup",
+                                onClick = onOpenVoice,
+                            )
+                        }
+                    }
+                }
+
+                if (bound == null) {
+                    notificationsSection()
+                }
+
+                SettingsStudioSectionLabel("Appearance")
+                SettingsGroup {
+                    SettingsGroupRow(
+                        icon = R.drawable.visual_settings_moon,
+                        tone = StudioTone.VIOLET,
+                        title = "Theme",
+                        value = theme.label,
+                        onClick = { choosingTheme = true },
+                    )
+                    SettingsGroupDivider()
+                    SettingsGroupSwitchRow(
+                        icon = R.drawable.visual_settings_smartphone,
+                        tone = StudioTone.BLUE,
+                        title = "Haptics",
+                        subtitle = if (touchFeedbackEnabled) {
+                            "Feel feedback when sending or selecting."
+                        } else {
+                            "Turn on touch feedback in Android’s Sound and vibration settings."
+                        },
+                        checked = hapticsEnabled,
+                        onCheckedChange = { enabled ->
+                            environment.chatPreferences.setHapticsEnabled(enabled)
+                            if (enabled) hapticsSample.play(HapticCue.SELECT)
+                        },
+                    )
+                }
+
+                SettingsStudioSectionLabel("Chat")
+                SettingsGroup {
+                    SettingsGroupSwitchRow(
+                        icon = R.drawable.ic_studio_threads,
+                        tone = StudioTone.ORANGE,
+                        title = "Color my messages",
+                        checked = colorMyMessages,
+                        onCheckedChange = environment.chatPreferences::setColorMyMessages,
+                    )
+                    SettingsGroupDivider()
+                    SettingsGroupRow(
+                        icon = R.drawable.visual_settings_sliders,
+                        tone = StudioTone.BLUE,
+                        title = "Activity detail",
+                        value = activityDetail.label,
+                        onClick = { choosingActivity = true },
+                    )
+                    SettingsGroupDivider()
+                    SettingsGroupRow(
+                        icon = R.drawable.visual_settings_layers,
+                        tone = StudioTone.VIOLET,
+                        title = "Home layout",
+                        value = if (showBotCards) "Cards" else "List",
+                        onClick = { choosingHomeLayout = true },
+                    )
+                    SettingsGroupDivider()
+                    SettingsGroupRow(
+                        icon = R.drawable.ic_studio_threads,
+                        tone = StudioTone.MINT,
+                        title = "Quick replies",
+                        subtitle = "Used in chat on this phone.",
+                        value = when {
+                            quickReplies.isEmpty() -> "None"
+                            else -> quickReplies.size.toString()
+                        },
+                        onClick = { editingQuickReplies = true },
+                    )
+                }
+
+                if (bound != null) {
+                    PhoneLocationSettings(bound)
+                }
+
+                if (bound != null) {
+                    notificationsSection()
+                }
+
+                SettingsStudioSectionLabel("Help")
+                SettingsGroup {
+                    val hasConnectionHelp = bound != null && !showRecovery
+                    if (hasConnectionHelp) {
+                        SettingsGroupRow(
+                            icon = R.drawable.visual_settings_shield_check,
+                            tone = StudioTone.VIOLET,
+                            title = if (showingConnectionHelp) "Hide connection help" else "Connection help",
+                            expanded = showingConnectionHelp,
+                            onClick = { showingConnectionHelp = !showingConnectionHelp },
+                        )
+                        if (showingConnectionHelp) {
+                            SettingsGroupDivider()
+                            SettingsGroupMessage(troubleshootingText(status))
+                            SettingsGroupDivider()
+                            ReconnectRow(reconnecting, ::reconnect)
+                        }
+                        SettingsGroupDivider()
+                    }
+                    SettingsGroupRow(
+                        icon = R.drawable.visual_settings_layers,
+                        tone = StudioTone.BLUE,
+                        title = SettingsPolicy.DESKTOP_HELP_TITLE,
+                        expanded = showingDesktopHelp,
+                        onClick = { showingDesktopHelp = !showingDesktopHelp },
+                    )
+                    if (showingDesktopHelp) {
+                        SettingsGroupDivider()
+                        SettingsGroupMessage(SettingsPolicy.DESKTOP_HELP)
+                    }
+                }
+
+                if (updates != null) {
+                    SettingsStudioSectionLabel("App updates")
+                    SettingsGroup {
+                        SettingsGroupRow(
+                            icon = R.drawable.visual_settings_refresh,
+                            tone = StudioTone.BLUE,
+                            title = if (updates.checking) "Checking for updates…" else "Check for Updates",
+                            enabled = !updates.checking,
+                            showChevron = false,
+                            onClick = { updates.check(manual = true) },
+                            trailing = {
+                                if (updates.checking) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                }
+                            },
+                        )
+                    }
+                }
+
+                if (bound != null) {
+                    Column(Modifier.padding(top = 16.dp)) {
+                        SettingsGroup {
+                            SettingsGroupRow(
+                                icon = R.drawable.visual_settings_x,
+                                tone = StudioTone.ORANGE,
+                                title = if (connections.size > 1) "Remove this computer" else "Unpair this phone",
+                                destructive = true,
+                                showChevron = false,
+                                onClick = { confirmingUnpair = true },
+                            )
+                        }
+                        SettingsStudioFootnote(SettingsPolicy.UNPAIR_FOOTER)
+                    }
+                }
+            }
         }
     }
 
@@ -522,97 +611,39 @@ fun SettingsScreen(
     }
 
     if (choosingTheme) {
-        AlertDialog(
-            onDismissRequest = { choosingTheme = false },
-            title = { Text("Theme") },
-            text = {
-                Column {
-                    ThemePreference.entries.forEach { option ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = MIN_TOUCH_TARGET)
-                                .selectable(selected = theme == option, role = Role.RadioButton) {
-                                    environment.chatPreferences.setTheme(option)
-                                    choosingTheme = false
-                                },
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(selected = theme == option, onClick = null)
-                            Text(option.label)
-                        }
-                    }
-                }
+        SettingsChoiceSheet(
+            title = "Theme",
+            options = ThemePreference.entries.map { SettingsChoice(it.label) },
+            selectedIndex = ThemePreference.entries.indexOf(theme),
+            onSelect = { index ->
+                environment.chatPreferences.setTheme(ThemePreference.entries[index])
+                choosingTheme = false
             },
-            confirmButton = {
-                TextButton(onClick = { choosingTheme = false }) { Text("Cancel") }
-            },
-        )
-    }
-
-    if (choosingListDensity) {
-        AlertDialog(
-            onDismissRequest = { choosingListDensity = false },
-            title = { Text("List density") },
-            text = {
-                Column {
-                    ListDensity.entries.forEach { option ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth().heightIn(min = MIN_TOUCH_TARGET)
-                                .selectable(selected = listDensity == option, role = Role.RadioButton) {
-                                    environment.chatPreferences.setListDensity(option)
-                                    choosingListDensity = false
-                                },
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(selected = listDensity == option, onClick = null)
-                            Text(option.label)
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { choosingListDensity = false }) { Text("Cancel") } },
+            onDismiss = { choosingTheme = false },
         )
     }
 
     if (choosingActivity) {
-        AlertDialog(
-            onDismissRequest = { choosingActivity = false },
-            title = { Text("Activity detail") },
-            text = {
-                // iOS draws a Picker (SettingsView.swift:67-78), which marks the
-                // choice already in force; three plain buttons do not.
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    ActivityDetail.entries.forEach { detail ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = MIN_TOUCH_TARGET)
-                                .selectable(
-                                    selected = detail == activityDetail,
-                                    role = Role.RadioButton,
-                                    onClick = {
-                                        environment.chatPreferences.setActivityDetail(detail)
-                                        choosingActivity = false
-                                    },
-                                )
-                                .padding(vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(selected = detail == activityDetail, onClick = null)
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(detail.label, textAlign = TextAlign.Start)
-                                Text(detail.caption, fontSize = 12.sp, color = secondaryTint)
-                            }
-                        }
-                    }
-                }
+        SettingsChoiceSheet(
+            title = "Activity detail",
+            options = ActivityDetail.entries.map { SettingsChoice(it.label, it.caption) },
+            selectedIndex = ActivityDetail.entries.indexOf(activityDetail),
+            onSelect = { index ->
+                environment.chatPreferences.setActivityDetail(ActivityDetail.entries[index])
+                choosingActivity = false
             },
-            confirmButton = {},
-            dismissButton = { TextButton(onClick = { choosingActivity = false }) { Text("Cancel") } },
+            onDismiss = { choosingActivity = false },
+        )
+    }
+
+    if (choosingHomeLayout) {
+        HomeLayoutSheet(
+            showCards = showBotCards,
+            onSelect = { cards ->
+                environment.chatPreferences.setShowBotCards(cards)
+                choosingHomeLayout = false
+            },
+            onDismiss = { choosingHomeLayout = false },
         )
     }
 
@@ -638,16 +669,20 @@ private fun AddressRow(
     onEdit: () -> Unit,
 ) {
     val palette = studioPalette()
-    Column(Modifier.fillMaxWidth()) {
-        SettingsStudioRow(
-            icon = R.drawable.visual_settings_link,
-            tone = StudioTone.BLUE,
-            title = if (expanded) "Hide address" else "Address",
-            subtitle = if (expanded) null else shortenedAddress(address),
-            expanded = expanded,
-            onClick = onToggle,
-        )
-        if (expanded) {
+    SettingsGroupRow(
+        icon = R.drawable.visual_settings_link,
+        tone = StudioTone.BLUE,
+        title = "Address",
+        subtitle = if (expanded) null else shortenedAddress(address),
+        expanded = expanded,
+        onClick = onToggle,
+    )
+    if (expanded) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 14.dp, bottom = 10.dp),
+        ) {
             SelectionContainer {
                 Text(
                     text = address,
@@ -657,7 +692,6 @@ private fun AddressRow(
                     fontFamily = FontFamily.Monospace,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 2.dp, bottom = 2.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(palette.wash)
                         .padding(horizontal = 14.dp, vertical = 12.dp),
@@ -677,7 +711,7 @@ private fun AddressRow(
 
 @Composable
 private fun ReconnectRow(reconnecting: Boolean, onClick: () -> Unit) {
-    SettingsStudioRow(
+    SettingsGroupRow(
         icon = R.drawable.visual_settings_refresh,
         tone = StudioTone.ORANGE,
         title = "Try reconnecting",
@@ -732,27 +766,39 @@ private fun UsageLimitSettings(session: Session, connection: Connection) {
         }
     }
     SettingsStudioSectionLabel("AI providers")
-    SettingsStudioRow(
-        icon = R.drawable.ic_studio_model,
-        tone = StudioTone.MINT,
-        title = if (expanded) "Hide usage limits" else "Show usage limits",
-        expanded = expanded,
-        onClick = { expanded = !expanded },
-    )
-    if (expanded) {
-        val report = limits
-        when {
-            !loaded -> SettingsStudioFootnote("Loading usage limits…")
-            report == null -> SettingsStudioFootnote("Couldn’t read usage limits from this workspace.")
-            report.isEmpty() -> SettingsStudioFootnote("No providers reported a usage limit.")
-            else -> report.forEach { limit ->
-                SettingsStudioRow(
-                    icon = R.drawable.ic_studio_model,
-                    tone = StudioTone.MINT,
-                    title = limit.name,
-                    subtitle = limit.summary(),
-                    showChevron = false,
-                )
+    SettingsGroup {
+        SettingsGroupRow(
+            icon = R.drawable.ic_studio_model,
+            tone = StudioTone.MINT,
+            title = "Usage limits",
+            expanded = expanded,
+            onClick = { expanded = !expanded },
+        )
+        if (expanded) {
+            val report = limits
+            when {
+                !loaded -> {
+                    SettingsGroupDivider()
+                    SettingsGroupMessage("Loading usage limits…")
+                }
+                report == null -> {
+                    SettingsGroupDivider()
+                    SettingsGroupMessage("Couldn’t read usage limits from this workspace.")
+                }
+                report.isEmpty() -> {
+                    SettingsGroupDivider()
+                    SettingsGroupMessage("No providers reported a usage limit.")
+                }
+                else -> report.forEach { limit ->
+                    SettingsGroupDivider()
+                    SettingsGroupRow(
+                        icon = R.drawable.ic_studio_model,
+                        tone = StudioTone.MINT,
+                        title = limit.name,
+                        subtitle = limit.summary(),
+                        showChevron = false,
+                    )
+                }
             }
         }
     }
@@ -760,26 +806,29 @@ private fun UsageLimitSettings(session: Session, connection: Connection) {
 
 @Composable
 private fun PhoneLocationSettings(connection: Connection) {
-    val location = (LocalContext.current.applicationContext as OpenMausApp).phoneLocation
+    val location = (LocalContext.current.applicationContext as? OpenMausApp)?.phoneLocation ?: return
     val enabledFor by location.enabledFor.collectAsState()
     val availability by location.availability.collectAsState()
     val requestLocation = LocalCompanion.current.requestLocation
-    val enabled = enabledFor == connection.id
-    val status = if (!enabled) "Off" else when (val state = availability) {
-        PhoneLocation.Availability.Waiting -> "Waiting for server"
-        PhoneLocation.Availability.Ready -> "On for this server"
-        is PhoneLocation.Availability.Failed -> state.message
-    }
+    val state = LocationChatsPolicy.state(connection.id, enabledFor, availability)
     SettingsStudioSectionLabel("Phone location")
-    SettingsStudioRow(
-        icon = R.drawable.visual_settings_map_pin,
-        tone = StudioTone.BLUE,
-        title = if (enabled) "Stop sharing" else "Allow location requests",
-        subtitle = status,
-        showChevron = false,
-        onClick = {
-            if (enabled) location.disable(connection.id) else requestLocation(connection.id)
-        },
-    )
-    SettingsStudioFootnote("While MausBot is open, bots on this server can request your location without another prompt. A recent Android reading may be reused for up to 30 seconds.")
+    SettingsGroup {
+        SettingsGroupSwitchRow(
+            icon = R.drawable.visual_settings_map_pin,
+            tone = StudioTone.BLUE,
+            title = LocationChatsPolicy.TITLE,
+            subtitle = state.status,
+            subtitleError = state.blocked,
+            checked = state.checked,
+            onCheckedChange = { wantOn ->
+                if (wantOn) {
+                    if (enabledFor == connection.id) location.disable(connection.id)
+                    requestLocation(connection.id)
+                } else {
+                    location.disable(connection.id)
+                }
+            },
+        )
+    }
+    SettingsStudioFootnote(LocationChatsPolicy.FOOTNOTE)
 }

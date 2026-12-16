@@ -34,8 +34,7 @@ data class ModelChoice(val id: String, val label: String)
  */
 object ModelRules {
     const val FOOTER: String =
-        "Provider accounts and API keys stay on your computer. Default sends no reasoning " +
-            "level and lets the provider decide."
+        "Default lets the provider choose the reasoning level. Changes apply to this chat."
 
     const val LOADING: String = "Loading models"
     const val NONE_AVAILABLE: String = "No model providers are available"
@@ -136,6 +135,21 @@ object ModelRules {
     fun instanceLabel(instance: Instance): String {
         val name = instance.displayName?.trim()?.takeIf { it.isNotEmpty() } ?: instance.instanceId
         return if (instance.snapshot.isAvailable) name else "$name (Unavailable)"
+    }
+
+    /** The bot's currently selected model as a short trailing value. */
+    fun selectedModelLabel(instances: List<Instance>, selection: ModelSelection): String {
+        val modelId = selection.model.trim()
+        if (modelId.isEmpty()) return "Workspace default"
+        val instance = instances.firstOrNull { it.instanceId == selection.instanceId }
+        return instance?.models?.options?.firstOrNull { it.id == modelId }?.label
+            ?: modelId.substringAfterLast('/').ifEmpty { modelId }
+    }
+
+    /** The Model page scope note, so the thread target is explicit. */
+    fun scopeNote(name: String): String {
+        val bot = name.trim().ifBlank { "this bot" }
+        return "Choose the model $bot uses in this chat."
     }
 
     fun effortLabel(effort: String): String = when (effort.lowercase()) {

@@ -112,7 +112,7 @@ class DesignScreenshotsTest {
                     request.method == "GET" && route == "/api/tts/voices" -> json("""{"voices":[]}""")
                     request.method == "GET" && route == "/api/routines" ->
                         json(CompanionJson.encodeToString(RoutinesResponse.serializer(), sampleRoutines()))
-                    request.method == "GET" && Regex("""/api/bots/[^/]+/agenda""").matches(route) -> {
+                    request.method == "GET" && route == "/api/agenda" -> {
                         val from = request.requestUrl?.queryParameter("from") ?: today
                         val to = request.requestUrl?.queryParameter("to")
                             ?: AgendaRules.addDays(from, 6)
@@ -321,11 +321,11 @@ class DesignScreenshotsTest {
         waitForText("Holiday")
         waitForText("Evening review")
         waitForText("Los Angeles")
-        compose.onNodeWithContentDescription("Choose date").assertIsDisplayed()
+        compose.onNodeWithText("Today", substring = true).assertIsDisplayed()
         compose.onNodeWithText("Holiday").assertIsDisplayed()
         compose.onNodeWithText("Evening review").assertIsDisplayed()
         compose.onNodeWithText("Los Angeles").assertIsDisplayed()
-        compose.onNodeWithText("Bot: ${ryan.name}").assertIsDisplayed()
+        compose.onNodeWithText("Bot:", substring = true).assertDoesNotExist()
         assertTrue(compose.onAllNodesWithText("Tasks").fetchSemanticsNodes().isNotEmpty())
         assertWithinScreen(compose.onNodeWithText("Holiday").fetchSemanticsNode(), "Holiday event")
         assertWithinScreen(compose.onNodeWithText("Evening review").fetchSemanticsNode(), "Evening event")

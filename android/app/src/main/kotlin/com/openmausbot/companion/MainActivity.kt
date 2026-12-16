@@ -139,7 +139,10 @@ class MainActivity : ComponentActivity() {
                 pendingSinglePermission = permission
                 singlePermissionLauncher.launch(permission)
             },
-            onNotificationResult = { granted -> notifications.onResult(granted) },
+            onNotificationResult = { granted ->
+                notifications.onResult(granted)
+                app.refreshPushPermission()
+            },
             onRecordAudioResult = { granted -> mic.onResult(granted) },
         )
 
@@ -266,6 +269,7 @@ class MainActivity : ComponentActivity() {
         camera.refresh()
         mic.refresh()
         notifications.refresh()
+        app.refreshPushPermission()
     }
 
     override fun onDestroy() {

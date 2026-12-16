@@ -61,7 +61,7 @@ export function createPhoneRoutes(deps: PhoneRouteDeps): RouteHandler {
           if (!parsed.success) return json(res, 400, { error: "Invalid phone registration" });
           registry.register(key, owner, parsed.data);
           const [phone] = registry.list(owner, (k) => jobs.busy(k)).filter((p) => p.key === key);
-          return json(res, 200, { phone });
+          return json(res, 200, { phone, locationChats: true });
         }
         if (method === "GET") return json(res, 200, { phone: registry.list(owner, (k) => jobs.busy(k)).find((p) => p.key === key) ?? null });
         if (method === "DELETE") {

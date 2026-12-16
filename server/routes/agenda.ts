@@ -13,6 +13,7 @@ import {
   isTimeZone, startOfDayMs, todayIn, validateEventInput, validateTaskInput, type AgendaApp, type AgendaCalendar, type AgendaEvent,
   type AgendaSourceState, type AgendaSourceStatus, type AgendaTask, type AgendaTaskList,
 } from "../agenda.ts";
+import { decodeAgendaId as decodeAgendaSourceId, encodeAgendaId as encodeAgendaSourceId } from "../agenda-ids.ts";
 import type { BrokerAccess, PersonAppsAccess } from "../team-connections.ts";
 import { sessionPerson } from "./team-connections.ts";
 import { PASS, type RouteContext, type RouteHandler } from "./table.ts";
@@ -31,6 +32,8 @@ interface AgendaServiceState {
 }
 
 export interface AgendaTeamConnections {
+  /** A Team Cloud host carries its team, including null off a team; used to keep personal-owner access off a team. */
+  team?: unknown | null;
   personApps(): readonly string[];
   settingsScope(app: string): Promise<"team" | "person" | null>;
   people: { appsAccess(person: string): PersonAppsAccess | null };
@@ -54,6 +57,9 @@ export interface AgendaRouteDeps {
   timeZone(): string;
   appRefusal?(slug: string): string | null;
   teamConnections?: AgendaTeamConnections;
+  /** Whether this request is from the one owner of a personal server: the owner's desktop, a paired admin phone or, on a
+   * personal Cloud, its owner session. Must never be true for a team Cloud, shared workspace, guest or client-only device. */
+  personalOwner?(auth: RequestAuth): boolean;
 }
 
 type AccessOk = { ok: true; account?: string };
@@ -75,6 +81,20 @@ interface ConnectionSource {
 }
 
 type ResolvedConnection = { ok: true; connection: ConnectionSource } | { ok: false; plan: SourcePlan };
+
+type PersonalActor = { kind: "owner"; key: "owner" } | { kind: "person"; person: string; email: string; key: string };
+
+interface PersonalConnection {
+  kind: "owner" | "person";
+  cfg: AppConfig;
+  as?: BrokerAccess;
+}
+
+interface PersonalPlan {
+  status: AgendaSourceStatus;
+  connection?: PersonalConnection;
+  accounts: Array<string | null>;
+}
 
 const statusOf = (state: AgendaSourceState, message?: string, extra: Partial<AgendaSourceStatus> = {}): AgendaSourceStatus => ({
   state,
@@ -364,7 +384,412 @@ export function createAgendaRoutes(deps: AgendaRouteDeps): RouteHandler {
     });
   }
 
+  function personalActor(auth: RequestAuth): PersonalActor | null {
+    const member = sessionPerson(auth);
+    if (member) return { kind: "person", person: member.person, email: member.email, key: `person:${member.person}` };
+    if (auth.kind === "session" && (
+      !auth.scopes.includes("admin") || auth.session.token
+      || auth.session.membershipAuthority === "team" || auth.session.audience === "guest"
+    )) return null;
+    const host = deps.teamConnections;
+    const team = host && "team" in host ? host.team : undefined;
+    if (team) return null;
+    if (auth.kind === "loopback" && (auth.trust === "service" || !auth.scopes.includes("admin"))) return null;
+    let owner = false;
+    try {
+      owner = deps.personalOwner
+        ? deps.personalOwner(auth) === true
+        : auth.kind === "loopback" && auth.trust !== "service" && auth.scopes.includes("admin");
+    } catch {
+      owner = false;
+    }
+    return owner ? { kind: "owner", key: "owner" } : null;
+  }
+
+  async function personalPlans(actor: PersonalActor): Promise<Record<AgendaApp, PersonalPlan>> {
+    const plans = {} as Record<AgendaApp, PersonalPlan>;
+    const failedMessage = "Couldn't check connected apps. Try again.";
+    const loaded = new Map<string, Promise<Record<string, AgendaServiceState> | null>>();
+    const refuse = (state: AgendaSourceState, message: string): PersonalPlan => ({ status: failureStatus(state, message), accounts: [] });
+    for (const app of AGENDA_APPS) {
+      const label = APP_LABEL[app];
+      const personal = actor.kind === "person";
+      let connection: PersonalConnection;
+      if (actor.kind === "owner") {
+        connection = { kind: "owner", cfg: deps.cfg() };
+      } else {
+        const teamConnections = deps.teamConnections;
+        if (!teamConnections) {
+          plans[app] = refuse("unavailable", `Sign in as a team member to use your own ${label}.`);
+          continue;
+        }
+        let scope: "team" | "person" | null;
+        try {
+          scope = teamConnections.personApps().includes(app) ? "person" : await teamConnections.settingsScope(app);
+        } catch {
+          scope = null;
+        }
+        if (scope !== "team" && scope !== "person") {
+          plans[app] = refuse("error", `Couldn't check who connects ${label}. Try again.`);
+          continue;
+        }
+        if (scope === "team") {
+          plans[app] = refuse("unavailable", `${label} is connected for the whole team here, not as your own.`);
+          continue;
+        }
+        const tierRefusal = teamConnections.tierRefusal?.(actor.person, [app])
+          ?? (teamConnections.tierAllows && !teamConnections.tierAllows(actor.person, app)
+            ? `${label} isn't available to your role at this team. Ask an admin if you need it.`
+            : null);
+        if (tierRefusal) {
+          plans[app] = refuse("unavailable", tierRefusal);
+          continue;
+        }
+        const access = teamConnections.people.appsAccess(actor.person);
+        if (!access) {
+          plans[app] = refuse("needs_connection", `Connect your own ${label} on your team's page in MausBot Cloud to see it here.`);
+          continue;
+        }
+        const [cfg, as] = teamConnections.via(access);
+        connection = { kind: "person", cfg, ...(as ? { as } : {}) };
+      }
+      if (!deps.composio.configured(connection.cfg)) {
+        plans[app] = refuse(
+          "not_configured",
+          personal ? "Connected apps are not set up for your account on this team." : "Connected apps are not set up on this computer.",
+        );
+        continue;
+      }
+      const policy = deps.appRefusal?.(app);
+      if (policy) {
+        plans[app] = refuse("unavailable", policy);
+        continue;
+      }
+      let pending = loaded.get(actor.key);
+      if (!pending) {
+        pending = deps.composio.connectedServices(connection.cfg, connection.as).catch(() => null);
+        loaded.set(actor.key, pending);
+      }
+      const services = await pending;
+      if (!services) {
+        plans[app] = refuse("error", failedMessage);
+        continue;
+      }
+      const service = services[app];
+      if (!service || !service.connected) {
+        plans[app] = refuse(
+          "needs_connection",
+          service?.pending
+            ? (personal
+              ? `Finish connecting your own ${label} on your team's page in MausBot Cloud.`
+              : `Finish connecting ${label} on the computer.`)
+            : (personal
+              ? `Connect your own ${label} on your team's page in MausBot Cloud to see it here.`
+              : `Connect ${label} on the computer to see it here.`),
+        );
+        continue;
+      }
+      const accounts = service.accounts ?? [];
+      const active = [...new Set(accounts.filter((one) => typeof one?.id === "string" && one.id && /^active$/i.test(one.status)).map((one) => one.id))];
+      if (accounts.length > 0 && active.length === 0) {
+        plans[app] = refuse(
+          "needs_connection",
+          personal
+            ? `Reconnect your own ${label} on your team's page in MausBot Cloud to use it here.`
+            : `Reconnect ${label} on the computer to use it here.`,
+        );
+        continue;
+      }
+      plans[app] = { status: statusOf("ready"), connection, accounts: active.length ? active : [null] };
+    }
+    return plans;
+  }
+
+  function personalCalls(app: AgendaApp, connection: PersonalConnection, account: string | null) {
+    const accounts: Partial<Record<AgendaApp, string>> = account ? { [app]: account } : {};
+    return createAgendaCalls({
+      accounts,
+      relay: (calledApp, payload, session, signal) => {
+        if (calledApp !== app) return Promise.reject(new Error(`${APP_LABEL[calledApp]} has no connection.`));
+        return deps.composio.relayMcp(connection.cfg, payload as never, session, undefined, signal, connection.as);
+      },
+    });
+  }
+
+  const personalCalendarId = (actor: PersonalActor, account: string | null, raw: string): string =>
+    encodeAgendaSourceId({ kind: "calendar", actor: actor.key, account, container: raw });
+  const personalTaskListId = (actor: PersonalActor, account: string | null, raw: string): string =>
+    encodeAgendaSourceId({ kind: "taskList", actor: actor.key, account, container: raw });
+
+  function personalEventWire(actor: PersonalActor, account: string | null, rawCalendarId: string, event: AgendaEvent): AgendaEvent {
+    return {
+      ...event,
+      id: encodeAgendaSourceId({ kind: "event", actor: actor.key, account, container: rawCalendarId, item: event.id }),
+      calendarId: personalCalendarId(actor, account, rawCalendarId),
+    };
+  }
+
+  function personalTaskWire(actor: PersonalActor, account: string | null, rawListId: string, task: AgendaTask): AgendaTask {
+    return {
+      ...task,
+      id: encodeAgendaSourceId({ kind: "task", actor: actor.key, account, container: rawListId, item: task.id }),
+      listId: personalTaskListId(actor, account, rawListId),
+    };
+  }
+
+  type PersonalChoice = { kind: "default" } | { kind: "invalid" } | { kind: "source"; account: string | null; container: string };
+
+  function personalChoice(value: unknown, kind: "calendar" | "taskList", actor: PersonalActor): PersonalChoice {
+    if (typeof value !== "string" || !value.trim()) return { kind: "default" };
+    const source = decodeAgendaSourceId(value.trim(), kind);
+    if (!source || source.actor !== actor.key) return { kind: "invalid" };
+    return { kind: "source", account: source.account, container: source.container };
+  }
+
+  function personalPathId(
+    raw: string, label: "event" | "task", kind: "event" | "task", actor: PersonalActor,
+  ): { account: string | null; container: string; item: string } | null {
+    const decoded = decodeAgendaId(raw, label);
+    if (!decoded.ok) return null;
+    const source = decodeAgendaSourceId(decoded.id, kind);
+    if (!source || source.actor !== actor.key || !source.item) return null;
+    return { account: source.account, container: source.container, item: source.item };
+  }
+
+  async function personalRead(
+    actor: PersonalActor, url: URL, timeZone: string, res: Parameters<RouteContext["json"]>[0], json: RouteContext["json"],
+  ) {
+    const range = parseRange(url, timeZone);
+    if (!range.ok) return json(res, 400, { error: range.error });
+    const plans = await personalPlans(actor);
+    const calendars: Array<{ id: string; name: string; primary: boolean; writable: boolean; owned: boolean }> = [];
+    const events: AgendaEvent[] = [];
+    const taskLists: AgendaTaskList[] = [];
+    const tasks: AgendaTask[] = [];
+    const truncated = new Set<AgendaApp>();
+
+    async function readAccounts(app: AgendaApp, read: (account: string | null, calls: ReturnType<typeof personalCalls>) => Promise<void>) {
+      const plan = plans[app];
+      if (!plan.connection) return;
+      let succeeded = false;
+      let failure: AgendaSourceStatus | undefined;
+      for (const account of plan.accounts) {
+        const calls = personalCalls(app, plan.connection, account);
+        try {
+          await read(account, calls);
+          succeeded = true;
+        } catch (error) {
+          failure ??= errorStatus(error, `Couldn't read ${APP_LABEL[app]}.`, actor.kind === "person");
+        }
+        for (const source of calls.truncatedSources()) truncated.add(source);
+      }
+      if (!failure) return;
+      if (succeeded) truncated.add(app);
+      else plan.status = failure;
+    }
+
+    await readAccounts("googlecalendar", async (account, calls) => {
+      const listed = await calls.calendars();
+      const list = listed.length ? listed : [{
+        id: "primary", name: "Primary", primary: true, owned: true, readable: true, writable: true,
+      }];
+      const accountEvents: AgendaEvent[] = [];
+      for (const raw of list) {
+        if (!raw.readable) continue;
+        const read = await calls.events(raw, range.fromMs, range.toMs);
+        accountEvents.push(...read.map((event) => personalEventWire(actor, account, raw.id, event)));
+      }
+      calendars.push(...list.map((raw) => ({
+        id: personalCalendarId(actor, account, raw.id), name: raw.name, primary: raw.primary,
+        writable: raw.writable, owned: raw.owned,
+      })));
+      events.push(...accountEvents);
+    });
+    events.sort((a, b) => a.startMs - b.startMs || a.title.localeCompare(b.title));
+
+    await readAccounts("googletasks", async (account, calls) => {
+      const listed = await calls.taskLists();
+      const lists = listed.length ? listed : [{ id: "@default", title: "Tasks" }];
+      const accountTasks: AgendaTask[] = [];
+      for (const raw of lists) {
+        const read = await calls.tasks(raw.id);
+        accountTasks.push(...read.map((task) => personalTaskWire(actor, account, raw.id, task)));
+      }
+      taskLists.push(...lists.map((raw) => ({ id: personalTaskListId(actor, account, raw.id), title: raw.title })));
+      tasks.push(...accountTasks);
+    });
+
+    return json(res, 200, {
+      timeZone,
+      from: range.from,
+      to: range.to,
+      sources: {
+        googlecalendar: plans.googlecalendar.status,
+        googletasks: plans.googletasks.status,
+      },
+      calendars,
+      events,
+      taskLists,
+      tasks,
+      truncatedSources: AGENDA_APPS.filter((app) => truncated.has(app)),
+    });
+  }
+
   return async ({ req, res, url, path, method, auth, json, readBody }: RouteContext) => {
+    const timeZone = isTimeZone(deps.timeZone()) ? deps.timeZone() : "UTC";
+    const personalBase = path.match(/^\/api\/agenda(?:\/(.+))?$/);
+    if (personalBase) {
+      const rest = personalBase[1] ?? "";
+      const eventMatch = rest.match(/^events(?:\/([^/]+))?$/);
+      const taskMatch = rest.match(/^tasks(?:\/([^/]+))?$/);
+      const supported = (rest === "" && method === "GET")
+        || Boolean(eventMatch && ((method === "POST" && !eventMatch[1]) || (method === "PATCH" && eventMatch[1])))
+        || Boolean(taskMatch && ((method === "POST" && !taskMatch[1]) || (method === "PATCH" && taskMatch[1])));
+      if (!supported) return PASS;
+      const actor = personalActor(auth);
+      if (!actor) return json(res, 403, { error: "You do not have permission to use this agenda." });
+      if (rest === "" && method === "GET") return personalRead(actor, url, timeZone, res, json);
+
+      if (eventMatch && method === "POST" && !eventMatch[1]) {
+        const body = await readBody(req);
+        const item = body && typeof body === "object" && !Array.isArray(body) ? body as Record<string, unknown> : undefined;
+        const choice = personalChoice(item?.calendarId, "calendar", actor);
+        if (choice.kind === "invalid") return json(res, 400, { error: "That calendar is not valid." });
+        const bodyForValidation = item && choice.kind === "source" ? { ...item, calendarId: choice.container } : item;
+        const validated = validateEventInput(bodyForValidation, timeZone);
+        if (!validated.ok) return json(res, 400, { error: validated.error });
+        const plans = await personalPlans(actor);
+        const plan = plans.googlecalendar;
+        if (plan.status.state !== "ready" || !plan.connection) {
+          return json(res, mutationErrorStatus(plan.status.state), {
+            error: plan.status.message ?? "Google Calendar is not available.",
+            code: plan.status.state,
+            source: "googlecalendar",
+            retryable: plan.status.retryable,
+          });
+        }
+        const account = choice.kind === "source" ? choice.account : plan.accounts[0] ?? null;
+        const rawCalendarId = choice.kind === "source" ? choice.container : "primary";
+        if (!plan.accounts.some((one) => one === account)) return json(res, 400, { error: "That calendar is not valid." });
+        try {
+          const event = await personalCalls("googlecalendar", plan.connection, account).createEvent({ ...validated.input, calendarId: rawCalendarId }, timeZone);
+          return json(res, 201, { event: personalEventWire(actor, account, rawCalendarId, event) });
+        } catch (error) {
+          const status = errorStatus(error, "Couldn't add the event.", actor.kind === "person");
+          return json(res, mutationErrorStatus(status.state), {
+            error: status.message, code: status.state, source: "googlecalendar", retryable: status.retryable,
+          });
+        }
+      }
+
+      if (eventMatch && method === "PATCH" && eventMatch[1]) {
+        const pathId = personalPathId(eventMatch[1], "event", "event", actor);
+        if (!pathId) return json(res, 400, { error: "That event id is not valid." });
+        const body = await readBody(req);
+        const item = body && typeof body === "object" && !Array.isArray(body) ? body as Record<string, unknown> : undefined;
+        const choice = personalChoice(item?.calendarId, "calendar", actor);
+        if (choice.kind === "invalid") return json(res, 400, { error: "That calendar is not valid." });
+        if (choice.kind === "source" && (choice.account !== pathId.account || choice.container !== pathId.container)) {
+          return json(res, 400, { error: "That event belongs to another calendar." });
+        }
+        const rawCalendarId = pathId.container;
+        const bodyForValidation = item ? { ...item, calendarId: rawCalendarId } : item;
+        const validated = validateEventInput(bodyForValidation, timeZone);
+        if (!validated.ok) return json(res, 400, { error: validated.error });
+        const plans = await personalPlans(actor);
+        const plan = plans.googlecalendar;
+        if (plan.status.state !== "ready" || !plan.connection) {
+          return json(res, mutationErrorStatus(plan.status.state), {
+            error: plan.status.message ?? "Google Calendar is not available.",
+            code: plan.status.state,
+            source: "googlecalendar",
+            retryable: plan.status.retryable,
+          });
+        }
+        const account = pathId.account;
+        if (!plan.accounts.some((one) => one === account)) return json(res, 400, { error: "That event id is not valid." });
+        try {
+          const event = await personalCalls("googlecalendar", plan.connection, account).patchEvent(pathId.item, { ...validated.input, calendarId: rawCalendarId }, timeZone);
+          return json(res, 200, { event: personalEventWire(actor, account, rawCalendarId, event) });
+        } catch (error) {
+          const status = errorStatus(error, "Couldn't update the event.", actor.kind === "person");
+          return json(res, mutationErrorStatus(status.state), {
+            error: status.message, code: status.state, source: "googlecalendar", retryable: status.retryable,
+          });
+        }
+      }
+
+      if (taskMatch && method === "POST" && !taskMatch[1]) {
+        const body = await readBody(req);
+        const item = body && typeof body === "object" && !Array.isArray(body) ? body as Record<string, unknown> : undefined;
+        const choice = personalChoice(item?.listId, "taskList", actor);
+        if (choice.kind === "invalid") return json(res, 400, { error: "That task list is not valid." });
+        const bodyForValidation = item && choice.kind === "source" ? { ...item, listId: choice.container } : item;
+        const validated = validateTaskInput(bodyForValidation, false);
+        if (!validated.ok) return json(res, 400, { error: validated.error });
+        const plans = await personalPlans(actor);
+        const plan = plans.googletasks;
+        if (plan.status.state !== "ready" || !plan.connection) {
+          return json(res, mutationErrorStatus(plan.status.state), {
+            error: plan.status.message ?? "Google Tasks is not available.",
+            code: plan.status.state,
+            source: "googletasks",
+            retryable: plan.status.retryable,
+          });
+        }
+        const account = choice.kind === "source" ? choice.account : plan.accounts[0] ?? null;
+        const rawListId = choice.kind === "source" ? choice.container : "@default";
+        if (!plan.accounts.some((one) => one === account)) return json(res, 400, { error: "That task list is not valid." });
+        try {
+          const task = await personalCalls("googletasks", plan.connection, account).createTask({ ...validated.input, listId: rawListId });
+          return json(res, 201, { task: personalTaskWire(actor, account, rawListId, task) });
+        } catch (error) {
+          const status = errorStatus(error, "Couldn't add the task.", actor.kind === "person");
+          return json(res, mutationErrorStatus(status.state), {
+            error: status.message, code: status.state, source: "googletasks", retryable: status.retryable,
+          });
+        }
+      }
+
+      if (taskMatch && method === "PATCH" && taskMatch[1]) {
+        const pathId = personalPathId(taskMatch[1], "task", "task", actor);
+        if (!pathId) return json(res, 400, { error: "That task id is not valid." });
+        const body = await readBody(req);
+        const item = body && typeof body === "object" && !Array.isArray(body) ? body as Record<string, unknown> : undefined;
+        const choice = personalChoice(item?.listId, "taskList", actor);
+        if (choice.kind === "invalid") return json(res, 400, { error: "That task list is not valid." });
+        if (choice.kind === "source" && (choice.account !== pathId.account || choice.container !== pathId.container)) {
+          return json(res, 400, { error: "That task belongs to another list." });
+        }
+        const rawListId = pathId.container;
+        const bodyForValidation = item ? { ...item, listId: rawListId } : item;
+        const validated = validateTaskInput(bodyForValidation, true);
+        if (!validated.ok) return json(res, 400, { error: validated.error });
+        const plans = await personalPlans(actor);
+        const plan = plans.googletasks;
+        if (plan.status.state !== "ready" || !plan.connection) {
+          return json(res, mutationErrorStatus(plan.status.state), {
+            error: plan.status.message ?? "Google Tasks is not available.",
+            code: plan.status.state,
+            source: "googletasks",
+            retryable: plan.status.retryable,
+          });
+        }
+        const account = pathId.account;
+        if (!plan.accounts.some((one) => one === account)) return json(res, 400, { error: "That task id is not valid." });
+        try {
+          const task = await personalCalls("googletasks", plan.connection, account).patchTask(pathId.item, { ...validated.input, listId: rawListId });
+          return json(res, 200, { task: personalTaskWire(actor, account, rawListId, task) });
+        } catch (error) {
+          const status = errorStatus(error, "Couldn't update the task.", actor.kind === "person");
+          return json(res, mutationErrorStatus(status.state), {
+            error: status.message, code: status.state, source: "googletasks", retryable: status.retryable,
+          });
+        }
+      }
+      return PASS;
+    }
+
     const base = path.match(/^\/api\/bots\/([\w-]+)\/agenda(?:\/(.*))?$/);
     if (!base) return PASS;
     const botId = base[1]!;
@@ -373,7 +798,6 @@ export function createAgendaRoutes(deps: AgendaRouteDeps): RouteHandler {
     const authorized = await authorizeBot(auth, botId, write);
     if (!authorized.ok) return json(res, authorized.status, authorized.body);
     const bot = authorized.bot;
-    const timeZone = isTimeZone(deps.timeZone()) ? deps.timeZone() : "UTC";
 
     if (rest === "" && method === "GET") {
       const range = parseRange(url, timeZone);

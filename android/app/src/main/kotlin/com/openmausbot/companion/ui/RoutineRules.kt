@@ -41,9 +41,6 @@ object RoutineRules {
     val INTERVAL_PRESETS: List<Int> = listOf(5, 10, 15, 30, 60)
     const val DEFAULT_INTERVAL: Int = 15
 
-    /** `.prefix(50)` on the sorted receipts. */
-    const val RECEIPT_LIMIT: Int = 50
-
     /** Sunday-first, exactly as the wire's 0…6 weekdays are indexed. */
     val DAY_NAMES: List<String> = listOf(
         "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
@@ -54,22 +51,34 @@ object RoutineRules {
     /** `Date().addingTimeInterval(3_600)` — the default one-time instant. */
     const val ONCE_DEFAULT_OFFSET_MILLIS: Long = 3_600_000L
 
+    const val HELP_TITLE: String = "About routines"
+    const val HELP_WHAT: String =
+        "A routine asks a bot to do something on a schedule. Every run starts with fresh " +
+            "context, and its result collects in one thread."
+    const val HELP_SCHEDULE: String =
+        "Schedule shows each routine's own recurrence and its next run."
+    const val HELP_HISTORY: String =
+        "History lists every run. Tap a run to read its result, or open its thread to " +
+            "continue the conversation."
+    const val HELP_ADVANCED: String = "Advanced help"
+    const val HELP_ADVANCED_HIDE: String = "Hide advanced help"
+
     const val HEADER_TASK: String = "Thread = one conversation and result"
     const val HEADER_ROUTINE: String = "Routine = scheduled work with one results thread"
 
     const val HEADER_FOOTER: String =
-        "No cron syntax. Every run uses the agent's existing model, tools, permissions, " +
-            "computer, and connected apps. Times follow the paired computer's local timezone."
+        "No cron syntax. Every run uses the bot's existing tools, permissions, computer, " +
+            "and connected apps unless this routine chooses another model."
 
     const val NO_ROUTINES_TITLE: String = "No routines"
-    const val NO_ROUTINES_DESCRIPTION: String = "Schedule recurring or one-time agent work."
+    const val NO_ROUTINES_DESCRIPTION: String = "Schedule recurring or one-time bot work."
     const val NO_RECEIPTS: String =
         "Completed, waiting, failed, and manually started runs appear here."
 
     const val WEBHOOKS_FOOTER: String =
         "Creating or rotating a webhook changes an internet-reachable trigger and signing " +
             "secret, so webhook management remains on the paired computer. Webhook run " +
-            "receipts still appear above."
+            "receipts still appear under History."
 
     const val DELETE_MESSAGE: String = "Past run receipts remain available."
     const val DELETED_AGENT: String = "Deleted agent"
@@ -95,7 +104,7 @@ object RoutineRules {
     const val CLOUD_STATUS_UNAVAILABLE: String = "Cloud VM status is unavailable"
 
     const val MAUS_FOOTER: String =
-        "Uses this agent's selected model and computer setting on the paired computer."
+        "Uses this bot's selected model and computer setting on the paired computer."
     const val CLOUD_READY_FOOTER: String =
         "Runs the agent and its tools inside its Box virtual machine. The VM wakes " +
             "automatically for each run; keep OpenMausBot running so its scheduler can " +
@@ -108,9 +117,9 @@ object RoutineRules {
     fun sorted(routines: List<Routine>): List<Routine> =
         routines.sortedBy { it.nextRunAt ?: Double.MAX_VALUE }
 
-    /** Newest scheduled instant first, and only the last [RECEIPT_LIMIT]. */
+    /** Newest scheduled instant first, keeping every available run. */
     fun receipts(runs: List<RoutineRun>): List<RoutineRun> =
-        runs.sortedByDescending { it.scheduledFor }.take(RECEIPT_LIMIT)
+        runs.sortedByDescending { it.scheduledFor }
 
     /** How many times a schedule fires on a day, or zero when it cannot be counted. */
     fun runsPerDay(schedule: RoutineSchedule): Int = when (schedule.type) {
@@ -132,8 +141,9 @@ object RoutineRules {
         return minutes.size * hours.size
     }
 
-    fun locationLabel(location: RoutineRunLocation): String = when (location) {
-        RoutineRunLocation.MAUS -> "This computer"
+    fun locationLabel(location: RoutineRunLocation, computerName: String? = null): String = when (location) {
+        RoutineRunLocation.MAUS -> computerName?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { "This computer · $it" } ?: "This computer"
         RoutineRunLocation.CLOUD -> "Cloud VM"
     }
 

@@ -6,6 +6,7 @@ import com.openmausbot.companion.core.ConfigFlag
 import com.openmausbot.companion.core.ConfigStatus
 import com.openmausbot.companion.core.Instance
 import com.openmausbot.companion.core.ModelCatalog
+import com.openmausbot.companion.core.ModelSelection
 import com.openmausbot.companion.core.ProviderSnapshot
 import com.openmausbot.companion.core.Routine
 import com.openmausbot.companion.core.RoutineRun
@@ -49,6 +50,23 @@ class RoutineRulesTest {
     }
 
     @Test
+    fun `main help explains schedule and history while technical details stay advanced`() {
+        assertEquals("About routines", RoutineRules.HELP_TITLE)
+        assertTrue(RoutineRules.HELP_WHAT.contains("A routine asks a bot"))
+        assertTrue(RoutineRules.HELP_SCHEDULE.contains("Schedule"))
+        assertTrue(RoutineRules.HELP_HISTORY.contains("History"))
+        assertTrue(RoutineRules.HELP_HISTORY.contains("every run"))
+        assertTrue(RoutineRules.HELP_ADVANCED.contains("Advanced"))
+        assertTrue(RoutineRules.HEADER_FOOTER.contains("No cron syntax"))
+        assertTrue(RoutineRules.WEBHOOKS_FOOTER.contains("Webhook run"))
+        val zoneNote = routineHelpTimeZoneNote(ZoneId.of("Asia/Bangkok"))
+        assertTrue(zoneNote.contains("next runs"))
+        assertTrue(zoneNote.contains("History"))
+        assertTrue(zoneNote.contains("Bangkok time"))
+        assertTrue(zoneNote.contains("own time zone"))
+    }
+
+    @Test
     fun `routines sort by next run, and one with none sorts last`() {
         val soon = routine(id = "soon", nextRunAt = 1_000.0)
         val later = routine(id = "later", nextRunAt = 9_000.0)
@@ -61,14 +79,14 @@ class RoutineRulesTest {
     }
 
     @Test
-    fun `receipts are newest first and stop at fifty`() {
+    fun `receipts are newest first and keep every available run`() {
         val runs = (1..60).map { run(id = "run-$it", scheduledFor = it.toDouble()) }
 
         val shown = RoutineRules.receipts(runs)
 
-        assertEquals(50, shown.size)
+        assertEquals(60, shown.size)
         assertEquals("run-60", shown.first().id)
-        assertEquals("run-11", shown.last().id)
+        assertEquals("run-1", shown.last().id)
     }
 
     @Test
@@ -920,30 +938,107 @@ class RoutineRulesTest {
     }
 
     @Test
-    fun `scope summary counts routines and enabled runs per day`() {
+    fun `scope summary counts routines without claiming a daily cadence`() {
         val routines = listOf(
             routine(id = "a", schedule = RoutineSchedule.cron("0,30 9-21 * * *", "UTC")),
             routine(id = "b", schedule = RoutineSchedule.cron("0 8,10,12,14,16,18,20,22 * * *", "UTC")),
-            routine(id = "c", schedule = RoutineSchedule.cron("0 8,14,20 * * *", "UTC")),
-            routine(id = "d", schedule = RoutineSchedule.cron("30 20 * * *", "UTC")),
-            routine(id = "paused", enabled = false, schedule = RoutineSchedule.daily("09:00", listOf(1))),
+            routine(id = "c", schedule = RoutineSchedule.daily("09:00", listOf(1))),
+            routine(id = "d", schedule = RoutineSchedule.daily("11:00", listOf(0, 1, 2, 3, 4, 5, 6))),
+            routine(id = "paused", enabled = false, schedule = RoutineSchedule.once(1_000.0)),
         )
 
         assertEquals(26, RoutineRules.runsPerDay(routines[0].schedule))
-        assertEquals(8, RoutineRules.runsPerDay(routines[1].schedule))
-        assertEquals(3, RoutineRules.runsPerDay(routines[2].schedule))
-        assertEquals(1, RoutineRules.runsPerDay(routines[3].schedule))
-        assertEquals(1, RoutineRules.runsPerDay(RoutineSchedule.daily("09:00", emptyList())))
-        assertEquals(96, RoutineRules.runsPerDay(RoutineSchedule.interval(15, 0L)))
-        assertEquals(0, RoutineRules.runsPerDay(RoutineSchedule.once(1_000.0)))
-        assertEquals(0, RoutineRules.runsPerDay(RoutineSchedule(RoutineSchedule.Kind.UNKNOWN)))
-        assertEquals(0, RoutineRules.runsPerDay(RoutineSchedule.cron("45 8 * * 3", "UTC")))
-        assertEquals("5 routines · 38 runs per day", routineScopeSummary(routines))
+        assertEquals("5 routines", routineScopeSummary(routines))
         assertEquals(
-            "1 routine · 1 run per day",
+            "1 routine",
             routineScopeSummary(listOf(routine(id = "only", schedule = RoutineSchedule.daily("09:00", listOf(1))))),
         )
-        assertEquals("0 routines · 0 runs per day", routineScopeSummary(emptyList()))
+        assertEquals("0 routines", routineScopeSummary(emptyList()))
+    }
+
+    @Test
+    fun `mixed schedules use a general heading while all daily schedules keep it`() {
+        val monday = routine(id = "monday", schedule = RoutineSchedule.daily("09:00", listOf(1)))
+        val daily = routine(id = "daily", schedule = RoutineSchedule.daily("07:00", listOf(0, 1, 2, 3, 4, 5, 6)))
+        val interval = routine(id = "interval", schedule = RoutineSchedule.interval(15, 0L))
+
+        assertEquals("Daily schedule", routineScheduleHeading(listOf(daily)))
+        assertEquals("Upcoming", routineScheduleHeading(listOf(monday, daily)))
+        assertEquals("Upcoming", routineScheduleHeading(listOf(daily, interval)))
+        assertEquals("Upcoming", routineScheduleHeading(emptyList()))
+    }
+
+    @Test
+    fun `next runs always carry Today Tomorrow or a weekday and date`() {
+        val zone = ZoneId.of("Asia/Bangkok")
+        val now = Instant.parse("2026-12-14T03:00:00Z").toEpochMilli()
+        val todayAt = Instant.parse("2026-12-14T10:00:00Z").toEpochMilli().toDouble()
+        val tomorrowAt = Instant.parse("2026-12-15T05:30:00Z").toEpochMilli().toDouble()
+        val mondayAt = Instant.parse("2026-12-21T02:00:00Z").toEpochMilli().toDouble()
+
+        assertEquals("Today", routineNextRun(todayAt, now, zone, en).day)
+        assertEquals("Tomorrow", routineNextRun(tomorrowAt, now, zone, en).day)
+        assertEquals("Mon, Dec 21", routineNextRun(mondayAt, now, zone, en).day)
+        assertEquals(
+            "Mon, Dec 20, 2027",
+            routineNextRun(
+                Instant.parse("2027-12-20T02:00:00Z").toEpochMilli().toDouble(),
+                now,
+                zone,
+                en,
+            ).day,
+        )
+    }
+
+    @Test
+    fun `schedule and history captions name the phone time zone`() {
+        val bangkok = ZoneId.of("Asia/Bangkok")
+        assertEquals("Next runs shown in Bangkok time", routineNextRunsZoneNote(bangkok))
+        assertEquals("Run times shown in Bangkok time", routineHistoryZoneNote(bangkok))
+    }
+
+    @Test
+    fun `location label names the paired computer`() {
+        assertEquals("This computer", RoutineRules.locationLabel(RoutineRunLocation.MAUS))
+        assertEquals(
+            "This computer · Office Mac",
+            RoutineRules.locationLabel(RoutineRunLocation.MAUS, " Office Mac "),
+        )
+        assertEquals("Cloud VM", RoutineRules.locationLabel(RoutineRunLocation.CLOUD, "Office Mac"))
+        assertTrue(RoutineRules.MAUS_FOOTER.contains("this bot's selected model"))
+    }
+
+    @Test
+    fun `model names resolve from the real catalog`() {
+        val instances = listOf(
+            instance(driverKind = "local", state = "available").copy(
+                displayName = "Claude",
+                models = ModelCatalog(
+                    defaultModel = "sonnet",
+                    options = listOf(
+                        com.openmausbot.companion.core.ModelOption("sonnet", "Claude Sonnet 4.5"),
+                        com.openmausbot.companion.core.ModelOption("opus", "Claude Opus 4.6"),
+                    ),
+                ),
+            ),
+        )
+
+        assertEquals(
+            "Claude Sonnet 4.5",
+            routineModelName(instances, ModelSelection("instance-local", "sonnet")),
+        )
+        assertEquals(
+            "Claude Opus 4.6",
+            routineModelName(instances, ModelSelection("instance-local", "opus")),
+        )
+        assertEquals(
+            "missing-model",
+            routineModelName(instances, ModelSelection("instance-local", "missing-model")),
+        )
+        assertEquals(
+            "fallback",
+            routineModelName(emptyList(), ModelSelection("instance-local", "fallback")),
+        )
     }
 
     @Test

@@ -56,7 +56,7 @@ import kotlinx.coroutines.launch
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ConnectedAppsScreen(onBack: () -> Unit) {
+fun ConnectedAppsScreen(onBack: () -> Unit, initialService: String = "") {
     val environment = LocalCompanion.current
     val session = environment.session
     val context = LocalContext.current
@@ -66,9 +66,9 @@ fun ConnectedAppsScreen(onBack: () -> Unit) {
     var inventory by remember { mutableStateOf(ConnectedAppsInventory()) }
     // Everything typed, and the dialog holding it, outlive a rotation: this
     // Activity is recreated on one, and the catalog behind them is re-fetched.
-    var query by rememberSaveable { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf(initialService) }
     var connectedOnly by rememberSaveable { mutableStateOf(false) }
-    var showingFilters by rememberSaveable { mutableStateOf(false) }
+    var showingFilters by rememberSaveable { mutableStateOf(initialService.isNotBlank()) }
     var loading by remember { mutableStateOf(true) }
     var refreshing by remember { mutableStateOf(false) }
     var aliasTarget by rememberSaveable(stateSaver = AliasTargetSaver) {
@@ -484,7 +484,7 @@ object ConnectedAppsPolicy {
         val needle = query.trim()
         if (needle.isEmpty()) return cards
         return cards.filter { card ->
-            card.label.contains(needle, ignoreCase = true) || card.slug.contains(needle, ignoreCase = true)
+            card.label.contains(needle, ignoreCase = true) || card.slug.contains(needle.replace(" ", ""), ignoreCase = true)
         }
     }
 }

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 
+import { decodeAgendaId, encodeAgendaId } from "./agenda-ids.ts";
 import {
   agendaCalendarsFromData, agendaEventsFromData, agendaTasksFromData, createEventArgs, createAgendaCalls, insertTaskArgs, isDateText,
   isTimeZone, patchEventArgs, patchTaskArgs, startOfDayMs, taskListsFromData, todayIn, validateEventInput, validateTaskInput,
@@ -213,6 +214,7 @@ function makeRoute(fake: FakeConnectedApps, options: {
   timeZone?: string;
   auth?: RequestAuth;
   teamConnections?: AgendaTeamConnections;
+  personalOwner?: AgendaRouteDeps["personalOwner"];
   composio?: AgendaRouteDeps["composio"];
   cfg?: unknown;
 } = {}) {
@@ -235,6 +237,7 @@ function makeRoute(fake: FakeConnectedApps, options: {
     timeZone: () => options.timeZone ?? "Asia/Bangkok",
     appRefusal: () => options.appRefusal ?? null,
     ...(options.teamConnections ? { teamConnections: options.teamConnections } : {}),
+    ...(options.personalOwner ? { personalOwner: options.personalOwner } : {}),
   };
   const handler = createAgendaRoutes(deps);
   return async (method: string, path: string, body?: unknown, level = options.level ?? "edit") => {
@@ -780,6 +783,7 @@ function relayInto(fake: FakeConnectedApps) {
 }
 
 function teamConnectionsDouble(options: {
+  team?: unknown;
   personApps?: readonly string[];
   settingsScope?: (app: string) => Promise<"team" | "person" | null>;
   appsAccess?: (person: string) => PersonAppsAccess | null;
@@ -789,6 +793,7 @@ function teamConnectionsDouble(options: {
 }): AgendaTeamConnections {
   const defaultVia = (): [AppConfig, BrokerAccess | undefined] => [{} as AppConfig, undefined];
   return {
+    ...("team" in options ? { team: options.team } : {}),
     personApps: () => [...(options.personApps ?? [])],
     settingsScope: options.settingsScope ?? (async () => "team"),
     people: { appsAccess: options.appsAccess ?? (() => null) },
@@ -1559,5 +1564,603 @@ describe("agenda connected-app scope isolation", () => {
     expect((read.body.sources as Record<string, { message?: string }>).googletasks?.message).toMatch(/isn't available to your role/);
     expect(accessCalls).toBe(0);
     expect(recording.relayed.some((one) => frameInfo(one.payload).slug?.startsWith("GOOGLETASKS_"))).toBe(false);
+  });
+});
+
+function wireItem(payload: unknown): Record<string, unknown> {
+  const frame = payload as { params?: { arguments?: { tools?: Array<Record<string, unknown>> } } };
+  return frame.params?.arguments?.tools?.[0] ?? {};
+}
+
+describe("personal agenda ids", () => {
+  it("round-trips every kind, separates actors, accounts, containers and items, and rejects malformed ids", () => {
+    const event = { kind: "event" as const, actor: "owner", account: "acc-a", container: "primary", item: "e-1" };
+    const id = encodeAgendaId(event);
+    expect(id).toMatch(/^ag1_[A-Za-z0-9_-]+$/);
+    expect(decodeAgendaId(id, "event")).toEqual(event);
+    expect(decodeAgendaId(id, "calendar")).toBeNull();
+    expect(decodeAgendaId(id, "task")).toBeNull();
+    const variants = [
+      { ...event, actor: "person:p_other" },
+      { ...event, account: "acc-b" },
+      { ...event, account: null },
+      { ...event, container: "work" },
+      { ...event, item: "e-2" },
+    ];
+    expect(new Set([id, ...variants.map((one) => encodeAgendaId(one))]).size).toBe(6);
+
+    const calendar = { kind: "calendar" as const, actor: "person:p_a", account: null, container: "@default" };
+    expect(decodeAgendaId(encodeAgendaId(calendar), "calendar")).toEqual(calendar);
+    const taskList = { kind: "taskList" as const, actor: "owner", account: "acc-b", container: "work-b" };
+    expect(decodeAgendaId(encodeAgendaId(taskList), "taskList")).toEqual(taskList);
+    const task = { kind: "task" as const, actor: "person:p_a", account: "acc-a", container: "@default", item: "t-1" };
+    expect(decodeAgendaId(encodeAgendaId(task), "task")).toEqual(task);
+
+    const tuple = (parts: unknown[]) => "ag1_" + Buffer.from(JSON.stringify(parts)).toString("base64url");
+    expect(decodeAgendaId(id + "x", "event")).toBeNull();
+    expect(decodeAgendaId(id.replace(/^ag1_/, "ag2_"), "event")).toBeNull();
+    expect(decodeAgendaId("ag1_!!!", "event")).toBeNull();
+    expect(decodeAgendaId(tuple(["e", 2, "owner", "acc-a", "primary", "e-1"]), "event")).toBeNull();
+    expect(decodeAgendaId(tuple(["e", 1, "", "acc-a", "primary", "e-1"]), "event")).toBeNull();
+    expect(decodeAgendaId(tuple(["e", 1, "owner", "acc-a", "", "e-1"]), "event")).toBeNull();
+    expect(decodeAgendaId(tuple(["e", 1, "owner", "acc-a", "primary", null]), "event")).toBeNull();
+    expect(decodeAgendaId(tuple(["c", 1, "owner", null, "primary", "unexpected"]), "calendar")).toBeNull();
+    expect(decodeAgendaId(tuple(["c", 1, "owner", "", "primary", null]), "calendar")).toBeNull();
+  });
+});
+
+describe("the personal agenda route", () => {
+  it("reads every calendar and task list across connected accounts with collision-free ids, and routes writes to their account and container", async () => {
+    const fakeA = await startFakeConnectedApps();
+    const fakeB = await startFakeConnectedApps();
+    fakes.push(fakeA, fakeB);
+    fakeA.calendars = [
+      { id: "primary", summary: "A primary", primary: true, accessRole: "owner", selected: true },
+      { id: "work-a", summary: "A work", accessRole: "writer", selected: true },
+    ];
+    fakeA.events = [
+      { id: "e-same", summary: "A event", start: { date: "2026-12-16" }, end: { date: "2026-12-17" } },
+    ];
+    fakeA.taskLists = [{ id: "@default", title: "A tasks" }, { id: "work-a", title: "A work" }];
+    fakeA.tasks = [
+      { id: "t-same", listId: "@default", title: "A default task", status: "needsAction" },
+      { id: "t-same", listId: "work-a", title: "A work task", status: "needsAction" },
+    ];
+    fakeB.calendars = [
+      { id: "primary", summary: "B primary", primary: true, accessRole: "owner", selected: true },
+    ];
+    fakeB.events = [
+      { id: "e-same", summary: "B event", start: { date: "2026-12-16" }, end: { date: "2026-12-17" } },
+    ];
+    fakeB.taskLists = [{ id: "@default", title: "B tasks" }, { id: "work-b", title: "B work" }];
+    fakeB.tasks = [
+      { id: "t-same", listId: "@default", title: "B default task", status: "needsAction" },
+      { id: "t-same", listId: "work-b", title: "B work task", status: "needsAction" },
+    ];
+
+    const serverCfg = { name: "server" } as unknown as AppConfig;
+    const services: ServicesMap = {
+      googlecalendar: { connected: true, accounts: [{ id: "acc-a", status: "ACTIVE" }, { id: "acc-b", status: "ACTIVE" }] },
+      googletasks: { connected: true, accounts: [{ id: "acc-a", status: "ACTIVE" }, { id: "acc-b", status: "ACTIVE" }] },
+    };
+    let brokenAccount = false;
+    const byAccount = new Map<string, FakeConnectedApps>([["acc-a", fakeA], ["acc-b", fakeB]]);
+    const recording = recordingComposio({
+      services: (cfg) => {
+        if (cfg !== serverCfg) throw new Error("personal owner used another cfg");
+        return services;
+      },
+      relay: (cfg, payload, session, signal, as) => {
+        if (cfg !== serverCfg || as !== undefined) throw new Error("personal owner used another identity");
+        const account = wireItem(payload).account;
+        if (brokenAccount && account === "acc-a") throw new Error("account unavailable");
+        const target = typeof account === "string" ? byAccount.get(account) ?? fakeA : fakeA;
+        return relayInto(target)(payload, session, signal);
+      },
+    });
+    const call = makeRoute(fakeA, { auth: loopbackAuth(), composio: recording.composio, cfg: serverCfg });
+
+    const read = await call("GET", "/api/agenda?from=2026-12-16&to=2026-12-22");
+    expect(read.status).toBe(200);
+    expect(read.body).toMatchObject({
+      timeZone: "Asia/Bangkok", from: "2026-12-16", to: "2026-12-22",
+      sources: {
+        googlecalendar: { state: "ready", canRead: true, canWrite: true },
+        googletasks: { state: "ready", canRead: true, canWrite: true },
+      },
+    });
+    const calendars = read.body.calendars as Array<{ id: string; name: string; primary: boolean; writable: boolean; owned: boolean }>;
+    expect(calendars).toHaveLength(3);
+    expect(new Set(calendars.map((calendar) => calendar.id)).size).toBe(3);
+    const calAPrimary = calendars.find((calendar) => calendar.name === "A primary")!;
+    const calAWork = calendars.find((calendar) => calendar.name === "A work")!;
+    const calB = calendars.find((calendar) => calendar.name === "B primary")!;
+    expect(decodeAgendaId(calAPrimary.id, "calendar")).toEqual({ kind: "calendar", actor: "owner", account: "acc-a", container: "primary" });
+    expect(decodeAgendaId(calAWork.id, "calendar")).toEqual({ kind: "calendar", actor: "owner", account: "acc-a", container: "work-a" });
+    expect(decodeAgendaId(calB.id, "calendar")).toEqual({ kind: "calendar", actor: "owner", account: "acc-b", container: "primary" });
+    expect(calAPrimary).toMatchObject({ primary: true, writable: true, owned: true });
+    expect(calAWork).toMatchObject({ primary: false, writable: true, owned: false });
+    expect(calB).toMatchObject({ primary: true, writable: true, owned: true });
+
+    const events = read.body.events as Array<{ id: string; title: string; calendarId: string }>;
+    expect(events).toHaveLength(3);
+    expect(new Set(events.map((event) => event.id)).size).toBe(3);
+    const eventAPrimary = events.find((event) => event.calendarId === calAPrimary.id)!;
+    const eventAWork = events.find((event) => event.calendarId === calAWork.id)!;
+    const eventB = events.find((event) => event.calendarId === calB.id)!;
+    expect(decodeAgendaId(eventAPrimary.id, "event")).toEqual({ kind: "event", actor: "owner", account: "acc-a", container: "primary", item: "e-same" });
+    expect(decodeAgendaId(eventAWork.id, "event")).toEqual({ kind: "event", actor: "owner", account: "acc-a", container: "work-a", item: "e-same" });
+    expect(decodeAgendaId(eventB.id, "event")).toEqual({ kind: "event", actor: "owner", account: "acc-b", container: "primary", item: "e-same" });
+    expect([eventAPrimary.title, eventAWork.title, eventB.title]).toEqual(["A event", "A event", "B event"]);
+
+    const taskLists = read.body.taskLists as Array<{ id: string; title: string }>;
+    expect(taskLists).toHaveLength(4);
+    expect(new Set(taskLists.map((list) => list.id)).size).toBe(4);
+    const listByTitle = new Map(taskLists.map((list) => [list.title, list.id]));
+    expect(decodeAgendaId(listByTitle.get("A tasks")!, "taskList")).toEqual({ kind: "taskList", actor: "owner", account: "acc-a", container: "@default" });
+    expect(decodeAgendaId(listByTitle.get("A work")!, "taskList")).toEqual({ kind: "taskList", actor: "owner", account: "acc-a", container: "work-a" });
+    expect(decodeAgendaId(listByTitle.get("B tasks")!, "taskList")).toEqual({ kind: "taskList", actor: "owner", account: "acc-b", container: "@default" });
+    expect(decodeAgendaId(listByTitle.get("B work")!, "taskList")).toEqual({ kind: "taskList", actor: "owner", account: "acc-b", container: "work-b" });
+
+    const tasks = read.body.tasks as Array<{ id: string; listId: string; title: string }>;
+    expect(tasks).toHaveLength(4);
+    expect(new Set(tasks.map((task) => task.id)).size).toBe(4);
+    const taskByTitle = new Map(tasks.map((task) => [task.title, task]));
+    for (const [title, account, container, listTitle] of [
+      ["A default task", "acc-a", "@default", "A tasks"],
+      ["A work task", "acc-a", "work-a", "A work"],
+      ["B default task", "acc-b", "@default", "B tasks"],
+      ["B work task", "acc-b", "work-b", "B work"],
+    ] as const) {
+      const task = taskByTitle.get(title)!;
+      expect(decodeAgendaId(task.id, "task")).toEqual({ kind: "task", actor: "owner", account, container, item: "t-same" });
+      expect(task.listId).toBe(listByTitle.get(listTitle));
+    }
+
+    for (const callRecord of recording.relayed) {
+      const item = wireItem(callRecord.payload);
+      if (!item.tool_slug) continue;
+      expect(["acc-a", "acc-b"]).toContain(item.account);
+    }
+    expect(recording.relayed.some((one) => wireItem(one.payload).tool_slug === "GOOGLECALENDAR_LIST_CALENDARS" && wireItem(one.payload).account === "acc-a")).toBe(true);
+    expect(recording.relayed.some((one) => wireItem(one.payload).tool_slug === "GOOGLECALENDAR_LIST_CALENDARS" && wireItem(one.payload).account === "acc-b")).toBe(true);
+
+    brokenAccount = true;
+    const remaining = await call("GET", "/api/agenda?from=2026-12-16&to=2026-12-22");
+    expect(remaining.status).toBe(200);
+    expect(remaining.body).toMatchObject({
+      sources: { googlecalendar: { state: "ready" }, googletasks: { state: "ready" } },
+      events: [{ title: "B event" }],
+      truncatedSources: ["googlecalendar", "googletasks"],
+    });
+    expect((remaining.body.tasks as Array<{ title: string }>).map((task) => task.title)).toEqual(["B default task", "B work task"]);
+    brokenAccount = false;
+
+    const bCreatesBefore = fakeB.calls.length;
+    const aCreatesBefore = fakeA.calls.length;
+    const addedEvent = await call("POST", "/api/agenda/events", {
+      title: "B new", date: "2026-12-18", allDay: true, calendarId: calB.id,
+    });
+    expect(addedEvent.status).toBe(201);
+    expect((addedEvent.body.event as { calendarId: string }).calendarId).toBe(calB.id);
+    expect(decodeAgendaId((addedEvent.body.event as { id: string }).id, "event")).toMatchObject({
+      actor: "owner", account: "acc-b", container: "primary",
+    });
+    const bCreate = fakeB.calls.slice(bCreatesBefore).find((one) => one.tool === "GOOGLECALENDAR_CREATE_EVENT");
+    expect(bCreate?.item.account).toBe("acc-b");
+    expect(bCreate?.arguments).toMatchObject({ calendar_id: "primary", summary: "B new", start_date: "2026-12-18" });
+    expect(fakeA.calls.slice(aCreatesBefore).some((one) => one.tool === "GOOGLECALENDAR_CREATE_EVENT")).toBe(false);
+
+    const aEditsBefore = fakeA.calls.length;
+    const editedEvent = await call("PATCH", `/api/agenda/events/${eventAPrimary.id}`, {
+      title: "A edited", date: "2026-12-16", allDay: true,
+    });
+    expect(editedEvent.status).toBe(200);
+    expect(editedEvent.body.event).toMatchObject({ id: eventAPrimary.id, calendarId: calAPrimary.id, title: "A edited" });
+    const aEdit = fakeA.calls.slice(aEditsBefore).find((one) => one.tool === "GOOGLECALENDAR_PATCH_EVENT");
+    expect(aEdit?.item.account).toBe("acc-a");
+    expect(aEdit?.arguments).toMatchObject({ calendar_id: "primary", event_id: "e-same", summary: "A edited" });
+
+    const relayedBeforeMismatch = recording.relayed.length;
+    expect(await call("PATCH", `/api/agenda/events/${eventAPrimary.id}`, {
+      title: "Wrong calendar", date: "2026-12-16", allDay: true, calendarId: calAWork.id,
+    })).toEqual({ status: 400, body: { error: "That event belongs to another calendar." } });
+    expect(await call("PATCH", `/api/agenda/events/${encodeAgendaId({
+      kind: "event", actor: "person:p_other", account: "acc-a", container: "primary", item: "e-same",
+    })}`, { title: "Other person", date: "2026-12-16", allDay: true })).toEqual({
+      status: 400, body: { error: "That event id is not valid." },
+    });
+    expect(await call("POST", "/api/agenda/events", {
+      title: "Raw calendar", date: "2026-12-18", allDay: true, calendarId: "primary",
+    })).toEqual({ status: 400, body: { error: "That calendar is not valid." } });
+    expect(recording.relayed.length).toBe(relayedBeforeMismatch);
+
+    const addedTask = await call("POST", "/api/agenda/tasks", {
+      title: "B task new", listId: listByTitle.get("B work")!, dueDate: "2026-12-19",
+    });
+    expect(addedTask.status).toBe(201);
+    expect((addedTask.body.task as { listId: string }).listId).toBe(listByTitle.get("B work"));
+    expect(decodeAgendaId((addedTask.body.task as { id: string }).id, "task")).toMatchObject({
+      actor: "owner", account: "acc-b", container: "work-b",
+    });
+    const bTaskInsert = fakeB.calls.find((one) => one.tool === "GOOGLETASKS_INSERT_TASK" && (one.arguments as { title?: string })?.title === "B task new");
+    expect(bTaskInsert?.item.account).toBe("acc-b");
+    expect(bTaskInsert?.arguments).toMatchObject({ tasklist_id: "work-b", title: "B task new" });
+    expect(fakeA.calls.some((one) => one.tool === "GOOGLETASKS_INSERT_TASK" && (one.arguments as { title?: string })?.title === "B task new")).toBe(false);
+
+    const taskA = taskByTitle.get("A default task")!;
+    const completed = await call("PATCH", `/api/agenda/tasks/${taskA.id}`, { listId: taskA.listId, status: "completed" });
+    expect(completed.status).toBe(200);
+    expect(completed.body.task).toMatchObject({ id: taskA.id, listId: taskA.listId, status: "completed" });
+    const aTaskPatch = fakeA.calls.find((one) => one.tool === "GOOGLETASKS_PATCH_TASK" && (one.arguments as { task_id?: string })?.task_id === "t-same");
+    expect(aTaskPatch?.item.account).toBe("acc-a");
+    expect(aTaskPatch?.arguments).toMatchObject({ tasklist_id: "@default", task_id: "t-same", status: "completed" });
+
+    const relayedBeforeTaskMismatch = recording.relayed.length;
+    expect(await call("PATCH", `/api/agenda/tasks/${taskA.id}`, { listId: listByTitle.get("A work")!, status: "completed" })).toEqual({
+      status: 400, body: { error: "That task belongs to another list." },
+    });
+    expect(await call("PATCH", `/api/agenda/tasks/${encodeAgendaId({
+      kind: "task", actor: "person:p_other", account: "acc-a", container: "@default", item: "t-same",
+    })}`, { listId: listByTitle.get("A tasks")!, status: "completed" })).toEqual({
+      status: 400, body: { error: "That task id is not valid." },
+    });
+    expect(recording.relayed.length).toBe(relayedBeforeTaskMismatch);
+
+    const defaulted = await call("POST", "/api/agenda/events", { title: "Default calendar", date: "2026-12-18", allDay: true });
+    expect(defaulted.status).toBe(201);
+    expect((defaulted.body.event as { calendarId: string }).calendarId).toBe(calAPrimary.id);
+    const defaultCreate = fakeA.calls.find((one) => one.tool === "GOOGLECALENDAR_CREATE_EVENT" && (one.arguments as { summary?: string })?.summary === "Default calendar");
+    expect(defaultCreate?.item.account).toBe("acc-a");
+    expect(defaultCreate?.arguments).toMatchObject({ calendar_id: "primary" });
+
+    const partialServices: ServicesMap = {
+      googlecalendar: { connected: true, accounts: [{ id: "acc-a", status: "ACTIVE" }] },
+      googletasks: { connected: true, accounts: [{ id: "acc-a", status: "ACTIVE" }] },
+    };
+    const disconnected = recordingComposio({
+      services: () => partialServices,
+      relay: () => { throw new Error("disconnected account must not be relayed"); },
+    });
+    const disconnectedCall = makeRoute(fakeA, { auth: loopbackAuth(), composio: disconnected.composio, cfg: serverCfg });
+    expect(await disconnectedCall("POST", "/api/agenda/events", {
+      title: "Gone account", date: "2026-12-18", allDay: true, calendarId: calB.id,
+    })).toEqual({ status: 400, body: { error: "That calendar is not valid." } });
+    expect(disconnected.relayed).toHaveLength(0);
+  });
+
+  it("admits only the owner's desktop or a securely paired owner phone, never a service, guest or team-only session", async () => {
+    const fake = await startFakeConnectedApps();
+    fakes.push(fake);
+    fake.events = [{ id: "owner-event", summary: "Owner event", start: { date: "2026-12-16" }, end: { date: "2026-12-17" } }];
+    fake.tasks = [{ id: "owner-task", listId: "@default", title: "Owner task", status: "needsAction" }];
+    const serverCfg = { name: "server" } as unknown as AppConfig;
+    const services: ServicesMap = {
+      googlecalendar: { connected: true, accounts: [{ id: "acc-a", status: "ACTIVE" }] },
+      googletasks: { connected: true, accounts: [{ id: "acc-a", status: "ACTIVE" }] },
+    };
+    const recording = recordingComposio({
+      services: () => services,
+      relay: (_cfg, payload, session, signal) => relayInto(fake)(payload, session, signal),
+    });
+    const denied = { status: 403, body: { error: "You do not have permission to use this agenda." } };
+    const pairedOwnerRead: RequestAuth = {
+      kind: "session",
+      via: "bearer",
+      scopes: ["admin", "client"],
+      session: {
+        id: "paired-owner", label: "phone", createdAt: 1_700_000_000_000, expiresAt: 1_800_000_000_000,
+        scopes: ["admin", "client"],
+      } as never,
+    };
+    const pairedClientRead = pairedDeviceAuth();
+    const isAdminPairedPhone = (auth: RequestAuth) => auth.kind === "session" && auth.session.scopes.includes("admin");
+
+    const service = makeRoute(fake, {
+      auth: { kind: "loopback", scopes: ["admin", "client"], trust: "service" }, personalOwner: () => true,
+      composio: recording.composio, cfg: serverCfg,
+    });
+    expect(await service("GET", "/api/agenda")).toEqual(denied);
+
+    const noHook = makeRoute(fake, { auth: pairedOwnerRead, composio: recording.composio, cfg: serverCfg });
+    expect(await noHook("GET", "/api/agenda")).toEqual(denied);
+
+    const limitedPhone = makeRoute(fake, {
+      auth: pairedClientRead, personalOwner: isAdminPairedPhone, composio: recording.composio, cfg: serverCfg,
+    });
+    expect(await limitedPhone("GET", "/api/agenda")).toEqual(denied);
+
+    const extension = makeRoute(fake, {
+      auth: { ...pairedOwnerRead, scopes: ["client"] }, personalOwner: isAdminPairedPhone,
+      composio: recording.composio, cfg: serverCfg,
+    });
+    expect(await extension("GET", "/api/agenda")).toEqual(denied);
+
+    const script = makeRoute(fake, {
+      auth: { ...pairedOwnerRead, session: { ...pairedOwnerRead.session, token: true } }, personalOwner: isAdminPairedPhone,
+      composio: recording.composio, cfg: serverCfg,
+    });
+    expect(await script("GET", "/api/agenda")).toEqual(denied);
+
+    const guest: RequestAuth = {
+      kind: "session", via: "bearer", scopes: ["admin", "client"],
+      session: {
+        id: "guest", label: "guest", createdAt: 1_700_000_000_000, expiresAt: 1_800_000_000_000,
+        scopes: ["admin", "client"], audience: "guest",
+      } as never,
+    };
+    const guestCall = makeRoute(fake, {
+      auth: guest, personalOwner: () => true, composio: recording.composio, cfg: serverCfg,
+    });
+    expect(await guestCall("GET", "/api/agenda")).toEqual(denied);
+
+    const unaddressedTeam: RequestAuth = {
+      kind: "session", via: "bearer", scopes: ["admin", "client"],
+      session: {
+        id: "team-device", label: "team phone", createdAt: 1_700_000_000_000, expiresAt: 1_800_000_000_000,
+        scopes: ["admin", "client"], membershipAuthority: "team",
+      } as never,
+    };
+    const teamDevice = makeRoute(fake, {
+      auth: unaddressedTeam, personalOwner: () => true, composio: recording.composio, cfg: serverCfg,
+    });
+    expect(await teamDevice("GET", "/api/agenda")).toEqual(denied);
+
+    const teamHost = teamConnectionsDouble({ team: { id: "team-1" }, settingsScope: async () => "team" });
+    const loopbackOnTeam = makeRoute(fake, {
+      auth: loopbackAuth(), teamConnections: teamHost, personalOwner: () => true,
+      composio: recording.composio, cfg: serverCfg,
+    });
+    expect(await loopbackOnTeam("GET", "/api/agenda")).toEqual(denied);
+    expect(recording.relayed).toHaveLength(0);
+
+    const ownerPhone = makeRoute(fake, {
+      auth: pairedOwnerRead, personalOwner: isAdminPairedPhone, composio: recording.composio, cfg: serverCfg,
+    });
+    const read = await ownerPhone("GET", "/api/agenda?from=2026-12-16&to=2026-12-22");
+    expect(read.status).toBe(200);
+    const event = (read.body.events as Array<{ id: string }>)[0]!;
+    expect(decodeAgendaId(event.id, "event")).toEqual({ kind: "event", actor: "owner", account: "acc-a", container: "me@example.test", item: "owner-event" });
+    expect((read.body.tasks as Array<{ title: string }>).map((task) => task.title)).toEqual(["Owner task"]);
+    const added = await ownerPhone("POST", "/api/agenda/tasks", { title: "From phone", listId: (read.body.taskLists as Array<{ id: string }>)[0]!.id });
+    expect(added.status).toBe(201);
+    expect(recording.relayed.every((one) => one.cfg === serverCfg && one.as === undefined)).toBe(true);
+  });
+
+  it("gives a team member only their own connection on the personal route and refuses team, tier and unknown scopes", async () => {
+    const serverFake = await startFakeConnectedApps();
+    const memberFake = await startFakeConnectedApps();
+    fakes.push(serverFake, memberFake);
+    serverFake.events = [{ id: "server-event", summary: "Server canary", start: { date: "2026-12-16" }, end: { date: "2026-12-17" } }];
+    serverFake.tasks = [{ id: "server-task", listId: "@default", title: "Server canary task", status: "needsAction" }];
+    memberFake.events = [{ id: "member-event", summary: "Member event", start: { date: "2026-12-16" }, end: { date: "2026-12-17" } }];
+    memberFake.taskLists = [{ id: "@default", title: "Member tasks" }];
+    memberFake.tasks = [{ id: "member-task", listId: "@default", title: "Member task", status: "needsAction" }];
+
+    const serverCfg = { name: "server" } as unknown as AppConfig;
+    const memberCfg = { name: "member-project" } as unknown as AppConfig;
+    const member = personKey({ id: "", email: "member-a@example.test" });
+    const access: PersonAppsAccess = { composio: { apiKey: "member-key", userId: "member-user" } };
+    const services: ServicesMap = {
+      googlecalendar: { connected: true, accounts: [{ id: "acc-a", status: "ACTIVE" }] },
+      googletasks: { connected: true, accounts: [{ id: "acc-a", status: "ACTIVE" }] },
+    };
+    const recording = recordingComposio({
+      services: (cfg, as) => {
+        if (cfg !== memberCfg || as !== undefined) throw new Error("member personal read used another connection");
+        return services;
+      },
+      relay: (cfg, payload, session, signal, as) => {
+        if (cfg !== memberCfg || as !== undefined) throw new Error("member personal relay used another connection");
+        return relayInto(memberFake)(payload, session, signal);
+      },
+    });
+    const teamConnections = teamConnectionsDouble({
+      personApps: ["googlecalendar", "googletasks"],
+      appsAccess: (person) => (person === member ? access : null),
+      via: () => [memberCfg, undefined],
+    });
+    const call = makeRoute(memberFake, {
+      auth: sessionAuth("member-a@example.test"), teamConnections, composio: recording.composio, cfg: serverCfg,
+    });
+    const read = await call("GET", "/api/agenda?from=2026-12-16&to=2026-12-22");
+    expect(read.status).toBe(200);
+    expect(read.body.sources).toMatchObject({
+      googlecalendar: { state: "ready", canRead: true, canWrite: true },
+      googletasks: { state: "ready", canRead: true, canWrite: true },
+    });
+    const actor = `person:${member}`;
+    const event = (read.body.events as Array<{ id: string; title: string }>)[0]!;
+    expect(event.title).toBe("Member event");
+    expect(decodeAgendaId(event.id, "event")).toEqual({ kind: "event", actor, account: "acc-a", container: "me@example.test", item: "member-event" });
+    expect((read.body.tasks as Array<{ title: string }>).map((task) => task.title)).toEqual(["Member task"]);
+    expect(JSON.stringify(read.body)).not.toContain("canary");
+    expect(serverFake.calls).toHaveLength(0);
+    expect(recording.relayed.every((one) => one.cfg === memberCfg && one.as === undefined)).toBe(true);
+
+    const calendarId = (read.body.calendars as Array<{ id: string }>)[0]!.id;
+    const addedEvent = await call("POST", "/api/agenda/events", { title: "Member new", date: "2026-12-18", allDay: true, calendarId });
+    expect(addedEvent.status).toBe(201);
+    const editedEvent = await call("PATCH", `/api/agenda/events/${event.id}`, { title: "Member edited", date: "2026-12-16", allDay: true });
+    expect(editedEvent.status).toBe(200);
+    const taskId = (read.body.tasks as Array<{ id: string }>)[0]!.id;
+    const completed = await call("PATCH", `/api/agenda/tasks/${taskId}`, { listId: (read.body.taskLists as Array<{ id: string }>)[0]!.id, status: "completed" });
+    expect(completed.status).toBe(200);
+    expect(serverFake.calls).toHaveLength(0);
+
+    const relayedBefore = recording.relayed.length;
+    const otherActor = `person:${personKey({ id: "", email: "member-b@example.test" })}`;
+    expect(await call("PATCH", `/api/agenda/events/${encodeAgendaId({
+      kind: "event", actor: otherActor, account: "acc-a", container: "primary", item: "member-event",
+    })}`, { title: "Not yours", date: "2026-12-16", allDay: true })).toEqual({
+      status: 400, body: { error: "That event id is not valid." },
+    });
+    expect(await call("POST", "/api/agenda/events", {
+      title: "Not yours", date: "2026-12-18", allDay: true,
+      calendarId: encodeAgendaId({ kind: "calendar", actor: otherActor, account: "acc-a", container: "primary" }),
+    })).toEqual({ status: 400, body: { error: "That calendar is not valid." } });
+    expect(recording.relayed.length).toBe(relayedBefore);
+
+    let configuredCalls = 0;
+    let relayCalls = 0;
+    const nothing = recordingComposio({
+      services: () => { throw new Error("no inventory expected"); },
+      relay: () => { relayCalls += 1; throw new Error("no relay expected"); },
+    });
+    nothing.composio.configured = () => { configuredCalls += 1; return true; };
+    const teamScoped = makeRoute(memberFake, {
+      auth: sessionAuth("member-a@example.test"),
+      teamConnections: teamConnectionsDouble({ settingsScope: async () => "team" }),
+      composio: nothing.composio, cfg: serverCfg,
+    });
+    const teamRead = await teamScoped("GET", "/api/agenda");
+    expect(teamRead.status).toBe(200);
+    expect(teamRead.body.sources).toMatchObject({
+      googlecalendar: { state: "unavailable", canRead: false, canWrite: false },
+      googletasks: { state: "unavailable", canRead: false, canWrite: false },
+    });
+    expect((teamRead.body.sources as Record<string, { message?: string }>).googlecalendar?.message).toMatch(/connected for the whole team/);
+    expect(await teamScoped("POST", "/api/agenda/events", { title: "Nope", date: "2026-12-16", allDay: true })).toMatchObject({
+      status: 403, body: { code: "unavailable", source: "googlecalendar" },
+    });
+    expect(configuredCalls).toBe(0);
+
+    const tiered = makeRoute(memberFake, {
+      auth: sessionAuth("member-a@example.test"),
+      teamConnections: teamConnectionsDouble({
+        personApps: ["googlecalendar", "googletasks"],
+        appsAccess: () => access, via: () => [memberCfg, undefined],
+        tierRefusal: () => "Google Calendar isn't available to your role at this team.",
+      }),
+      composio: nothing.composio, cfg: serverCfg,
+    });
+    const tierRead = await tiered("GET", "/api/agenda");
+    expect(tierRead.body.sources).toMatchObject({
+      googlecalendar: { state: "unavailable", canWrite: false },
+      googletasks: { state: "unavailable", canWrite: false },
+    });
+    expect(await tiered("POST", "/api/agenda/tasks", { title: "Nope" })).toMatchObject({
+      status: 403, body: { code: "unavailable", source: "googletasks" },
+    });
+    expect(configuredCalls).toBe(0);
+
+    const missingAccess = makeRoute(memberFake, {
+      auth: sessionAuth("member-b@example.test"),
+      teamConnections: teamConnectionsDouble({ personApps: ["googlecalendar", "googletasks"], appsAccess: () => null }),
+      composio: nothing.composio, cfg: serverCfg,
+    });
+    const missingRead = await missingAccess("GET", "/api/agenda");
+    expect(missingRead.body.sources).toMatchObject({
+      googlecalendar: { state: "needs_connection", canRead: false },
+      googletasks: { state: "needs_connection", canRead: false },
+    });
+    expect(configuredCalls).toBe(0);
+
+    const unknownScope = makeRoute(memberFake, {
+      auth: sessionAuth("member-a@example.test"),
+      teamConnections: teamConnectionsDouble({ settingsScope: async () => null }),
+      composio: nothing.composio, cfg: serverCfg,
+    });
+    expect((await unknownScope("GET", "/api/agenda")).body.sources).toMatchObject({
+      googlecalendar: { state: "error", retryable: true },
+      googletasks: { state: "error", retryable: true },
+    });
+    expect(await unknownScope("POST", "/api/agenda/tasks", { title: "Nope" })).toMatchObject({
+      status: 502, body: { code: "error", source: "googletasks" },
+    });
+    expect(configuredCalls).toBe(0);
+    expect(relayCalls).toBe(0);
+    expect(serverFake.calls).toHaveLength(0);
+  });
+
+  it("reports each app's own state for the personal route and preserves provider and app guards", async () => {
+    const fake = await startFakeConnectedApps();
+    fakes.push(fake);
+    const unconfigured = makeRoute(fake, {
+      auth: loopbackAuth(),
+      composio: {
+        configured: () => false,
+        connectedServices: async () => { throw new Error("no inventory expected"); },
+        relayMcp: async () => { throw new Error("no relay expected"); },
+      },
+    });
+    const off = await unconfigured("GET", "/api/agenda");
+    expect(off.status).toBe(200);
+    expect(off.body.sources).toEqual({
+      googlecalendar: { state: "not_configured", canRead: false, canWrite: false, retryable: false, message: "Connected apps are not set up on this computer." },
+      googletasks: { state: "not_configured", canRead: false, canWrite: false, retryable: false, message: "Connected apps are not set up on this computer." },
+    });
+    expect(await unconfigured("POST", "/api/agenda/events", { title: "No", date: "2026-12-16", allDay: true })).toMatchObject({
+      status: 503, body: { code: "not_configured", source: "googlecalendar" },
+    });
+
+    fake.tasks = [{ id: "t1", listId: "@default", title: "Still here", status: "needsAction" }];
+    const partial = makeRoute(fake, {
+      auth: loopbackAuth(),
+      composio: {
+        configured: () => true,
+        connectedServices: async () => ({
+          googlecalendar: { connected: false, pending: true },
+          googletasks: { connected: true, accounts: [{ id: "acc-t", status: "ACTIVE" }] },
+        }),
+        relayMcp: (_cfg, payload, session, _beforeSend, signal) =>
+          relayTo(fake)("googletasks", payload, session, signal ?? AbortSignal.timeout(5000)),
+      },
+    });
+    const read = await partial("GET", "/api/agenda?from=2026-12-16&to=2026-12-22");
+    expect(read.status).toBe(200);
+    expect(read.body.sources).toMatchObject({
+      googlecalendar: { state: "needs_connection", canRead: false, canWrite: false, retryable: true },
+      googletasks: { state: "ready", canRead: true, canWrite: true },
+    });
+    expect((read.body.sources as Record<string, { message?: string }>).googlecalendar?.message).toMatch(/Finish connecting Google Calendar on the computer/);
+    expect((read.body.tasks as Array<{ title: string }>).map((task) => task.title)).toEqual(["Still here"]);
+    expect(await partial("POST", "/api/agenda/events", { title: "No", date: "2026-12-16", allDay: true })).toMatchObject({
+      status: 409, body: { code: "needs_connection", source: "googlecalendar" },
+    });
+
+    const failed = makeRoute(fake, {
+      auth: loopbackAuth(),
+      composio: {
+        configured: () => true,
+        connectedServices: async () => { throw new Error("inventory down"); },
+        relayMcp: async () => { throw new Error("no relay expected"); },
+      },
+    });
+    const down = await failed("GET", "/api/agenda");
+    expect(down.body.sources).toMatchObject({
+      googlecalendar: { state: "error", retryable: true, message: "Couldn't check connected apps. Try again." },
+      googletasks: { state: "error", retryable: true, message: "Couldn't check connected apps. Try again." },
+    });
+    expect(await failed("POST", "/api/agenda/tasks", { title: "No" })).toMatchObject({
+      status: 502, body: { code: "error", source: "googletasks", retryable: true },
+    });
+
+    const refused = makeRoute(fake, { auth: loopbackAuth(), appRefusal: "Connected apps are switched off by your organization." });
+    const refusedRead = await refused("GET", "/api/agenda");
+    expect(refusedRead.body.sources).toMatchObject({
+      googlecalendar: { state: "unavailable", canRead: false, canWrite: false, message: "Connected apps are switched off by your organization." },
+      googletasks: { state: "unavailable", canRead: false, canWrite: false, message: "Connected apps are switched off by your organization." },
+    });
+    expect(await refused("POST", "/api/agenda/events", { title: "No", date: "2026-12-16", allDay: true })).toMatchObject({
+      status: 403, body: { code: "unavailable", source: "googlecalendar" },
+    });
+
+    const noAccounts = makeRoute(fake, {
+      auth: loopbackAuth(),
+      composio: {
+        configured: () => true,
+        connectedServices: async () => ({
+          googlecalendar: { connected: true, accounts: [{ id: "acc-1", status: "EXPIRED" }] },
+          googletasks: { connected: true, accounts: [] },
+        }),
+        relayMcp: (_cfg, payload, session, _beforeSend, signal) =>
+          relayTo(fake)("googletasks", payload, session, signal ?? AbortSignal.timeout(5000)),
+      },
+    });
+    expect((await noAccounts("GET", "/api/agenda")).body.sources).toMatchObject({
+      googlecalendar: { state: "needs_connection", canRead: false, retryable: true },
+      googletasks: { state: "ready", canRead: true, canWrite: true },
+    });
   });
 });

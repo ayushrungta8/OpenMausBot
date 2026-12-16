@@ -90,6 +90,7 @@ class RoutinesScreenTest {
     private val routines = AtomicReference<List<Routine>>(emptyList())
     private val runs = AtomicReference<List<RoutineRun>>(emptyList())
     private val failReads = AtomicInteger(0)
+    private val instancesJson = AtomicReference("""{"instances":[]}""")
     private val failWrites = AtomicInteger(0)
     private val failDeletes = AtomicInteger(0)
     private val created = AtomicInteger(0)
@@ -103,7 +104,7 @@ class RoutinesScreenTest {
                 val path = request.path.orEmpty()
                 return when {
                     request.method == "GET" && path == "/api/config" -> json("{}")
-                    request.method == "GET" && path == "/api/instances" -> json("""{"instances":[]}""")
+                    request.method == "GET" && path == "/api/instances" -> json(instancesJson.get())
                     request.method == "GET" && path == "/api/tts/voices" -> json("""{"voices":[]}""")
                     request.method == "GET" && path == "/api/limit-resets" -> json("""{"engines":[]}""")
                     request.method == "GET" && path.startsWith("/api/threads/") ->
@@ -246,11 +247,12 @@ class RoutinesScreenTest {
 
         waitForText("Daily schedule")
         compose.onNodeWithText("Routines").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Bot scope: Scout, 7 routines · 7 runs per day").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Bot scope: Scout, 7 routines").assertIsDisplayed()
         compose.onNodeWithText("Schedule").assertIsDisplayed()
         compose.onNodeWithText("History").assertIsDisplayed()
         compose.onNodeWithText("Daily schedule").assertIsDisplayed()
-        compose.onNodeWithText("Next · ${zoneCityLabel(ZoneId.systemDefault())}").assertIsDisplayed()
+        compose.onNodeWithText("Next run").assertIsDisplayed()
+        compose.onNodeWithText("Next runs shown in ${zoneCityLabel(ZoneId.systemDefault())} time").assertIsDisplayed()
         compose.onNodeWithText("Other bot routine").assertDoesNotExist()
         (1..7).forEach { index ->
             val name = "Daily block $index"
@@ -280,7 +282,7 @@ class RoutinesScreenTest {
         waitForText("New routine")
         compose.onNodeWithText("Scout").assertIsDisplayed()
         compose.onNode(hasSetTextAction() and hasText("Routine name")).performTextInput("Evening check")
-        compose.onNode(hasSetTextAction() and hasText("What should the agent do?"))
+        compose.onNode(hasSetTextAction() and hasText("Instructions"))
             .performTextInput("Summarize the day")
         compose.onNodeWithText("Save").performClick()
         compose.waitUntil(5_000) {
@@ -300,6 +302,7 @@ class RoutinesScreenTest {
             sent.getValue("schedule").jsonObject.getValue("type"),
         )
         assertEquals(JsonPrimitive("09:00"), sent.getValue("schedule").jsonObject.getValue("time"))
+        assertTrue(!sent.containsKey("modelSelection"), "the bot's current model is used by default")
     }
 
     @Test
@@ -320,7 +323,7 @@ class RoutinesScreenTest {
         mountRoutines(botId = null)
         waitForText("Morning check")
         compose.onNodeWithText("Routines").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Bot scope: All bots, 1 routine · 1 run per day").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Bot scope: All bots, 1 routine").assertIsDisplayed()
         compose.onNodeWithText("Morning check").performClick()
         waitForText("Edit routine")
         compose.onNodeWithText("Scout").assertIsDisplayed()
@@ -329,7 +332,7 @@ class RoutinesScreenTest {
         compose.waitUntil(5_000) {
             compose.onAllNodesWithText("Editor").fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithText("Editor").performClick()
+        compose.onNode(hasText("Editor") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Selected)).performClick()
         compose.waitUntil(5_000) {
             compose.onAllNodesWithText("Editor").fetchSemanticsNodes().isNotEmpty()
         }
@@ -363,7 +366,7 @@ class RoutinesScreenTest {
         mountRoutines(botId = "bot-1")
         waitForText("Morning check")
         compose.onNodeWithText("Routines").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Bot scope: Scout, 1 routine · 1 run per day").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Bot scope: Scout, 1 routine").assertIsDisplayed()
 
         failWrites.set(1)
         openAction("Morning check", "Pause")
@@ -466,7 +469,7 @@ class RoutinesScreenTest {
         compose.onNodeWithContentDescription("Next run ${tomorrow.full}").assertIsDisplayed()
         compose.onNodeWithText("Tomorrow").assertIsDisplayed()
         val laterRun = routineNextRun(laterAt, now, zone, Locale.getDefault())
-        val datePattern = if (later.year == today.year) "MMM d" else "MMM d, yyyy"
+        val datePattern = if (later.year == today.year) "EEE, MMM d" else "EEE, MMM d, yyyy"
         val dateLabel = DateTimeFormatter.ofPattern(datePattern, Locale.getDefault()).format(later)
         compose.onNodeWithContentDescription("Next run ${laterRun.full}").assertIsDisplayed()
         compose.onNodeWithText(dateLabel).assertIsDisplayed()
@@ -550,7 +553,7 @@ class RoutinesScreenTest {
     }
 
     @Test
-    fun `empty routines explain the screen and help describes schedules and webhooks`() {
+    fun `empty routines explain the screen and help describes schedules and history`() {
         mountRoutines(botId = "bot-1")
         waitForText("No routines")
         compose.onNodeWithText(RoutineRules.NO_ROUTINES_DESCRIPTION).assertIsDisplayed()
@@ -559,18 +562,27 @@ class RoutinesScreenTest {
         compose.onNodeWithText("History").performClick()
         waitForText("No recent runs")
         compose.onNodeWithText(RoutineRules.NO_RECEIPTS).assertIsDisplayed()
+        compose.onNodeWithText("Run times shown in ${zoneCityLabel(ZoneId.systemDefault())} time").assertIsDisplayed()
         compose.onNodeWithText("Schedule").performClick()
         waitForText("No routines")
         compose.onNodeWithContentDescription("How routines work").performClick()
         waitForText("About routines")
+        waitForText(RoutineRules.HELP_WHAT)
+        compose.onNodeWithText(RoutineRules.HELP_SCHEDULE).assertIsDisplayed()
+        compose.onNodeWithText(RoutineRules.HELP_HISTORY).assertIsDisplayed()
+        compose.onNodeWithText(routineHelpTimeZoneNote(ZoneId.systemDefault())).assertIsDisplayed()
+        compose.onNodeWithText(RoutineRules.HEADER_TASK).assertDoesNotExist()
+        compose.onNodeWithText(RoutineRules.WEBHOOKS_FOOTER).assertDoesNotExist()
+        compose.onNodeWithText(RoutineRules.HELP_ADVANCED).performScrollTo().performClick()
         waitForText(RoutineRules.HEADER_TASK)
-        compose.onNodeWithText(RoutineRules.HEADER_ROUTINE).assertIsDisplayed()
-        compose.onNodeWithText(RoutineRules.HEADER_FOOTER).assertIsDisplayed()
-        compose.onNodeWithText("Webhooks").assertIsDisplayed()
-        compose.onNodeWithText(RoutineRules.WEBHOOKS_FOOTER).assertIsDisplayed()
+        compose.onNodeWithText(RoutineRules.HEADER_TASK).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(RoutineRules.HEADER_ROUTINE).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(RoutineRules.HEADER_FOOTER).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Webhooks").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(RoutineRules.WEBHOOKS_FOOTER).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Done").performClick()
         compose.waitUntil(5_000) {
-            compose.onAllNodesWithText(RoutineRules.HEADER_TASK).fetchSemanticsNodes().isEmpty()
+            compose.onAllNodesWithText(RoutineRules.HELP_WHAT).fetchSemanticsNodes().isEmpty()
         }
     }
 
@@ -630,7 +642,7 @@ class RoutinesScreenTest {
         compose.onNodeWithContentDescription("New routine").performClick()
         waitForText("New routine")
         compose.onNode(hasSetTextAction() and hasText("Routine name")).performTextInput("Evening check")
-        compose.onNode(hasSetTextAction() and hasText("What should the agent do?"))
+        compose.onNode(hasSetTextAction() and hasText("Instructions"))
             .performTextInput("Summarize the day")
 
         failWrites.set(1)
@@ -778,24 +790,24 @@ class RoutinesScreenTest {
         )
         mountRoutines(botId = "bot-1")
         waitForText("Morning check")
-        compose.onNodeWithContentDescription("Bot scope: Scout, 1 routine · 1 run per day").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Bot scope: Scout, 1 routine").assertIsDisplayed()
         compose.onNodeWithText("Evening review").assertDoesNotExist()
 
-        compose.onNodeWithContentDescription("Bot scope: Scout, 1 routine · 1 run per day").performClick()
+        compose.onNodeWithContentDescription("Bot scope: Scout, 1 routine").performClick()
         waitForNode(hasContentDescription("Switch to Editor"))
         compose.onNodeWithContentDescription("Switch to Editor").performClick()
         waitForText("Evening review")
         compose.waitUntil(5_000) {
             compose.onAllNodesWithText("Morning check").fetchSemanticsNodes().isEmpty()
         }
-        compose.onNodeWithContentDescription("Bot scope: Editor, 1 routine · 1 run per day").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Bot scope: Editor, 1 routine").assertIsDisplayed()
 
-        compose.onNodeWithContentDescription("Bot scope: Editor, 1 routine · 1 run per day").performClick()
+        compose.onNodeWithContentDescription("Bot scope: Editor, 1 routine").performClick()
         waitForNode(hasContentDescription("Switch to all bots"))
         compose.onNodeWithContentDescription("Switch to all bots").performClick()
         waitForText("Morning check")
         compose.onNodeWithText("Evening review").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Bot scope: All bots, 2 routines · 2 runs per day").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Bot scope: All bots, 2 routines").assertIsDisplayed()
         compose.onNodeWithText("Scout · Every day at 07:00").assertIsDisplayed()
 
         compose.onNodeWithText("History").performClick()
@@ -859,6 +871,230 @@ class RoutinesScreenTest {
         compose.onNodeWithText("Edit").assertIsDisplayed()
         compose.onNodeWithText("Edit").performClick()
         waitForText("Edit routine")
+    }
+
+    @Test
+    fun `last run names the routine alongside its time and outcome`() {
+        val now = System.currentTimeMillis()
+        routines.set(
+            listOf(
+                routine(id = "r-1", name = "Daily job search", botId = "bot-1", time = "11:00"),
+            ),
+        )
+        runs.set(
+            listOf(
+                run(
+                    id = "run-1",
+                    routineId = "r-1",
+                    routineName = "Daily job search",
+                    botId = "bot-1",
+                    status = "completed",
+                    scheduledFor = now.toDouble(),
+                ),
+            ),
+        )
+        mountRoutines(botId = "bot-1")
+        waitForText("Daily job search")
+        compose.onNode(hasText("Last run · Daily job search ·", substring = true)).assertIsDisplayed()
+        compose.onNode(hasText("Completed", substring = true)).assertIsDisplayed()
+    }
+
+    @Test
+    fun `mixed schedules show count recurrence and day labels without a bogus daily count`() {
+        val zone = ZoneId.systemDefault()
+        val now = System.currentTimeMillis()
+        val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        val todayAt = today.plusDays(1).atStartOfDay(zone).minusMinutes(1).toInstant().toEpochMilli().toDouble()
+        val tomorrowAt = today.plusDays(1).atTime(9, 0).atZone(zone).toInstant().toEpochMilli().toDouble()
+        val laterAt = today.plusDays(3).atTime(18, 0).atZone(zone).toInstant().toEpochMilli().toDouble()
+        val monday = routine(
+            id = "r-monday",
+            name = "Monday report",
+            botId = "bot-1",
+            time = "09:00",
+            nextRunAt = laterAt,
+        ).copy(schedule = RoutineSchedule.daily("09:00", listOf(1)))
+        val daily = routine(
+            id = "r-daily",
+            name = "Daily digests",
+            botId = "bot-1",
+            time = "07:00",
+            nextRunAt = todayAt,
+        ).copy(schedule = RoutineSchedule.daily("07:00", listOf(0, 1, 2, 3, 4, 5, 6)))
+        val interval = routine(
+            id = "r-interval",
+            name = "Interval check",
+            botId = "bot-1",
+            time = "07:00",
+            nextRunAt = tomorrowAt,
+        ).copy(schedule = RoutineSchedule.interval(15, now))
+        val once = routine(
+            id = "r-once",
+            name = "One-time check",
+            botId = "bot-1",
+            time = "07:00",
+            nextRunAt = laterAt,
+        ).copy(schedule = RoutineSchedule.once(laterAt))
+        val cron = routine(
+            id = "r-cron",
+            name = "Europe job search",
+            botId = "bot-1",
+            time = "11:00",
+            nextRunAt = tomorrowAt,
+        ).copy(schedule = RoutineSchedule.cron("0 11 * * *", "Europe/Berlin"))
+        routines.set(listOf(monday, daily, interval, once, cron))
+
+        mountRoutines(botId = "bot-1")
+        waitForText("Monday report")
+        compose.onNodeWithContentDescription("Bot scope: Scout, 5 routines").assertIsDisplayed()
+        compose.onNodeWithText("Upcoming").assertIsDisplayed()
+        compose.onNodeWithText("Daily schedule").assertDoesNotExist()
+        assertTrue(compose.onAllNodesWithText("runs per day", substring = true).fetchSemanticsNodes().isEmpty())
+        compose.onNodeWithText("Next run").assertIsDisplayed()
+        compose.onNodeWithText("Next runs shown in ${zoneCityLabel(zone)} time").assertIsDisplayed()
+        compose.onNodeWithText("Every day at 07:00").assertIsDisplayed()
+        compose.onNodeWithText("Today").assertIsDisplayed()
+        val laterDay = routineNextRun(laterAt, now, zone, Locale.getDefault()).day
+        scrollRootTo(hasText("Mon at 09:00"))
+        compose.onNodeWithText("Mon at 09:00").assertIsDisplayed()
+        assertTrue(compose.onAllNodesWithText(laterDay).fetchSemanticsNodes().isNotEmpty())
+        scrollRootTo(hasText("Daily · 11:00 · Europe/Berlin"))
+        compose.onNodeWithText("Daily · 11:00 · Europe/Berlin").assertIsDisplayed()
+    }
+
+    @Test
+    fun `history keeps every available run and filters reach earlier results`() {
+        val base = 1_700_000_000_000.0
+        val newest = (1..55).map { index ->
+            run(
+                id = "new-$index",
+                routineId = "r-1",
+                routineName = "Morning check",
+                botId = "bot-1",
+                status = "completed",
+                scheduledFor = base - index * 60_000.0,
+            )
+        }
+        val older = run(
+            id = "old-1",
+            routineId = "r-2",
+            routineName = "Old routine",
+            botId = "bot-1",
+            status = "completed",
+            scheduledFor = base - 100 * 60_000.0,
+        )
+        routines.set(
+            listOf(
+                routine(id = "r-1", name = "Morning check", botId = "bot-1", time = "07:00"),
+                routine(id = "r-2", name = "Old routine", botId = "bot-1", time = "06:00"),
+            ),
+        )
+        runs.set(newest + older)
+
+        mountRoutines(botId = "bot-1")
+        waitForText("Morning check")
+        compose.onNodeWithText("History").performClick()
+        waitForText("Morning check")
+        scrollRootTo(hasText("Old routine"))
+        compose.onNodeWithText("Old routine").assertIsDisplayed()
+        scrollRootTo(hasContentDescription("Filter history by routine: All routines"))
+        compose.onNodeWithContentDescription("Filter history by routine: All routines").performClick()
+        waitForNode(hasContentDescription("Filter by Old routine"))
+        compose.onNodeWithContentDescription("Filter by Old routine").performClick()
+        waitForText("Old routine")
+        compose.onNode(hasText("Old routine") and !hasContentDescription("Filter history by routine: Old routine")).assertIsDisplayed()
+        compose.onNodeWithContentDescription("Filter history by routine: Old routine").assertIsDisplayed()
+    }
+
+    @Test
+    fun `expanded run output renders markdown and no longer shows raw markers`() {
+        routines.set(listOf(routine(id = "r-1", name = "Morning check", botId = "bot-1", time = "07:00")))
+        runs.set(
+            listOf(
+                run(
+                    id = "run-1",
+                    routineId = "r-1",
+                    routineName = "Morning check",
+                    botId = "bot-1",
+                    status = "completed",
+                    output = "**No new verified openings today.**\n\nEverything matched.\n\n**What I checked**\n- First item\n- Second item",
+                ),
+            ),
+        )
+        mountRoutines(botId = "bot-1")
+        waitForText("Morning check")
+        compose.onNodeWithText("History").performClick()
+        waitForText("Completed")
+        compose.onNodeWithText("Morning check").performClick()
+        waitForText("No new verified openings today.")
+        assertTrue(
+            compose.onAllNodesWithText("**No new verified openings today.**", substring = true)
+                .fetchSemanticsNodes().isEmpty(),
+        )
+        compose.onNodeWithText("No new verified openings today.").assertIsDisplayed()
+        compose.onNodeWithText("What I checked").assertIsDisplayed()
+        compose.onNodeWithText("First item").assertIsDisplayed()
+        compose.onNodeWithText("Second item").assertIsDisplayed()
+    }
+
+    @Test
+    fun `new routine shows the bot model name and sends a routine-only override`() {
+        instancesJson.set(
+            """{"instances":[{"instanceId":"instance-1","driverKind":"local","displayName":"Claude","snapshot":{"state":"available"},"models":{"default":"model-1","options":[{"id":"model-1","label":"Claude Sonnet 4.5"},{"id":"model-2","label":"Claude Opus 4.6"}]}}]}""",
+        )
+        mountRoutines(botId = "bot-1")
+        waitForText("No routines")
+        compose.onNodeWithContentDescription("New routine").performClick()
+        waitForText("New routine")
+        waitForText("Bot’s model · Claude Sonnet 4.5")
+        compose.onNodeWithText("Bot’s model · Claude Sonnet 4.5").assertIsDisplayed()
+        compose.onNode(hasSetTextAction() and hasText("Routine name")).performTextInput("Evening check")
+        compose.onNode(hasSetTextAction() and hasText("Instructions")).performTextInput("Summarize the day")
+
+        compose.onNodeWithText("Bot’s model · Claude Sonnet 4.5").performClick()
+        waitForText("Choose another model")
+        compose.onNodeWithText("Choose another model").performClick()
+        waitForText("Model for this routine")
+        waitForText("Only this routine uses Claude Sonnet 4.5. The bot’s other chats and routines keep its model.")
+        compose.onNodeWithText("Claude Sonnet 4.5").performClick()
+        waitForText("Claude Opus 4.6")
+        compose.onNodeWithText("Claude Opus 4.6").performClick()
+        waitForText("Only this routine uses Claude Opus 4.6. The bot’s other chats and routines keep its model.")
+        compose.onNodeWithText("Save").performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText("New routine").fetchSemanticsNodes().isEmpty()
+        }
+        val post = requests.single { it.method == "POST" && it.path == "/api/routines" }
+        val sent = body(post)
+        assertEquals(
+            JsonPrimitive("instance-1"),
+            sent.getValue("modelSelection").jsonObject.getValue("instanceId"),
+        )
+        assertEquals(
+            JsonPrimitive("model-2"),
+            sent.getValue("modelSelection").jsonObject.getValue("model"),
+        )
+        assertEquals(0, requests.count { it.method == "PATCH" && it.path?.startsWith("/api/bots/") == true })
+    }
+
+    @Test
+    fun `new routine groups run location and other bots under optional settings`() {
+        mountRoutines(botId = "bot-1")
+        waitForText("No routines")
+        compose.onNodeWithContentDescription("New routine").performClick()
+        waitForText("New routine")
+        compose.onNodeWithText("Bot").assertIsDisplayed()
+        compose.onNodeWithText("Instructions").assertIsDisplayed()
+        compose.onNodeWithText("Model").assertIsDisplayed()
+        assertTrue(compose.onAllNodesWithText("Schedule").fetchSemanticsNodes().isNotEmpty())
+        compose.onNodeWithText("Optional settings").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Where it runs").assertDoesNotExist()
+        compose.onNodeWithText("Also run for other bots").assertDoesNotExist()
+        compose.onNodeWithText("Optional settings").performClick()
+        waitForText("Where it runs")
+        compose.onNodeWithText("Where it runs").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("This computer · Offline fixture").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Also run for other bots").performScrollTo().assertIsDisplayed()
     }
 
     private fun mountRoutines(

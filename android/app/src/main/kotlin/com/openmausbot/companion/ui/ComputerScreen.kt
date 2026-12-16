@@ -59,6 +59,8 @@ fun ComputerScreen(botId: String, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val state by session.state.collectAsState()
     val status by session.status.collectAsState()
+    val connection by session.connection.collectAsState()
+    val connectionId = connection?.id
 
     val bot = remember(state, botId) { state.bot(botId) }
     if (bot == null) {
@@ -78,9 +80,9 @@ fun ComputerScreen(botId: String, onBack: () -> Unit) {
         onDispose { watch.release() }
     }
 
-    var confirming by remember { mutableStateOf(false) }
-    var opening by remember { mutableStateOf(false) }
-    var failure by remember { mutableStateOf<String?>(null) }
+    var confirming by remember(botId, connectionId) { mutableStateOf(false) }
+    var opening by remember(botId, connectionId) { mutableStateOf(false) }
+    var failure by remember(botId, connectionId) { mutableStateOf<ComputerFailure?>(null) }
 
     val frame = state.screens[botId]
     val image: ImageBitmap? = remember(frame) {
@@ -90,14 +92,15 @@ fun ComputerScreen(botId: String, onBack: () -> Unit) {
     }
 
     val preview = ComputerPolicy.preview(bot, status, hasImage = image != null, invalidFrame = frame != null && image == null)
+    val errorColor = MaterialTheme.colorScheme.error
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
         SettingsHeader(bot.name, onBack)
         HorizontalDivider()
 
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            if (image == null) {
-                ComputerPlaceholder(preview = preview)
+            if (image == null || preview == ComputerPreview.OFF || preview == ComputerPreview.BROWSER_ONLY) {
+                ComputerPlaceholder(preview = preview, status = status)
             } else {
                 Column(Modifier.fillMaxSize()) {
                     Text(
@@ -127,29 +130,67 @@ fun ComputerScreen(botId: String, onBack: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                failure?.let {
+                failure?.let { problem ->
                     Text(
-                        text = it,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.error,
+                        text = problem.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = errorColor,
                         textAlign = TextAlign.Center,
                     )
+                    Text(
+                        text = problem.message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = errorColor,
+                        textAlign = TextAlign.Center,
+                    )
+                    problem.nextStep?.let { step ->
+                        Text(
+                            text = step,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = secondaryTint,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
                 }
                 Button(
-                    onClick = { confirming = true },
-                    enabled = !opening && status == Session.Status.Live,
+                    onClick = {
+                        confirming = true
+                        failure = null
+                    },
+                    enabled = !opening && status == Session.Status.Live && failure?.canRetry != false,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        if (opening) "Opening desktop…" else ComputerPolicy.OPEN_DESKTOP,
+                        if (opening) "Opening desktop…" else if (failure?.canRetry == true) "Try again" else ComputerPolicy.OPEN_DESKTOP,
                         textAlign = TextAlign.Center,
                     )
+                }
+                if (failure == null) {
+                    ComputerPolicy.desktopBlockNote(status)?.let { note ->
+                        Text(
+                            text = note,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = secondaryTint,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
                 }
                 Text(
                     text = ComputerPolicy.VNC_NOTE,
                     style = MaterialTheme.typography.bodySmall,
                     color = secondaryTint,
                     textAlign = TextAlign.Center,
+                )
+            }
+        } else {
+            ComputerPolicy.previewOnlyNote(bot)?.let { note ->
+                HorizontalDivider()
+                Text(
+                    text = note,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = secondaryTint,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),
                 )
             }
         }
@@ -171,10 +212,11 @@ fun ComputerScreen(botId: String, onBack: () -> Unit) {
                                 // Minted per join, handed straight to the browser
                                 // and kept nowhere: no field, no saved state, no
                                 // log. The next join asks the harness again.
-                                failure = environment.openCloudDesktop(session.cloudDesktop(bot))
+                                val reason = environment.openCloudDesktop(session.cloudDesktop(bot))
+                                failure = reason?.let { ComputerPolicy.desktopOpenFailure(it) }
                             } catch (error: Throwable) {
                                 if (error is kotlinx.coroutines.CancellationException) throw error
-                                failure = error.message ?: "Could not open the cloud desktop."
+                                failure = ComputerPolicy.desktopFailure(error)
                             } finally {
                                 opening = false
                             }
@@ -190,15 +232,8 @@ fun ComputerScreen(botId: String, onBack: () -> Unit) {
 }
 
 @Composable
-private fun ComputerPlaceholder(preview: ComputerPreview) {
-    val (title, message) = when (preview) {
-        ComputerPreview.IDLE -> "Computer is idle" to "A preview appears while this bot is working."
-        ComputerPreview.CONNECTING -> "Connecting to the computer…" to "The preview will appear when the connection is ready."
-        ComputerPreview.WAITING -> "Waiting for a preview…" to "This bot is working. The first preview hasn’t arrived yet."
-        ComputerPreview.UNAVAILABLE -> "Preview unavailable" to "Check the connection to your computer."
-        ComputerPreview.INVALID_FRAME -> "Preview unavailable" to "This frame couldn’t be displayed. The next preview may load."
-        else -> return
-    }
+private fun ComputerPlaceholder(preview: ComputerPreview, status: Session.Status) {
+    val content = ComputerPolicy.placeholder(preview, status) ?: return
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
@@ -214,7 +249,10 @@ private fun ComputerPlaceholder(preview: ComputerPreview) {
                 tint = secondaryTint,
             )
         }
-        Text(title, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
-        Text(message, style = MaterialTheme.typography.bodyMedium, color = secondaryTint, textAlign = TextAlign.Center)
+        Text(content.title, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+        Text(content.message, style = MaterialTheme.typography.bodyMedium, color = secondaryTint, textAlign = TextAlign.Center)
+        content.nextStep?.let { step ->
+            Text(step, style = MaterialTheme.typography.bodySmall, color = secondaryTint, textAlign = TextAlign.Center)
+        }
     }
 }

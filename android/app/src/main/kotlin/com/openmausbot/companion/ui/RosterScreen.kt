@@ -2,7 +2,6 @@ package com.openmausbot.companion.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,7 +18,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -71,12 +69,14 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.openmausbot.companion.R
 import com.openmausbot.companion.core.Bot
 import com.openmausbot.companion.core.Chat
+import com.openmausbot.companion.core.ChatMode
 import com.openmausbot.companion.core.ChatSummary
 import com.openmausbot.companion.core.Room
 import com.openmausbot.companion.core.SearchHit
@@ -87,7 +87,6 @@ import com.openmausbot.companion.core.displayTitle
 import com.openmausbot.companion.core.forTask
 import com.openmausbot.companion.core.listStamp
 import com.openmausbot.companion.core.threadGroups
-import com.openmausbot.companion.storage.ListDensity
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -156,13 +155,11 @@ internal fun RosterScreen(
     // who turned activity off must not still read tool names here.
     val activityDetail by environment.chatPreferences.activityDetail.collectAsState()
     val showBotCards by environment.chatPreferences.showBotCards.collectAsState()
-    val listDensity by environment.chatPreferences.listDensity.collectAsState()
 
     var bar by rememberSaveable(stateSaver = RosterBarSaver) { mutableStateOf(RosterBar()) }
     var messageResults by remember { mutableStateOf<Pair<String, List<SearchHit>>?>(null) }
     var refreshing by remember { mutableStateOf(false) }
     var showingUpdates by remember { mutableStateOf(false) }
-    var showingHistory by remember { mutableStateOf(false) }
     var showingCreate by remember { mutableStateOf(false) }
     var showingNewGroup by remember { mutableStateOf(false) }
     var showingNewSection by remember { mutableStateOf(false) }
@@ -174,31 +171,28 @@ internal fun RosterScreen(
     val query = bar.query.trim()
     val connectionId = connection?.id
     val listState = rememberLazyListState()
-    val defaultAgendaBotId = remember(state.bots, session, connectionId) {
-        HomeUpcoming.defaultBot(state.bots, AgendaBotSelection.get(session))?.id
-    }
     val canLoadUpcoming = HomeUpcoming.canLoad(status, connectionId, bar.searchOpen)
-    var upcoming by remember(session, connectionId, defaultAgendaBotId) {
-        mutableStateOf(homeAgenda?.upcoming(defaultAgendaBotId))
+    var upcoming by remember(session, connectionId) {
+        mutableStateOf(homeAgenda?.upcoming())
     }
-    var upcomingLoaded by remember(session, connectionId, defaultAgendaBotId) {
+    var upcomingLoaded by remember(session, connectionId) {
         mutableStateOf(false)
     }
-    LaunchedEffect(session, connectionId, defaultAgendaBotId, canLoadUpcoming) {
-        if (!HomeUpcoming.active(session.status.value, connectionId) || defaultAgendaBotId == null) {
+    LaunchedEffect(session, connectionId, canLoadUpcoming) {
+        if (!HomeUpcoming.active(session.status.value, connectionId)) {
             upcoming = null
             upcomingLoaded = false
             return@LaunchedEffect
         }
         if (!canLoadUpcoming || upcomingLoaded) return@LaunchedEffect
-        val loaded = session.loadAgenda(defaultAgendaBotId)
+        val loaded = session.loadAgenda(null)
         val stillActive = session.connection.value?.id == connectionId &&
-            session.status.value == Session.Status.Live &&
-            HomeUpcoming.defaultBot(session.state.value.bots, AgendaBotSelection.get(session))?.id == defaultAgendaBotId
+            session.status.value == Session.Status.Live
         if (stillActive) {
-            homeAgenda?.store(defaultAgendaBotId, loaded)
+            val selection = AgendaSelectionStore.get(session)
+            homeAgenda?.store(loaded, selection = selection)
             if (!listState.canScrollBackward && !listState.isScrollInProgress) listState.requestScrollToItem(0)
-            upcoming = loaded?.let { HomeUpcoming.next(it) }
+            upcoming = loaded?.let { HomeUpcoming.next(it, selection = selection) }
             upcomingLoaded = true
         }
     }
@@ -267,16 +261,27 @@ internal fun RosterScreen(
 
     val entry: @Composable (ChatSummary, Boolean) -> Unit = { summary, compact ->
         val bot = (summary.chat as? Chat.BotChat)?.bot
-        val expanded = bot != null && bot.id in expandedBots
-        val hasMultipleThreads = remember(bot, state.queuedThreadIds) {
-            bot?.threadGroups(queuedThreadIds = state.queuedThreadIds)?.sumOf { it.tasks.size }?.let { it > 1 } == true
-        }
-        val toggleThreads: (() -> Unit)? = if (bot != null && query.isBlank() && (hasMultipleThreads || expanded)) {
-            {
-                haptics.play(HapticCue.SELECT)
-                expandedBots = if (expanded) expandedBots - bot.id else expandedBots + bot.id
+        val chatMode = if (bot == null) {
+            ChatMode.MAIN
+        } else {
+            val modeFlow = remember(environment.chatPreferences, connectionId, bot.id) {
+                environment.chatPreferences.chatModeFlow(connectionId, bot.id)
             }
-        } else null
+            modeFlow.collectAsState().value
+        }
+        val multipleThreads = chatMode == ChatMode.MULTIPLE
+        val expanded = multipleThreads && bot != null && bot.id in expandedBots
+        val hasMultipleThreads = remember(bot, state.queuedThreadIds, multipleThreads) {
+            multipleThreads && bot?.threadGroups(queuedThreadIds = state.queuedThreadIds)
+                ?.sumOf { it.tasks.size }?.let { it > 1 } == true
+        }
+        val toggleThreads: (() -> Unit)? =
+            if (bot != null && multipleThreads && query.isBlank() && (hasMultipleThreads || expanded)) {
+                {
+                    haptics.play(HapticCue.SELECT)
+                    expandedBots = if (expanded) expandedBots - bot.id else expandedBots + bot.id
+                }
+            } else null
         val waitingHere = summary.id in waiting ||
             (summary.chat is Chat.BotChat && summary.chat.id in attentionBots)
         Column {
@@ -285,7 +290,6 @@ internal fun RosterScreen(
                 face = faces[summary.id] ?: MausState.IDLE,
                 waiting = waitingHere,
                 compact = compact,
-                density = listDensity,
                 draft = environment.chatDrafts.get(summary.chat.threadId)?.text?.trim()?.takeIf { it.isNotEmpty() },
                 onToggleThreads = if (expanded) null else toggleThreads,
                 onClick = {
@@ -294,7 +298,7 @@ internal fun RosterScreen(
                     )
                 },
             )
-            if (bot != null && (query.isNotBlank() || expanded)) {
+            if (bot != null && (query.isNotBlank() || (multipleThreads && expanded))) {
                 BotThreadTree(
                     bot = bot,
                     queuedThreadIds = state.queuedThreadIds,
@@ -303,6 +307,7 @@ internal fun RosterScreen(
                     collapsedFolders = collapsedFolders,
                     creating = bot.id in creatingThreads,
                     onToggle = { toggleThreads?.invoke() },
+                    hideExpandControls = !multipleThreads,
                     onToggleFolder = { key ->
                         haptics.play(HapticCue.SELECT)
                         collapsedFolders = if (key in collapsedFolders) collapsedFolders - key else collapsedFolders + key
@@ -349,14 +354,38 @@ internal fun RosterScreen(
                 HomeAppBar(
                     needsYou = needsYou,
                     onSearch = {
+                        showingCreate = false
                         haptics.play(TactileAction.OPEN_SEARCH)
                         bar = bar.openSearch()
                     },
                     onOpenUpdates = {
+                        showingCreate = false
                         haptics.play(TactileAction.OPEN_UPDATES)
                         showingUpdates = true
                     },
-                    onSettings = { navigator.push(Destination.Settings) },
+                    onSettings = {
+                        showingCreate = false
+                        navigator.push(Destination.Settings)
+                    },
+                    createExpanded = showingCreate,
+                    onCreateClick = { showingCreate = true },
+                    onCreateMenuChange = { showingCreate = it },
+                    canCreateBot = !botCreation.pending,
+                    canCreateSection = canCreateSection,
+                    onCreateBot = {
+                        showingCreate = false
+                        createBot()
+                    },
+                    onCreateGroup = {
+                        showingCreate = false
+                        haptics.play(TactileAction.START_NEW_GROUP)
+                        showingNewGroup = true
+                    },
+                    onCreateSection = {
+                        showingCreate = false
+                        haptics.play(TactileAction.START_NEW_SECTION)
+                        showingNewSection = true
+                    },
                 )
             }
             RosterConnectionIssue(status)
@@ -498,10 +527,10 @@ internal fun RosterScreen(
                             .distinctBy { it.id }
                         if (unsectioned.isNotEmpty()) {
                             item(key = "chats-label") {
-                                HomeSectionHeader(
-                                    title = "Chats",
+                                HomeSectionLabel(
+                                    "Chats",
                                     icon = R.drawable.ic_home_chat,
-                                    onOpenHistory = { showingHistory = true },
+                                    modifier = Modifier.padding(start = StudioGutter, end = StudioGutter, top = 4.dp, bottom = 4.dp),
                                 )
                             }
                             if (showBotCards) {
@@ -593,36 +622,6 @@ internal fun RosterScreen(
                     onHome = {},
                     onTasks = { navigator.push(Destination.Tasks) },
                     modifier = Modifier.align(Alignment.CenterHorizontally),
-                    createExpanded = showingCreate,
-                    onCreateClick = { showingCreate = true },
-                    onCreateMenuChange = { showingCreate = it },
-                    createMenu = {
-                        DropdownMenuItem(
-                            text = { Text("New bot") },
-                            enabled = !botCreation.pending,
-                            onClick = {
-                                showingCreate = false
-                                createBot()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("New group") },
-                            onClick = {
-                                showingCreate = false
-                                haptics.play(TactileAction.START_NEW_GROUP)
-                                showingNewGroup = true
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("New section") },
-                            enabled = canCreateSection,
-                            onClick = {
-                                showingCreate = false
-                                haptics.play(TactileAction.START_NEW_SECTION)
-                                showingNewSection = true
-                            },
-                        )
-                    },
                 )
             }
         }
@@ -635,16 +634,6 @@ internal fun RosterScreen(
                 navigator.openDestination(chat)
             },
             onDismiss = { showingUpdates = false },
-        )
-    }
-
-    if (showingHistory) {
-        HistorySheet(
-            onOpen = { chat ->
-                showingHistory = false
-                navigator.openDestination(chat)
-            },
-            onDismiss = { showingHistory = false },
         )
     }
 
@@ -691,6 +680,14 @@ private fun HomeAppBar(
     onSearch: () -> Unit,
     onOpenUpdates: () -> Unit,
     onSettings: () -> Unit,
+    createExpanded: Boolean,
+    onCreateClick: () -> Unit,
+    onCreateMenuChange: (Boolean) -> Unit,
+    canCreateBot: Boolean,
+    canCreateSection: Boolean,
+    onCreateBot: () -> Unit,
+    onCreateGroup: () -> Unit,
+    onCreateSection: () -> Unit,
 ) {
     val palette = studioPalette()
     Row(
@@ -738,6 +735,32 @@ private fun HomeAppBar(
             contentDescription = "Settings",
             onClick = onSettings,
         )
+        Box {
+            HomeBarIcon(
+                icon = R.drawable.ic_home_plus,
+                contentDescription = "Create",
+                onClick = onCreateClick,
+            )
+            CompanionDropdownMenu(
+                expanded = createExpanded,
+                onDismissRequest = { onCreateMenuChange(false) },
+            ) {
+                DropdownMenuItem(
+                    text = { Text("New bot") },
+                    enabled = canCreateBot,
+                    onClick = onCreateBot,
+                )
+                DropdownMenuItem(
+                    text = { Text("New group") },
+                    onClick = onCreateGroup,
+                )
+                DropdownMenuItem(
+                    text = { Text("New section") },
+                    enabled = canCreateSection,
+                    onClick = onCreateSection,
+                )
+            }
+        }
     }
 }
 
@@ -853,43 +876,6 @@ private fun HomeSearchField(
                     modifier = Modifier.size(18.dp),
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun HomeSectionHeader(
-    title: String,
-    icon: Int,
-    onOpenHistory: () -> Unit,
-) {
-    val palette = studioPalette()
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = StudioGutter, end = 4.dp)
-            .height(22.dp),
-    ) {
-        HomeSectionLabel(
-            title,
-            icon = icon,
-            modifier = Modifier.align(Alignment.TopStart),
-        )
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .requiredSize(48.dp)
-                .clip(CircleShape)
-                .clickable(role = Role.Button, onClick = onOpenHistory)
-                .semantics { contentDescription = "History" },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_home_history),
-                contentDescription = null,
-                tint = palette.sub,
-                modifier = Modifier.size(18.dp),
-            )
         }
     }
 }
@@ -1076,51 +1062,52 @@ private fun BotGridCard(
 ) {
     val palette = studioPalette()
     val shape = RoundedCornerShape(20.dp)
-    Row(
+    val status = when {
+        waiting -> "Needs you"
+        chat.busy -> "Working"
+        else -> null
+    }
+    Column(
         modifier = modifier
-            .heightIn(min = 70.dp)
+            .heightIn(min = 116.dp)
             .clip(shape)
-            .background(palette.surface)
-            .border(1.dp, palette.line, shape)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(horizontal = 6.dp, vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(42.dp)
-                .background(palette.wash, RoundedCornerShape(14.dp)),
-            contentAlignment = Alignment.Center,
-        ) {
-            ChatAvatar(chat, size = 34.dp, state = face, animated = chat.busy)
+        Box {
+            ChatAvatar(chat, size = 68.dp, state = face, animated = chat.busy)
             if (chat.unread) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .size(11.dp)
-                        .background(palette.surface, CircleShape)
+                        .size(13.dp)
+                        .background(palette.canvas, CircleShape)
                         .padding(2.dp)
                         .background(palette.homeFocus(), CircleShape)
                         .semantics { contentDescription = "Unread" },
                 )
             }
         }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
             Text(
                 text = chat.name,
                 color = palette.ink,
                 fontSize = 15.sp,
                 lineHeight = 20.sp,
                 fontWeight = if (chat.unread) FontWeight.SemiBold else FontWeight.Medium,
+                letterSpacing = (-0.3).sp,
+                textAlign = TextAlign.Center,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
+                softWrap = true,
+                modifier = Modifier.fillMaxWidth(),
             )
-            val status = when {
-                waiting -> "Needs you"
-                chat.busy -> "Working"
-                else -> null
-            }
             if (status != null) {
                 Text(
                     text = status,
@@ -1129,6 +1116,8 @@ private fun BotGridCard(
                     lineHeight = 16.sp,
                     fontWeight = if (waiting) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
@@ -1173,7 +1162,6 @@ private fun RosterChatRow(
     face: MausState,
     waiting: Boolean,
     compact: Boolean,
-    density: ListDensity,
     draft: String?,
     onToggleThreads: (() -> Unit)?,
     onClick: () -> Unit,
@@ -1191,37 +1179,16 @@ private fun RosterChatRow(
         } else 0.0
     }
     val time = RosterLayout.rowStamp(stampAt, now, locale = Locale.getDefault())
-    val quiet = compact || density == ListDensity.COMPACT
-    val spacious = !quiet && density == ListDensity.COMFORTABLE
-    val rowHeight = when {
-        quiet -> 62.dp
-        spacious -> 78.dp
-        else -> 72.dp
-    }
+    val quiet = compact
+    val rowHeight = if (quiet) 62.dp else 78.dp
     val avatarSize = if (quiet) 38.dp else 46.dp
-    val verticalPadding = when {
-        quiet -> 8.dp
-        spacious -> 12.dp
-        else -> 8.dp
-    }
+    val verticalPadding = if (quiet) 8.dp else 12.dp
     val rowSpacing = if (quiet) 12.dp else 13.dp
-    val textSpacing = when {
-        quiet -> 2.dp
-        spacious -> 4.dp
-        else -> 3.dp
-    }
+    val textSpacing = if (quiet) 2.dp else 4.dp
     val titleSize = if (quiet) 15.sp else 16.sp
     val titleLine = if (quiet) 20.sp else 22.sp
-    val previewSize = when {
-        quiet -> 13.sp
-        spacious -> 14.sp
-        else -> 13.sp
-    }
-    val previewLine = when {
-        quiet -> 18.sp
-        spacious -> 20.sp
-        else -> 19.sp
-    }
+    val previewSize = if (quiet) 13.sp else 14.sp
+    val previewLine = if (quiet) 18.sp else 20.sp
     val hasTrailingLine = preview.isNotBlank() || waiting || chat.busy || chat.unread
     Row(
         modifier = Modifier

@@ -1,10 +1,13 @@
 package com.openmausbot.companion.ui
 
+import com.openmausbot.companion.core.AgendaCalendar
 import com.openmausbot.companion.core.AgendaEvent
 import com.openmausbot.companion.core.AgendaEventInput
+import com.openmausbot.companion.core.AgendaResponse
 import com.openmausbot.companion.core.AgendaSourceState
 import com.openmausbot.companion.core.AgendaSourceStatus
 import com.openmausbot.companion.core.AgendaTask
+import com.openmausbot.companion.core.AgendaTaskList
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
@@ -27,14 +30,23 @@ object AgendaRules {
     const val NO_EVENTS_TITLE: String = "No events"
     const val NO_EVENTS_DESCRIPTION: String = "Nothing is scheduled for this day."
     const val NO_TASKS_TITLE: String = "No tasks"
-    const val NO_TASKS_DESCRIPTION: String = "Nothing due in all lists."
-    const val ALL_LISTS_LABEL: String = "All lists"
+    const val NO_TASKS_DESCRIPTION: String = "Nothing due today."
+    const val NO_CALENDARS_TITLE: String = "No calendars"
+    const val NO_CALENDARS_DESCRIPTION: String = "No calendars are available to show."
+    const val NO_CALENDARS_SELECTED_TITLE: String = "No calendars selected"
+    const val NO_CALENDARS_SELECTED_DESCRIPTION: String = "Choose calendars to see events here."
+    const val NO_TASK_LISTS_TITLE: String = "No task lists"
+    const val NO_TASK_LISTS_DESCRIPTION: String = "No task lists are available to show."
+    const val NO_TASK_LISTS_SELECTED_TITLE: String = "No task lists selected"
+    const val NO_TASK_LISTS_SELECTED_DESCRIPTION: String = "Choose task lists to see tasks here."
+    const val READ_ONLY_LABEL: String = "Read-only"
+    const val SHEET_TITLE: String = "Calendars and lists"
+    const val SHEET_MAX_HEIGHT_FRACTION: Float = 0.72f
     const val TIME_ZONE_NOTE_PREFIX: String = "Times use "
     const val READ_ONLY_FOOTER: String =
-        "Change this bot's connected-app access on the computer to make changes from here."
+        "Change access on the connected computer to make changes from here."
     const val CONNECTED_APPS_ACTION: String = "Connected Apps"
     const val RETRY: String = "Retry"
-    const val TRUNCATED_NOTICE: String = "Some items were not shown because there were too many to load."
 
     fun zoneId(name: String?): ZoneId = runCatching { ZoneId.of(name ?: "UTC") }.getOrDefault(ZoneOffset.UTC)
 
@@ -111,12 +123,17 @@ object AgendaRules {
             ?: event.endMs.takeIf { it > 0.0 }?.let { Instant.ofEpochMilli(it.toLong()) }
 
     /** All-day events use their local date strings; timed events overlap the server's day. */
-    fun eventsForDay(events: List<AgendaEvent>, date: String, serverTimeZone: String): List<AgendaEvent> {
+    fun eventsForDay(
+        events: List<AgendaEvent>,
+        date: String,
+        serverTimeZone: String,
+        hiddenCalendarIds: Set<String> = emptySet(),
+    ): List<AgendaEvent> {
         val day = parseDate(date) ?: return emptyList()
         val zone = zoneId(serverTimeZone)
         val dayStart = day.atStartOfDay(zone).toInstant()
         val dayEnd = day.plusDays(1).atStartOfDay(zone).toInstant()
-        return events.filter { event ->
+        return visibleEvents(events, hiddenCalendarIds).filter { event ->
             if (event.allDay) {
                 val start = parseDate(event.start) ?: return@filter false
                 val endExclusive = parseDate(event.end) ?: start.plusDays(1)
@@ -201,6 +218,49 @@ object AgendaRules {
         return "${eventDateText(event, serverTimeZone, locale)} · ${timeRangeText(event, serverTimeZone, locale)}"
     }
 
+    fun eventDetailWhen(
+        event: AgendaEvent,
+        serverTimeZone: String,
+        locale: Locale = Locale.getDefault(),
+    ): String {
+        val date = eventDateText(event, serverTimeZone, locale)
+        if (event.allDay) return "$ALL_DAY · $date"
+        val time = plannerEventTime(event, serverTimeZone)
+        val range = time.end?.let { "${time.start} – $it" } ?: time.start
+        return "$date · $range"
+    }
+
+    fun eventLocation(event: AgendaEvent): String? =
+        event.location?.trim()?.takeIf { it.isNotEmpty() }
+
+    fun eventCalendarLabel(event: AgendaEvent): String? {
+        val name = event.calendarName?.trim().orEmpty()
+        if (name.isEmpty() || calendarAccountAddress.containsMatchIn(name)) return null
+        return name
+    }
+
+    private val calendarAccountAddress = Regex("[^\\s@]+@[^\\s@]+\\.[^\\s@]+")
+    private val parentheticalEmail = Regex("\\s*\\([^)]*@[^)]*\\)")
+
+    fun cleanDisplayName(raw: String?, fallback: String): String {
+        val text = raw?.trim().orEmpty()
+        if (text.isEmpty()) return fallback
+        val withoutEmailNote = text.replace(parentheticalEmail, "").trim().ifEmpty { text }
+        return if (calendarAccountAddress.containsMatchIn(withoutEmailNote)) fallback else withoutEmailNote
+    }
+
+    fun calendarDisplayName(calendar: AgendaCalendar): String =
+        cleanDisplayName(calendar.name, if (calendar.primary) "Primary" else "Calendar")
+
+    fun taskListDisplayName(taskList: AgendaTaskList): String =
+        cleanDisplayName(taskList.title, "Tasks")
+
+    fun visibleEvents(events: List<AgendaEvent>, hiddenCalendarIds: Set<String>): List<AgendaEvent> =
+        if (hiddenCalendarIds.isEmpty()) events else events.filter { it.calendarId !in hiddenCalendarIds }
+
+    fun visibleTasks(tasks: List<AgendaTask>, hiddenTaskListIds: Set<String>): List<AgendaTask> =
+        if (hiddenTaskListIds.isEmpty()) tasks else tasks.filter { it.listId !in hiddenTaskListIds }
+
     private val CLOCK = Regex("([01]\\d|2[0-3]):[0-5]\\d")
 
     fun eventEditDate(event: AgendaEvent, serverTimeZone: String): String {
@@ -283,17 +343,19 @@ object AgendaRules {
         listName: String?,
         locale: Locale = Locale.getDefault(),
     ): String {
-        val list = listName?.trim().orEmpty().ifEmpty { "Tasks" }
+        val list = cleanDisplayName(listName, "Tasks")
         if (scope == AgendaTaskScope.BY_DATE) return list
         val due = taskDate(task)?.let(::parseDate)?.let { monthDay(it, locale) } ?: "No date"
         return "$list · $due"
     }
 
     fun emptyTasksDescription(scope: AgendaTaskScope, listLabel: String): String {
-        val list = listLabel.trim().ifEmpty { ALL_LISTS_LABEL }.lowercase(Locale.getDefault())
+        val list = cleanDisplayName(listLabel, "").lowercase(Locale.getDefault())
         return when (scope) {
-            AgendaTaskScope.BY_DATE -> "Nothing due in $list."
-            AgendaTaskScope.ALL_OPEN -> "No open tasks in $list."
+            AgendaTaskScope.BY_DATE ->
+                if (list.isEmpty()) NO_TASKS_DESCRIPTION else "Nothing due in $list."
+            AgendaTaskScope.ALL_OPEN ->
+                if (list.isEmpty()) "No open tasks." else "No open tasks in $list."
         }
     }
 
@@ -397,4 +459,11 @@ object AgendaRules {
         status.state == AgendaSourceState.NEEDS_CONNECTION ||
             status.state == AgendaSourceState.NOT_CONFIGURED ||
             status.state == AgendaSourceState.UNAVAILABLE
+
+    fun sourceReadable(status: AgendaSourceStatus): Boolean =
+        status.canRead &&
+            (status.state == AgendaSourceState.READY || status.state == AgendaSourceState.READ_ONLY)
+
+    fun sourceReadOnly(status: AgendaSourceStatus): Boolean =
+        status.state == AgendaSourceState.READ_ONLY
 }

@@ -34,9 +34,16 @@ object SettingsPolicy {
         "Removes the pairing from this phone only. To stop it reaching the computer at all, " +
             "remove the device in OpenMausBot → Settings → Phone."
 
-    const val NOT_HERE =
-        "API keys, pairing and the Local VM are managed on the computer. This phone is " +
-            "deliberately not allowed to change them."
+    const val DESKTOP_HELP_TITLE = "What do I manage on my computer?"
+
+    const val DESKTOP_HELP =
+        "On your computer, open OpenMausBot → Settings for:\n" +
+            "• Provider API keys and model setup\n" +
+            "• Webhook secrets and routine run location\n" +
+            "• Local VM and agent execution policy\n" +
+            "Pairing and the shared voice key can also be changed from this phone."
+
+    const val NOT_HERE = DESKTOP_HELP
 
     const val UNPAIR_CONFIRM_TITLE = "Unpair this phone?"
     const val UNPAIR_CONFIRM_MESSAGE = "You'll need a new pairing code to connect again."
