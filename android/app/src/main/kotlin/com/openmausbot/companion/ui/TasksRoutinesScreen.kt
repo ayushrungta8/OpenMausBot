@@ -94,10 +94,10 @@ import kotlinx.coroutines.sync.withLock
  * A bot's routines — the schedule and run-history half of
  * `ios/App/TasksRoutinesView.swift`, opened from Bot settings or Settings.
  *
- * A routine runs with fresh context and collects results in one thread, with no
- * cron syntax anywhere. Webhook management and the cancel/seen operations on a run
- * are not on the paired allowlist and have no control here — only the receipts a
- * webhook run leaves behind.
+ * A routine runs with fresh context and collects results in one thread. Cron
+ * schedules are summarized for display, not edited. Webhook management and the
+ * cancel/seen operations on a run are not on the paired allowlist and have no control
+ * here — only the receipts a webhook run leaves behind.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

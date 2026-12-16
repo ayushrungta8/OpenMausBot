@@ -83,6 +83,26 @@ class DecodingTest {
     }
 
     @Test
+    fun cronRoutineScheduleDecodesExpressionAndTimezone() {
+        val expressions = listOf(
+            "0 8,10,12,14,16,18,20,22 * * *",
+            "0 11 * * *",
+            "30 20 * * *",
+            "0,30 9-21 * * *",
+            "0 8,14,20 * * *",
+        )
+        expressions.forEach { expression ->
+            val schedule = CompanionJson.decodeFromString<RoutineSchedule>(
+                """{"type":"cron","expression":"$expression","timeZone":"Asia/Kolkata"}""",
+            )
+
+            assertEquals(RoutineSchedule.Kind.CRON, schedule.type)
+            assertEquals(expression, schedule.expression)
+            assertEquals("Asia/Kolkata", schedule.timeZone)
+        }
+    }
+
+    @Test
     fun routineTimeoutIsOptionalForOlderDesktopPayloads() {
         val base = """{
             "id":"routine-1","name":"Brief","prompt":"Summarize","botId":"bot-1",
