@@ -27,11 +27,12 @@ class TranscriptOpeningTest {
     @Test
     fun `first layout ends at the latest marker for loaded chats and late history`() {
         val chat = mutableStateOf("cached" to 40)
+        val followEnd = mutableStateOf(true)
         val firstLayouts = mutableMapOf<Pair<String, Int>, Int?>()
         lateinit var state: LazyListState
         compose.setContent {
             val current = chat.value
-            val list = rememberTranscriptListState(current.first, current.second)
+            val list = rememberTranscriptListState(current.first, current.second, followEnd.value)
             state = list
             LazyColumn(
                 state = list,
@@ -45,6 +46,10 @@ class TranscriptOpeningTest {
         }
         compose.runOnIdle {
             assertEquals(40, firstLayouts[chat.value])
+            chat.value = "cached" to 44
+        }
+        compose.runOnIdle {
+            assertEquals(44, firstLayouts[chat.value])
             chat.value = "next" to 70
         }
         compose.runOnIdle {
@@ -57,6 +62,7 @@ class TranscriptOpeningTest {
         }
         val loaded = compose.runOnIdle {
             assertEquals(24, firstLayouts[chat.value])
+            followEnd.value = false
             state.requestScrollToItem(4)
             state
         }
