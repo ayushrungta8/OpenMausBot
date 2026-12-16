@@ -258,7 +258,7 @@ class DesignScreenshotsTest {
         chatTitle.assertIsDisplayed()
         compose.onNodeWithText("Can you prepare the launch notes for tomorrow?").assertIsDisplayed()
         compose.onNodeWithText("Android screenshots still need a final pass.", substring = true).assertIsDisplayed()
-        compose.onNodeWithContentDescription("Computer").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Start call").assertIsDisplayed()
         compose.onNode(hasSetTextAction()).assertIsDisplayed()
         val reply = compose.onNodeWithText("Android screenshots still need a final pass.", substring = true)
             .fetchSemanticsNode().boundsInRoot
@@ -315,29 +315,16 @@ class DesignScreenshotsTest {
         val ryan = ryanBot().copy(messages = null)
         val scout = fixtureBot(id = SCOUT_ID, name = "Scout", title = "Research", color = "green")
         mount(Fleet(listOf(ryan, scout), emptyList()), dark) {
-            Column(Modifier.fillMaxSize()) {
-                Box(Modifier.weight(1f)) {
-                    TasksAgendaScreen(
-                        onBack = null,
-                        onOpenConnectedApps = {},
-                    )
-                }
-                WorkspaceTabs(
-                    tasksSelected = true,
-                    onHome = {},
-                    onTasks = {},
-                    modifier = Modifier.align(Alignment.CenterHorizontally),
-                )
-            }
+            TasksAgendaScreen(onBack = null, onHome = {})
         }
 
         waitForText("Holiday")
         waitForText("Evening review")
-        waitForText("Times use $SERVER_ZONE")
+        waitForText("Los Angeles")
         compose.onNodeWithContentDescription("Choose date").assertIsDisplayed()
         compose.onNodeWithText("Holiday").assertIsDisplayed()
         compose.onNodeWithText("Evening review").assertIsDisplayed()
-        compose.onNodeWithText("Times use $SERVER_ZONE").assertIsDisplayed()
+        compose.onNodeWithText("Los Angeles").assertIsDisplayed()
         compose.onNodeWithText("Bot: ${ryan.name}").assertIsDisplayed()
         assertTrue(compose.onAllNodesWithText("Tasks").fetchSemanticsNodes().isNotEmpty())
         assertWithinScreen(compose.onNodeWithText("Holiday").fetchSemanticsNode(), "Holiday event")
@@ -362,15 +349,15 @@ class DesignScreenshotsTest {
             )
         }
 
-        waitForText("${ryan.name} routines")
+        waitForText("Routines")
         waitForText("Daily schedule")
         waitForText("Daily block 1")
-        compose.onNodeWithText("${ryan.name} routines").assertIsDisplayed()
-        compose.onNodeWithText("Bot settings · Schedules and run history").assertIsDisplayed()
+        compose.onNodeWithText("Routines").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Bot scope: ${ryan.name},", substring = true).assertIsDisplayed()
         compose.onNodeWithText("Daily schedule").assertIsDisplayed()
         compose.onNodeWithText("Daily block 1").assertIsDisplayed()
         compose.onNodeWithText("Other bot routine").assertDoesNotExist()
-        assertWithinScreen(compose.onNodeWithText("${ryan.name} routines").fetchSemanticsNode(), "Routines title")
+        assertWithinScreen(compose.onNodeWithText("Routines").fetchSemanticsNode(), "Routines title")
         assertWithinScreen(compose.onNodeWithText("Daily block 1").fetchSemanticsNode(), "First routine row")
 
         capturePair("routines", dark, expectOverlay = false)

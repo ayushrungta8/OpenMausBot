@@ -80,11 +80,13 @@ import com.openmausbot.companion.core.Bot
 import com.openmausbot.companion.core.BotProfilePatch
 import com.openmausbot.companion.core.ChatMode
 import com.openmausbot.companion.core.ConfigStatus
+import com.openmausbot.companion.core.ConversationRouting
 import com.openmausbot.companion.core.EngineUsageLimit
 import com.openmausbot.companion.core.Instance
 import com.openmausbot.companion.core.ModelSelection
 import com.openmausbot.companion.core.Voice
 import com.openmausbot.companion.core.VoiceProvider
+import com.openmausbot.companion.core.displayTitle
 import com.openmausbot.companion.core.forTask
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -94,7 +96,7 @@ import kotlinx.coroutines.withContext
 
 private enum class BotSettingsWrite { MODEL, PROFILE }
 
-private enum class BotSettingsPage { HOME, THREADS, MODEL, VOICE, PROFILE }
+private enum class BotSettingsPage { HOME, MODEL, VOICE, PROFILE }
 
 private data class BotSettingsFeedback(val text: String, val error: Boolean = false)
 
@@ -119,6 +121,7 @@ internal fun AgentProfileSheet(
     val environment = LocalCompanion.current
     val session = environment.session
     val state by session.state.collectAsState()
+    val palette = studioPalette()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val focus = LocalFocusManager.current
@@ -146,7 +149,7 @@ internal fun AgentProfileSheet(
     var modelFeedback by remember { mutableStateOf<BotSettingsFeedback?>(null) }
     var profileFeedback by remember { mutableStateOf<BotSettingsFeedback?>(null) }
     var pageName by rememberSaveable { mutableStateOf(BotSettingsPage.HOME.name) }
-    val page = BotSettingsPage.valueOf(pageName)
+    val page = BotSettingsPage.entries.firstOrNull { it.name == pageName } ?: BotSettingsPage.HOME
     val controlsEnabled = !busy && pendingWrite == null
     val profileDirty = form != ProfileRules.applyLoadedConfig(baseline, config)
 
@@ -164,8 +167,15 @@ internal fun AgentProfileSheet(
     }
     val chatMode by chatModeFlow.collectAsState()
     var usage by remember(connection) { mutableStateOf<List<EngineUsageLimit>>(emptyList()) }
+    var routineCount by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(connection) {
         usage = session.engineUsageLimits().orEmpty()
+        val loaded = session.loadRoutines()
+        if (loaded != null) {
+            routineCount = loaded.routines.count { routine ->
+                routine.botId == opened.id || routine.botIds?.contains(opened.id) == true
+            }
+        }
     }
     var savedModel by remember { mutableStateOf(opened.modelSelection) }
     var selectedInstanceId by rememberSaveable { mutableStateOf(opened.modelSelection.instanceId) }
@@ -175,14 +185,24 @@ internal fun AgentProfileSheet(
     val selectedInstance = instances.firstOrNull { it.instanceId == selectedInstanceId }
     val modelDraft = ModelSelection(selectedInstanceId, selectedModelId, selectedEffort.ifEmpty { null })
     val modelSubtitle = run {
-        val instance = selectedInstance
-        val modelId = selectedModelId
+        val modelId = savedModel.model.trim()
+        val instance = instances.firstOrNull { it.instanceId == savedModel.instanceId }
         when {
-            instance != null && modelId.isNotEmpty() && modelId != instance.models.defaultModel ->
-                instance.models.options.firstOrNull { it.id == modelId }?.label ?: modelId
-            else -> "Workspace default"
+            modelId.isEmpty() -> "Workspace default"
+            else -> instance?.models?.options?.firstOrNull { it.id == modelId }?.label
+                ?: modelId.substringAfterLast('/').ifEmpty { modelId }
         }
     }
+    val currentThreadTitle = run {
+        val threadId = opened.threadId
+        when {
+            ConversationRouting.isMainThread(current, threadId) -> "Main chat"
+            else -> current.tasks?.firstOrNull { it.threadId == threadId }?.displayTitle
+                ?: "Untitled thread"
+        }
+    }
+    val routinesSubtitle = routineCount?.let { "$it scheduled · Run history" }
+        ?: "Schedules and run history"
 
     fun liveBot(): Bot = session.state.value.bot(opened.id) ?: opened
 
@@ -297,13 +317,24 @@ internal fun AgentProfileSheet(
             StudioBackdrop {
                 when (page) {
                     BotSettingsPage.HOME -> {
-                        StudioHeader(title = "Bot settings", onBack = dismiss)
+                        StudioHeader(title = "Bot settings", onBack = dismiss) {
+                            if (onOpenThreads != null && chatMode == ChatMode.MAIN) {
+                                TouchTarget(onClick = onOpenThreads, enabled = pendingWrite == null, contentDescription = "Threads") {
+                                    Icon(
+                                        painterResource(R.drawable.ic_studio_threads),
+                                        contentDescription = null,
+                                        tint = palette.ink,
+                                        modifier = Modifier.size(21.dp),
+                                    )
+                                }
+                            }
+                        }
                         Column(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
                                 .verticalScroll(rememberScrollState())
-                                .padding(horizontal = 19.dp)
+                                .padding(horizontal = StudioGutter)
                                 .padding(bottom = 18.dp),
                         ) {
                             StudioProfileHero(
@@ -322,19 +353,43 @@ internal fun AgentProfileSheet(
                                     contentDescription = "${current.name} avatar",
                                 )
                             }
-                            StudioOptionRow(
-                                icon = R.drawable.ic_studio_threads,
-                                tone = StudioTone.VIOLET,
-                                title = "Threads",
-                                subtitle = "Switch conversations",
+                            SettingsStudioSegment(
+                                options = listOf("Main chat", "Multiple threads"),
+                                selectedIndex = if (chatMode == ChatMode.MULTIPLE) 1 else 0,
                                 enabled = pendingWrite == null,
-                                onClick = { pageName = BotSettingsPage.THREADS.name },
+                                onSelect = { index ->
+                                    val next = if (index == 0) ChatMode.MAIN else ChatMode.MULTIPLE
+                                    if (next != chatMode) {
+                                        environment.chatPreferences.setChatMode(connection?.id, opened.id, next)
+                                    }
+                                },
                             )
+                            Text(
+                                text = if (chatMode == ChatMode.MULTIPLE) {
+                                    "Resume your last thread with ${current.name}. Switching back keeps each thread and draft separate."
+                                } else {
+                                    "Open ${current.name} in the main chat. Search still finds your other conversations."
+                                },
+                                color = palette.sub,
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp,
+                                modifier = Modifier.padding(start = 5.dp, end = 5.dp, top = 10.dp, bottom = 10.dp),
+                            )
+                            if (onOpenThreads != null && chatMode == ChatMode.MULTIPLE) {
+                                StudioOptionRow(
+                                    icon = R.drawable.ic_studio_threads,
+                                    tone = StudioTone.VIOLET,
+                                    title = "Threads",
+                                    subtitle = currentThreadTitle,
+                                    enabled = pendingWrite == null,
+                                    onClick = onOpenThreads,
+                                )
+                            }
                             StudioOptionRow(
                                 icon = R.drawable.ic_studio_routines,
                                 tone = StudioTone.PINK,
                                 title = "Routines",
-                                subtitle = "Schedules and run history",
+                                subtitle = routinesSubtitle,
                                 enabled = pendingWrite == null,
                                 onClick = { onOpenRoutines(bot.id) },
                             )
@@ -369,58 +424,6 @@ internal fun AgentProfileSheet(
                                 enabled = pendingWrite == null,
                                 onClick = onShareTranscript,
                             )
-                        }
-                    }
-
-                    BotSettingsPage.THREADS -> {
-                        StudioHeader(
-                            title = "Threads",
-                            onBack = { if (pendingWrite == null) pageName = BotSettingsPage.HOME.name },
-                        )
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .verticalScroll(rememberScrollState())
-                                .padding(top = 16.dp, bottom = 24.dp),
-                            verticalArrangement = Arrangement.spacedBy(18.dp),
-                        ) {
-                            FormSection(header = "Conversation") {
-                                ChoicePicker(
-                                    label = "Chat mode",
-                                    choices = listOf(
-                                        VoiceChoice(
-                                            id = ChatMode.MAIN.wireValue,
-                                            label = "Main chat",
-                                            detail = "Open the main chat from Home",
-                                            enabled = true,
-                                        ),
-                                        VoiceChoice(
-                                            id = ChatMode.MULTIPLE.wireValue,
-                                            label = "Multiple threads",
-                                            detail = "Pick any thread from the chat header",
-                                            enabled = true,
-                                        ),
-                                    ),
-                                    selected = chatMode.wireValue,
-                                    enabled = pendingWrite == null,
-                                    markSelection = true,
-                                    onSelect = { wire ->
-                                        val next = ChatMode.fromWire(wire)
-                                        if (next != chatMode) {
-                                            environment.chatPreferences.setChatMode(connection?.id, opened.id, next)
-                                        }
-                                    },
-                                )
-                                if (onOpenThreads != null) {
-                                    ActionRow(
-                                        text = "Switch thread",
-                                        painter = R.drawable.ic_studio_threads,
-                                        enabled = pendingWrite == null,
-                                        onClick = onOpenThreads,
-                                    )
-                                }
-                            }
                         }
                     }
 

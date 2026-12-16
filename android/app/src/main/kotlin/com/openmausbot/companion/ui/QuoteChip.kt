@@ -1,6 +1,5 @@
 package com.openmausbot.companion.ui
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -14,7 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -30,16 +29,17 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.openmausbot.companion.R
 import com.openmausbot.companion.core.MessageQuote
 import com.openmausbot.companion.core.ResolvedQuote
 
@@ -77,10 +77,10 @@ internal fun QuoteChipContent(
 ) {
     val palette = studioPalette()
     val dark = palette.canvas.luminance() < 0.5f
-    val accent = palette.violet
+    val stripeColor = if (dark) Color(0xFFBC9DFF) else palette.violet
     val labelColor = palette.violet
     val available = resolved as? ResolvedQuote.Available
-    val surface = if (dark) lerp(palette.canvas, palette.lilac, 0.28f) else lerp(palette.canvas, palette.lilac, 0.90f)
+    val surface = if (dark) Color(0xFF201E29) else lerp(palette.canvas, palette.lilac, 0.90f)
     val background = if (available != null) surface else surface.copy(alpha = 0.72f)
     val shape = QuoteChipShape
     val base = modifier
@@ -91,7 +91,7 @@ internal fun QuoteChipContent(
             val stripe = 3.dp.toPx()
             val left = if (layoutDirection == LayoutDirection.Ltr) 0f else size.width - stripe
             drawRect(
-                color = if (available != null) accent else accent.copy(alpha = 0.55f),
+                color = if (available != null) stripeColor else stripeColor.copy(alpha = 0.55f),
                 topLeft = Offset(left, 0f),
                 size = Size(stripe, size.height),
             )
@@ -101,7 +101,7 @@ internal fun QuoteChipContent(
         resolved == null -> Column(
             modifier = base
                 .heightIn(min = 54.dp)
-                .padding(start = 11.dp, end = 11.dp, top = 9.dp, bottom = 11.dp)
+                .padding(start = 14.dp, end = 11.dp, top = 9.dp, bottom = 11.dp)
                 .semantics { contentDescription = "Loading quoted message" },
             verticalArrangement = Arrangement.spacedBy(7.dp),
         ) {
@@ -113,13 +113,14 @@ internal fun QuoteChipContent(
         available == null -> Box(
             modifier = base
                 .heightIn(min = 42.dp)
-                .padding(horizontal = 11.dp, vertical = 10.dp),
+                .padding(start = 14.dp, end = 11.dp, top = 10.dp, bottom = 10.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
             Text(
                 text = "Source unavailable",
                 color = secondaryTint,
-                fontSize = 13.sp,
+                fontSize = 14.sp,
+                lineHeight = 19.sp,
                 fontWeight = FontWeight.Medium,
             )
         }
@@ -136,7 +137,7 @@ internal fun QuoteChipContent(
                         },
                     )
                     .heightIn(min = MIN_TOUCH_TARGET)
-                    .padding(start = 11.dp, end = 11.dp, top = 9.dp, bottom = 11.dp),
+                    .padding(start = 14.dp, end = 11.dp, top = 9.dp, bottom = 11.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Row(
@@ -148,6 +149,7 @@ internal fun QuoteChipContent(
                         text = QuoteFormatting.kindLabel(available.kind) + " · " + QuoteFormatting.chipLabel(available),
                         color = labelColor,
                         fontSize = 12.sp,
+                        lineHeight = 17.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f),
                     )
@@ -158,7 +160,7 @@ internal fun QuoteChipContent(
                     color = palette.ink,
                     fontSize = 14.sp,
                     lineHeight = 20.sp,
-                    letterSpacing = (-0.3).sp,
+                    letterSpacing = (-0.35).sp,
                 )
             }
         }
@@ -178,15 +180,10 @@ private fun PlaceholderBar(width: androidx.compose.ui.unit.Dp, height: androidx.
 
 @Composable
 internal fun ArrowUpRight(color: Color) {
-    Canvas(modifier = Modifier.size(17.dp)) {
-        val stroke = 1.85.dp.toPx()
-        val inset = size.minDimension * 0.29f
-        val endInset = size.minDimension * 0.29f
-        val topRight = Offset(size.width - endInset, inset)
-        val bottomRight = Offset(size.width - endInset, size.height - endInset)
-        val bottomLeft = Offset(inset, size.height - endInset)
-        drawLine(color, Offset(inset, inset), topRight, stroke, cap = StrokeCap.Round)
-        drawLine(color, topRight, bottomRight, stroke, cap = StrokeCap.Round)
-        drawLine(color, bottomLeft, topRight, stroke, cap = StrokeCap.Round)
-    }
+    Icon(
+        painter = painterResource(R.drawable.ic_studio_arrow_up_right),
+        contentDescription = null,
+        tint = color,
+        modifier = Modifier.size(21.dp),
+    )
 }

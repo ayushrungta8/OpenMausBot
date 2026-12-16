@@ -1,6 +1,7 @@
 package com.openmausbot.companion.ui
 
 import androidx.compose.runtime.saveable.SaverScope
+import com.openmausbot.companion.R
 import com.openmausbot.companion.core.ConfigFlag
 import com.openmausbot.companion.core.ConfigStatus
 import com.openmausbot.companion.core.Instance
@@ -15,6 +16,7 @@ import java.time.LocalDate
 import java.time.Instant
 import java.time.LocalTime
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.util.Locale
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -917,6 +919,101 @@ class RoutineRulesTest {
         assertEquals(setOf(1, 2, 3, 4, 5), RoutineRules.DEFAULT_WEEKDAYS)
     }
 
+    @Test
+    fun `scope summary counts routines and enabled runs per day`() {
+        val routines = listOf(
+            routine(id = "a", schedule = RoutineSchedule.cron("0,30 9-21 * * *", "UTC")),
+            routine(id = "b", schedule = RoutineSchedule.cron("0 8,10,12,14,16,18,20,22 * * *", "UTC")),
+            routine(id = "c", schedule = RoutineSchedule.cron("0 8,14,20 * * *", "UTC")),
+            routine(id = "d", schedule = RoutineSchedule.cron("30 20 * * *", "UTC")),
+            routine(id = "paused", enabled = false, schedule = RoutineSchedule.daily("09:00", listOf(1))),
+        )
+
+        assertEquals(26, RoutineRules.runsPerDay(routines[0].schedule))
+        assertEquals(8, RoutineRules.runsPerDay(routines[1].schedule))
+        assertEquals(3, RoutineRules.runsPerDay(routines[2].schedule))
+        assertEquals(1, RoutineRules.runsPerDay(routines[3].schedule))
+        assertEquals(1, RoutineRules.runsPerDay(RoutineSchedule.daily("09:00", emptyList())))
+        assertEquals(96, RoutineRules.runsPerDay(RoutineSchedule.interval(15, 0L)))
+        assertEquals(0, RoutineRules.runsPerDay(RoutineSchedule.once(1_000.0)))
+        assertEquals(0, RoutineRules.runsPerDay(RoutineSchedule(RoutineSchedule.Kind.UNKNOWN)))
+        assertEquals(0, RoutineRules.runsPerDay(RoutineSchedule.cron("45 8 * * 3", "UTC")))
+        assertEquals("5 routines · 38 runs per day", routineScopeSummary(routines))
+        assertEquals(
+            "1 routine · 1 run per day",
+            routineScopeSummary(listOf(routine(id = "only", schedule = RoutineSchedule.daily("09:00", listOf(1))))),
+        )
+        assertEquals("0 routines · 0 runs per day", routineScopeSummary(emptyList()))
+    }
+
+    @Test
+    fun `zone caption uses the device zone city`() {
+        assertEquals("Bangkok", zoneCityLabel(ZoneId.of("Asia/Bangkok")))
+        assertEquals("New York", zoneCityLabel(ZoneId.of("America/New_York")))
+        assertEquals("UTC", zoneCityLabel(ZoneOffset.UTC))
+        assertEquals("UTC", zoneCityLabel(ZoneId.of("Etc/UTC")))
+    }
+
+    @Test
+    fun `history groups runs by day and formats time duration and status`() {
+        val today = LocalDate.of(2026, 12, 16)
+        val todayAt = Instant.parse("2026-12-16T08:00:00Z").toEpochMilli().toDouble()
+        val yesterdayAt = Instant.parse("2026-12-15T22:00:00Z").toEpochMilli().toDouble()
+        val todayRun = historyRun(
+            id = "today-run",
+            scheduledFor = todayAt,
+            startedAt = todayAt + 1_000.0,
+            finishedAt = todayAt + 59_000.0,
+        )
+        val yesterdayRun = historyRun(
+            id = "yesterday-run",
+            scheduledFor = yesterdayAt,
+            startedAt = yesterdayAt + 1_000.0,
+            finishedAt = yesterdayAt + 66_000.0,
+            manual = true,
+        )
+
+        val days = routineHistoryDays(listOf(yesterdayRun, todayRun), today, utc, en)
+
+        assertEquals(listOf("Today", "Tuesday, Dec 15"), days.map { it.label })
+        assertEquals(listOf("today-run"), days[0].runs.map { it.id })
+        assertEquals(listOf("yesterday-run"), days[1].runs.map { it.id })
+        assertEquals("08:00", routineRunTime(todayRun, utc, en))
+        assertEquals("22:00", routineRunTime(yesterdayRun, utc, en))
+        assertEquals("58s", routineRunDuration(todayRun))
+        assertEquals("1m 5s", routineRunDuration(yesterdayRun))
+        assertEquals("Completed · 58s", routineRunHistorySubtitle(todayRun, "Scout", false))
+        assertEquals("Completed · 1m 5s · Manual", routineRunHistorySubtitle(yesterdayRun, "Scout", false))
+        assertEquals("Scout · Completed · 1m 5s · Manual", routineRunHistorySubtitle(yesterdayRun, "Scout", true))
+        assertNull(routineRunDuration(historyRun("unfinished", todayAt)))
+        assertNull(routineRunDuration(historyRun("backwards", todayAt, startedAt = 5_000.0, finishedAt = 4_000.0)))
+        assertTrue(routineHistoryDays(emptyList(), today, utc, en).isEmpty())
+    }
+
+    @Test
+    fun `routine icons use semantic tones for voice messages mail and news`() {
+        assertEquals(
+            RoutineTileVisual(R.drawable.ic_studio_audio_lines, StudioTone.VIOLET),
+            routineTileVisual(routine(name = "Voice Inbox to Tasks and Calendar")),
+        )
+        assertEquals(
+            RoutineTileVisual(R.drawable.ic_home_chat, StudioTone.MINT),
+            routineTileVisual(routine(name = "Important WhatsApp messages")),
+        )
+        assertEquals(
+            RoutineTileVisual(R.drawable.ic_planner_mail, StudioTone.BLUE),
+            routineTileVisual(routine(name = "Email follow-ups and deadlines")),
+        )
+        assertEquals(
+            RoutineTileVisual(R.drawable.ic_planner_news, StudioTone.ORANGE),
+            routineTileVisual(routine(name = "Newsletter and promo cleanup")),
+        )
+        assertEquals(
+            RoutineTileVisual(R.drawable.ic_planner_warning, StudioTone.ORANGE),
+            routineTileVisual(routine(name = "Voice Inbox"), missingBot = true),
+        )
+    }
+
     /** An Activity recreation, as the saved state actually sees it. */
     private fun rotate(choice: AgentChoice): AgentChoice {
         val saved = with(AgentChoiceSaver) { SaverScope { true }.save(choice) }
@@ -935,13 +1032,14 @@ class RoutineRulesTest {
 
     private fun routine(
         id: String = "routine-1",
+        name: String = "Nightly",
         enabled: Boolean = true,
         runOn: String = "maus",
         nextRunAt: Double? = null,
         schedule: RoutineSchedule = RoutineSchedule.daily("09:00", listOf(1)),
     ) = Routine(
         id = id,
-        name = "Nightly",
+        name = name,
         prompt = "Do the thing",
         botId = "bot-1",
         runOn = runOn,
@@ -963,6 +1061,26 @@ class RoutineRulesTest {
         status = "completed",
         manual = false,
         createdAt = 0.0,
+    )
+
+    private fun historyRun(
+        id: String,
+        scheduledFor: Double,
+        startedAt: Double? = null,
+        finishedAt: Double? = null,
+        manual: Boolean = false,
+    ) = RoutineRun(
+        id = id,
+        routineId = "routine-1",
+        routineName = "Nightly",
+        botId = "bot-1",
+        runOn = "maus",
+        scheduledFor = scheduledFor,
+        status = "completed",
+        manual = manual,
+        startedAt = startedAt,
+        finishedAt = finishedAt,
+        createdAt = scheduledFor,
     )
 
     private fun instance(driverKind: String, state: String) = Instance(

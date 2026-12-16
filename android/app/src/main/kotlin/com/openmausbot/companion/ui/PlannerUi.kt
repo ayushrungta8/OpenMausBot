@@ -35,7 +35,7 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-internal val PlannerGutter: Dp = 19.dp
+internal val PlannerGutter: Dp = StudioGutter
 internal val PlannerFieldShape = RoundedCornerShape(16.dp)
 
 internal fun StudioPalette.plannerToneForeground(tone: StudioTone): Color = when (tone) {
@@ -171,10 +171,21 @@ internal fun plannerEventTime(event: AgendaEvent, serverTimeZone: String): Plann
     return PlannerEventTime(start, end)
 }
 
+private val EMAIL_ADDRESS = Regex("[^\\s@]+@[^\\s@]+\\.[^\\s@]+")
+
+internal fun plannerEventSubtitle(event: AgendaEvent): String {
+    val location = event.location?.trim().orEmpty()
+    if (location.isNotEmpty()) return location
+    val calendar = event.calendarName?.trim().orEmpty()
+    return calendar.takeIf { it.isNotEmpty() && !EMAIL_ADDRESS.containsMatchIn(it) } ?: "Google Calendar"
+}
+
 internal fun plannerEventIcon(event: AgendaEvent): Int {
-    val terms = listOfNotNull(event.title, event.location, event.calendarName)
+    val terms = listOfNotNull(event.title, event.location, event.calendarName?.takeUnless { "@" in it })
         .joinToString(" ")
         .lowercase(Locale.ROOT)
+        .split(Regex("[^a-z]+"))
+        .toSet()
     return when {
         listOf(
             "meet", "zoom", "call", "video", "standup", "meeting", "webex", "teams", "huddle", "interview",

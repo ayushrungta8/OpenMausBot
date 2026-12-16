@@ -1,10 +1,13 @@
 package com.openmausbot.companion.ui
 
 import androidx.activity.ComponentActivity
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -12,6 +15,8 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -138,7 +143,8 @@ class TasksAgendaScreenTest {
         waitForText("Holiday")
 
         assertTrue(compose.onAllNodesWithText("Tasks").fetchSemanticsNodes().isNotEmpty())
-        compose.onNodeWithText("Times use $serverZone").assertIsDisplayed()
+        compose.onNodeWithText("Los Angeles").assertIsDisplayed()
+        compose.onAllNodesWithText("Times use $serverZone").assertCountEquals(0)
         compose.onNodeWithText("Holiday").assertIsDisplayed()
         compose.onNodeWithText("All day").assertIsDisplayed()
         compose.onNodeWithText("Evening review").assertIsDisplayed()
@@ -168,14 +174,13 @@ class TasksAgendaScreenTest {
         compose.onNodeWithContentDescription("Previous week").performClick()
         waitForText("Holiday")
 
-        scrollToNode(hasText("3 pending"))
-        compose.onNodeWithText("3 pending").assertIsDisplayed()
+        scrollToNode(hasText("2 left"))
+        compose.onNodeWithText("2 left").assertIsDisplayed()
         scrollToNode(hasContentDescription("Complete Send report"))
         compose.onNodeWithContentDescription("Complete Send report").assertIsDisplayed()
         scrollToNode(hasContentDescription("Reopen Book flight"))
         compose.onNodeWithContentDescription("Reopen Book flight").assertIsDisplayed()
-        scrollToNode(hasText("Inbox sweep"))
-        compose.onNodeWithText("Inbox sweep").assertIsDisplayed()
+        compose.onAllNodesWithText("Inbox sweep").assertCountEquals(0)
         assertTrue(requests.any { it.path?.contains("/agenda") == true && it.path?.contains("from=") == true })
     }
 
@@ -314,10 +319,11 @@ class TasksAgendaScreenTest {
 
         scrollToNode(hasText("Google Tasks is read-only"))
         compose.onNodeWithText("Google Tasks is read-only").assertIsDisplayed()
-        scrollToNode(hasText("All task lists"))
-        compose.onNodeWithText("All task lists").assertIsDisplayed()
+        scrollToNode(hasText("All lists"))
+        compose.onNodeWithText("All lists").assertIsDisplayed()
         scrollToNode(hasText("Send report"))
         compose.onNodeWithText("Send report").assertIsDisplayed()
+        compose.onAllNodesWithText("Before noon").assertCountEquals(0)
         compose.onAllNodesWithText("Add task").assertCountEquals(0)
         compose.onAllNodesWithContentDescription("Complete Send report").assertCountEquals(0)
         compose.onAllNodesWithContentDescription("Reopen Book flight").assertCountEquals(0)
@@ -457,8 +463,8 @@ class TasksAgendaScreenTest {
         waitForText("Google Calendar")
         compose.onNodeWithText("Holiday").assertIsDisplayed()
 
-        scrollToNode(hasText("All task lists"))
-        compose.onNodeWithText("All task lists").performClick()
+        scrollToNode(hasText("All lists"))
+        compose.onNodeWithText("All lists").performClick()
         compose.waitUntil(5_000) {
             compose.onAllNodesWithText("Work").fetchSemanticsNodes().isNotEmpty()
         }
@@ -466,13 +472,13 @@ class TasksAgendaScreenTest {
             hasText("Work") and SemanticsMatcher.keyNotDefined(SemanticsProperties.Role),
         ).performClick()
         waitForText("Design review")
-        compose.onNodeWithText("1 pending").assertIsDisplayed()
+        compose.onNodeWithText("1 left").assertIsDisplayed()
         compose.onAllNodesWithText("Send report").assertCountEquals(0)
         compose.onAllNodesWithText("Inbox sweep").assertCountEquals(0)
     }
 
     @Test
-    fun `empty agenda shows empty calendar and tasks with zero pending`() {
+    fun `empty agenda shows empty calendar and tasks with no count`() {
         agenda = { from, to ->
             baseAgenda(from, to).copy(
                 calendars = emptyList(),
@@ -486,7 +492,8 @@ class TasksAgendaScreenTest {
         compose.onNodeWithText(AgendaRules.NO_EVENTS_DESCRIPTION).assertIsDisplayed()
         scrollToNode(hasText("No tasks"))
         compose.onNodeWithText(AgendaRules.NO_TASKS_DESCRIPTION).assertIsDisplayed()
-        compose.onNodeWithText("0 pending").assertIsDisplayed()
+        compose.onAllNodesWithText("All done").assertCountEquals(0)
+        compose.onAllNodesWithText("0 left").assertCountEquals(0)
     }
 
     @Test
@@ -526,10 +533,10 @@ class TasksAgendaScreenTest {
 
         compose.onNodeWithText("Retry").performClick()
         waitForNode(hasContentDescription("Reopen Send report"))
-        compose.onNodeWithText("0 pending").assertIsDisplayed()
+        compose.onNodeWithText("All done").assertIsDisplayed()
         compose.onNodeWithContentDescription("Reopen Send report").performClick()
         waitForNode(hasContentDescription("Complete Send report"))
-        compose.onNodeWithText("1 pending").assertIsDisplayed()
+        compose.onNodeWithText("1 left").assertIsDisplayed()
 
         val bodies = requests.filter {
             it.method == "PATCH" && it.path == "/api/bots/bot-1/agenda/tasks/t-1"
@@ -560,10 +567,12 @@ class TasksAgendaScreenTest {
         mount()
         waitForText("Google Tasks")
         scrollToNode(hasText("Send report"))
+        compose.onNodeWithText("Send report").assertIsDisplayed()
+        compose.onAllNodesWithText("Before noon").assertCountEquals(0)
         compose.onNodeWithText("Send report").performClick()
         waitForText("Task details")
         compose.onNodeWithText("Before noon").assertIsDisplayed()
-        compose.onNodeWithText("My Tasks").assertIsDisplayed()
+        compose.onNode(hasText("My Tasks") and hasAnyAncestor(isDialog())).assertIsDisplayed()
         compose.onNodeWithText("Pending").assertIsDisplayed()
         compose.onNodeWithText("Edit").performClick()
         waitForText("Edit task")
@@ -609,9 +618,9 @@ class TasksAgendaScreenTest {
                 }
             } else MockResponse().setResponseCode(404)
         }
-        mount()
+        mount { TasksAgendaScreen(onBack = null, onHome = {}) }
         waitForText("Google Tasks")
-        scrollToNode(hasText("Add task"))
+        compose.onNodeWithContentDescription("Create").performClick()
         compose.onNodeWithText("Add task").performClick()
         waitForText("New task")
 
@@ -631,7 +640,7 @@ class TasksAgendaScreenTest {
         compose.onNodeWithText("Retry").performScrollTo().performClick()
         waitForText("Renew passport")
         waitForAbsent("New task")
-        compose.onNodeWithText("1 pending").assertIsDisplayed()
+        compose.onNodeWithText("1 left").assertIsDisplayed()
 
         val bodies = requests.filter { it.method == "POST" && it.path == "/api/bots/bot-1/agenda/tasks" }
             .map { body(it) }
@@ -912,6 +921,8 @@ class TasksAgendaScreenTest {
         }
         mount()
         waitForText("Google Tasks")
+        compose.onNodeWithText("All open").performClick()
+        compose.waitForIdle()
         scrollToNode(hasText("Inbox sweep"))
         compose.onNodeWithText("Inbox sweep").performClick()
         waitForText("Task details")
@@ -987,6 +998,8 @@ class TasksAgendaScreenTest {
         }
         mount()
         waitForText("Google Tasks")
+        compose.onNodeWithText("All open").performClick()
+        compose.waitForIdle()
         scrollToNode(hasText("Add task"))
         compose.onNodeWithText("Add task").performClick()
         waitForText("New task")
@@ -1106,6 +1119,140 @@ class TasksAgendaScreenTest {
         compose.onAllNodesWithText("Bot two task").assertCountEquals(0)
         assertTrue(requests.any { it.method == "PATCH" && it.path == "/api/bots/bot-1/agenda/tasks/t-1" })
         assertTrue(requests.any { it.method == "PATCH" && it.path == "/api/bots/bot-2/agenda/tasks/t-1" })
+    }
+
+    @Test
+    fun `by date and all open filter tasks while completed tasks stay on their date`() {
+        mount()
+        waitForText("Google Tasks")
+        scrollToNode(hasText("2 left"))
+        compose.onNodeWithText("2 left").assertIsDisplayed()
+        scrollToNode(hasText("Book flight"))
+        compose.onNodeWithText("Book flight").assertIsDisplayed()
+        compose.onAllNodesWithText("Inbox sweep").assertCountEquals(0)
+        compose.onAllNodesWithText("Future task").assertCountEquals(0)
+
+        scrollToNode(hasText("All open"))
+        compose.onNodeWithText("All open").performClick()
+        scrollToNode(hasText("4 left"))
+        compose.onNodeWithText("4 left").assertIsDisplayed()
+        scrollToNode(hasText("Inbox sweep"))
+        compose.onNodeWithText("Inbox sweep").assertIsDisplayed()
+        compose.onNodeWithText("My Tasks · No date").assertIsDisplayed()
+        scrollToNode(hasText("Future task"))
+        compose.onNodeWithText("Future task").assertIsDisplayed()
+        compose.onAllNodesWithText("Book flight").assertCountEquals(0)
+        compose.onAllNodesWithText("Before noon").assertCountEquals(0)
+
+        scrollToNode(hasText("All lists"))
+        compose.onNodeWithText("All lists").performClick()
+        waitForText("Work")
+        compose.onNode(
+            hasText("Work") and SemanticsMatcher.keyNotDefined(SemanticsProperties.Role),
+        ).performClick()
+        waitForText("Design review")
+        compose.onNodeWithText("1 left").assertIsDisplayed()
+        compose.onAllNodesWithText("Inbox sweep").assertCountEquals(0)
+
+        scrollToNode(hasText("By date"))
+        compose.onNodeWithText("By date").performClick()
+        waitForText("Design review")
+        compose.onNodeWithText("1 left").assertIsDisplayed()
+        compose.onAllNodesWithText("Inbox sweep").assertCountEquals(0)
+    }
+
+    @Test
+    fun `event rows hide raw account emails and show a concise timezone`() {
+        val email = "owner@example.com"
+        val emailEvent = AgendaEvent(
+            id = "e-email",
+            title = "Email event",
+            allDay = true,
+            start = today,
+            end = tomorrow,
+            calendarId = "primary",
+            calendarName = email,
+        )
+        val meetEvent = AgendaEvent(
+            id = "e-meet",
+            title = "Meet event",
+            allDay = true,
+            start = today,
+            end = tomorrow,
+            location = "Google Meet",
+            calendarId = "primary",
+            calendarName = email,
+        )
+        agenda = { from, to -> baseAgenda(from, to).copy(events = listOf(emailEvent, meetEvent)) }
+        mount()
+        waitForText("Email event")
+        waitForText("Meet event")
+        compose.onAllNodesWithText(email).assertCountEquals(0)
+        compose.onNodeWithText("Google Meet").assertIsDisplayed()
+        assertTrue(compose.onAllNodesWithText("Google Calendar").fetchSemanticsNodes().size >= 2)
+        compose.onNodeWithText("Los Angeles").assertIsDisplayed()
+        compose.onAllNodesWithText("Times use $serverZone").assertCountEquals(0)
+    }
+
+    @Test
+    fun `long task notes stay out of the list and appear in details`() {
+        val longNote = "From a voice note: dilute one part white vinegar to three parts water and soak for 30 to 60 minutes."
+        val onlyTask = task(id = "t-1", title = "Vinegar soak", dueDate = today, notes = longNote)
+        agenda = { from, to ->
+            baseAgenda(from, to).copy(
+                events = emptyList(),
+                taskLists = listOf(AgendaTaskList("@default", "My Tasks")),
+                tasks = listOf(onlyTask),
+            )
+        }
+        mount()
+        waitForText("Google Tasks")
+        scrollToNode(hasText("Vinegar soak"))
+        compose.onNodeWithText("Vinegar soak").assertIsDisplayed()
+        compose.onAllNodesWithText("From a voice note", substring = true).assertCountEquals(0)
+        compose.onNodeWithText("My Tasks").assertIsDisplayed()
+        compose.onNodeWithText("Vinegar soak").performClick()
+        waitForText("Task details")
+        compose.onNodeWithText(longNote).assertExists()
+    }
+
+    @Test
+    fun `selected bot survives leaving and returning to tasks`() {
+        val editorTask = task(id = "t-9", title = "Editor task", dueDate = today)
+        secondAgenda = { from, to ->
+            baseAgenda(from, to).copy(
+                events = emptyList(),
+                taskLists = listOf(AgendaTaskList("@default", "My Tasks")),
+                tasks = listOf(editorTask),
+            )
+        }
+        var showTasks by mutableStateOf(true)
+        mount(content = {
+            if (showTasks) {
+                TasksAgendaScreen(
+                    onBack = null,
+                    onOpenConnectedApps = { connectedAppsOpens += 1 },
+                )
+            } else {
+                Text("Away")
+            }
+        })
+        waitForText("Holiday")
+        switchBot("Editor")
+        waitForText("Bot: Editor")
+        scrollToNode(hasText("Editor task"))
+        compose.onNodeWithText("Editor task").assertIsDisplayed()
+
+        compose.runOnIdle { showTasks = false }
+        waitForText("Away")
+        compose.runOnIdle { showTasks = true }
+        waitForText("Bot: Editor")
+        scrollToNode(hasText("Editor task"))
+        compose.onNodeWithText("Editor task").assertIsDisplayed()
+
+        switchBot("Scout")
+        waitForText("Holiday")
+        compose.onNodeWithText("Bot: Scout").assertIsDisplayed()
     }
 
     private fun mount(

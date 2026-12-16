@@ -125,6 +125,9 @@ import com.openmausbot.companion.core.ThreadRef
 import com.openmausbot.companion.core.TranscriptRow
 import com.openmausbot.companion.core.target
 import com.openmausbot.companion.core.transcriptRows
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -930,9 +933,9 @@ private fun LoadedChat(
                     .onSizeChanged { viewportHeight = it.height }
                     .nestedScroll(transcriptScroll),
                 contentPadding = PaddingValues(
-                    start = 19.dp,
-                    end = 19.dp,
-                    top = headerInset + 6.dp,
+                    start = StudioGutter,
+                    end = StudioGutter,
+                    top = headerInset + 8.dp,
                     bottom = composerInset + 16.dp,
                 ),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -965,7 +968,7 @@ private fun LoadedChat(
                             },
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text("Load earlier messages", fontSize = 13.sp, color = palette.violet)
+                            Text("Load earlier messages", fontSize = 13.sp, lineHeight = 18.sp, color = palette.violet)
                         }
                     }
                 }
@@ -976,17 +979,17 @@ private fun LoadedChat(
                         // message is just noise.
                         if (TranscriptLayout.startsNewRowStretch(transcript, index)) {
                             Text(
-                                text = RelativeStamp.separator(
+                                text = transcriptStamp(
                                     message.at,
                                     System.currentTimeMillis(),
-                                    locale = Locale.getDefault(),
+                                    Locale.getDefault(),
                                 ),
                                 fontSize = 12.sp,
                                 lineHeight = 16.sp,
                                 color = palette.sub,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(top = 10.dp, bottom = 10.dp),
+                                    .padding(top = 2.dp, bottom = 6.dp),
                                 textAlign = TextAlign.Center,
                             )
                         }
@@ -1103,7 +1106,7 @@ private fun LoadedChat(
                     {
                         focusManager.clearFocus()
                         dictation.stop()
-                        showingCall = true
+                        showingLiveCall = true
                     }
                 },
                 onOpenTitle = {
@@ -1213,13 +1216,6 @@ private fun LoadedChat(
                     onToggleDictation = {
                         focusManager.clearFocus()
                         dictation.toggle(capturing = draft)
-                    },
-                    onCall = bot?.let {
-                        {
-                            focusManager.clearFocus()
-                            dictation.stop()
-                            showingLiveCall = true
-                        }
                     },
                     onSend = { submit() },
                     onStopResponse = if (bot != null && (chat.busy || !streaming.isNullOrEmpty() || !reasoning.isNullOrEmpty())) {
@@ -1380,8 +1376,8 @@ private fun ChatHeader(
         modifier = modifier
             .fillMaxWidth()
             .background(palette.canvas)
-            .heightIn(min = 68.dp)
-            .padding(horizontal = 6.dp, vertical = 6.dp),
+            .heightIn(min = 64.dp)
+            .padding(start = 6.dp, end = 6.dp, top = 9.dp, bottom = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ChatBackButton(unreadElsewhere = unreadElsewhere, onBack = onBack)
@@ -1391,14 +1387,9 @@ private fun ChatHeader(
             } else {
                 BotIdentity(chat, face, onOpenTitle, Modifier.weight(1f))
             }
-            HeaderIconButton(
-                painter = R.drawable.ic_display,
-                contentDescription = "Computer",
-                onClick = { onAction(ChatActionId.WATCH_COMPUTER) },
-            )
             if (onOpenCall != null) {
                 HeaderIconButton(
-                    painter = R.drawable.ic_phone,
+                    painter = R.drawable.ic_studio_phone,
                     contentDescription = "Start call",
                     onClick = onOpenCall,
                 )
@@ -1429,6 +1420,12 @@ private fun ChatHeader(
                         },
                     )
                     actions.firstOrNull { it.id == ChatActionId.NEW_TASK }?.let { action ->
+                        ConversationMenuItem(action.title, action.id, enabled = action.enabled) {
+                            actionsOpen = false
+                            onAction(action.id)
+                        }
+                    }
+                    actions.firstOrNull { it.id == ChatActionId.WATCH_COMPUTER }?.let { action ->
                         ConversationMenuItem(action.title, action.id, enabled = action.enabled) {
                             actionsOpen = false
                             onAction(action.id)
@@ -1519,7 +1516,7 @@ private fun ChatBackButton(unreadElsewhere: Int, onBack: () -> Unit) {
             painter = painterResource(R.drawable.ic_studio_arrow_left),
             contentDescription = null,
             tint = palette.ink,
-            modifier = Modifier.size(22.dp),
+            modifier = Modifier.size(21.dp),
         )
         if (unreadElsewhere > 0) {
             Box(
@@ -1534,6 +1531,7 @@ private fun ChatBackButton(unreadElsewhere: Int, onBack: () -> Unit) {
                 Text(
                     text = unreadElsewhere.toString(),
                     fontSize = 11.sp,
+                    lineHeight = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.canvas,
                     textAlign = TextAlign.Center,
@@ -1561,12 +1559,11 @@ private fun ThreadPickerTitle(
                 onClickLabel = "Choose thread",
                 onClick = onOpenThreads,
             )
-            .semantics { contentDescription = "Choose thread" }
-            .padding(horizontal = 4.dp, vertical = 5.dp),
+            .semantics { contentDescription = "Choose thread" },
         horizontalArrangement = Arrangement.spacedBy(9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ChatAvatar(chat = chat, size = 35.dp, state = face)
+        ChatAvatar(chat = chat, size = 36.dp, state = face)
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
             Text(
                 text = chat.threadTitle,
@@ -1581,8 +1578,8 @@ private fun ThreadPickerTitle(
             Text(
                 text = chat.name,
                 color = accent,
-                fontSize = 12.sp,
-                lineHeight = 16.sp,
+                fontSize = 14.sp,
+                lineHeight = 18.sp,
                 fontWeight = FontWeight.Normal,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1646,6 +1643,19 @@ private fun chatStatus(chat: Chat.BotChat, face: MausState): String = when {
     else -> chat.subtitle.ifBlank { "Ready" }
 }
 
+private fun transcriptStamp(atMillis: Double, nowMillis: Long, locale: Locale): String {
+    if (!atMillis.isFinite() || atMillis <= 0.0) return ""
+    val zone = ZoneId.systemDefault()
+    val at = Instant.ofEpochMilli(atMillis.toLong()).atZone(zone)
+    val now = Instant.ofEpochMilli(nowMillis).atZone(zone)
+    val clock = RelativeStamp.time(atMillis, zone, locale)
+    return when {
+        at.toLocalDate() == now.toLocalDate() -> "Today · $clock"
+        at.toLocalDate() == now.toLocalDate().minusDays(1) -> "Yesterday · $clock"
+        else -> "${DateTimeFormatter.ofPattern("EEEE, MMM d", locale).format(at)} · $clock"
+    }
+}
+
 @Composable
 private fun BotIdentity(
     chat: Chat.BotChat,
@@ -1659,12 +1669,11 @@ private fun BotIdentity(
         modifier = modifier
             .heightIn(min = MIN_TOUCH_TARGET)
             .clip(RoundedCornerShape(14.dp))
-            .clickable(role = Role.Button, onClickLabel = "Open bot settings", onClick = onOpenSettings)
-            .padding(horizontal = 4.dp, vertical = 5.dp),
+            .clickable(role = Role.Button, onClickLabel = "Open bot settings", onClick = onOpenSettings),
         horizontalArrangement = Arrangement.spacedBy(9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ChatAvatar(chat = chat, size = 35.dp, state = face)
+        ChatAvatar(chat = chat, size = 36.dp, state = face)
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
             Text(
                 text = chat.name,
@@ -1679,8 +1688,8 @@ private fun BotIdentity(
             Text(
                 text = status,
                 color = palette.sub,
-                fontSize = 12.sp,
-                lineHeight = 16.sp,
+                fontSize = 14.sp,
+                lineHeight = 18.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1731,12 +1740,11 @@ private fun ConversationTitle(
                     else -> "Open attachment options"
                 },
                 onClick = onOpen,
-            )
-            .padding(horizontal = 4.dp, vertical = 5.dp),
+            ),
         horizontalArrangement = Arrangement.spacedBy(9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ChatAvatar(chat = chat, size = 35.dp, state = face)
+        ChatAvatar(chat = chat, size = 36.dp, state = face)
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
             Text(
                 text = chat.name,
@@ -1752,8 +1760,8 @@ private fun ConversationTitle(
                 Text(
                     text = subtitle,
                     color = palette.sub,
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
+                    fontSize = 14.sp,
+                    lineHeight = 18.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1865,7 +1873,7 @@ private fun ComposerStatusLine(text: String) {
     ) {
         val palette = studioPalette()
         CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = palette.sub)
-        Text(text = text, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = palette.sub, maxLines = 1)
+        Text(text = text, fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium, color = palette.sub, maxLines = 1)
     }
 }
 
@@ -1892,7 +1900,7 @@ private fun ChatActionIcon(id: ChatActionId, tint: Color) {
         ChatActionId.SHARE_MARKDOWN, ChatActionId.SHARE_JSON ->
             Icon(Icons.Filled.Share, null, tint = tint, modifier = modifier)
         ChatActionId.TURNS_CALL ->
-            Icon(painterResource(R.drawable.ic_phone), null, tint = tint, modifier = modifier)
+            Icon(painterResource(R.drawable.ic_studio_phone), null, tint = tint, modifier = modifier)
         ChatActionId.INTERRUPT ->
             Icon(Icons.Filled.Close, null, tint = tint, modifier = modifier)
     }
@@ -1914,7 +1922,6 @@ private fun Composer(
     onTogglePlus: () -> Unit,
     onDraftChange: (String) -> Unit,
     onToggleDictation: () -> Unit,
-    onCall: (() -> Unit)?,
     onSend: () -> Unit,
     onStopResponse: (() -> Unit)?,
     onCloseHud: () -> Unit,
@@ -1959,6 +1966,7 @@ private fun Composer(
             Text(
                 text = dictationError,
                 fontSize = 13.sp,
+                lineHeight = 18.sp,
                 color = palette.amber,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
@@ -2075,7 +2083,7 @@ private fun Composer(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.Add,
+                        painter = painterResource(R.drawable.ic_studio_plus),
                         contentDescription = null,
                         tint = if (plusOpen) palette.canvas else palette.ink,
                         modifier = Modifier.size(21.dp).graphicsLayer { rotationZ = turn.value },
@@ -2134,22 +2142,6 @@ private fun Composer(
                             sends
                         },
                 )
-            }
-
-            if (onCall != null && !dictationListening) {
-                TouchTarget(onClick = onCall, contentDescription = "Start Live call") {
-                    Box(
-                        modifier = Modifier.size(48.dp).background(palette.wash, CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_phone),
-                            contentDescription = null,
-                            tint = palette.ink,
-                            modifier = Modifier.size(19.dp),
-                        )
-                    }
-                }
             }
 
             if (!canSend || dictationListening) TouchTarget(

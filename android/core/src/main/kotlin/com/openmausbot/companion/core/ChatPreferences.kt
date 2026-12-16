@@ -128,7 +128,7 @@ sealed interface TranscriptRow {
  * the raw last message made "Hidden" mean "hidden in one place".
  */
 fun rosterPreview(messages: List<Message>, detail: ActivityDetail): String =
-    when (val last = transcriptRows(messages, detail).lastOrNull()) {
+    when (val last = transcriptRows(messages.filterNot { it.isAutomationPreview() }, detail).lastOrNull()) {
         null -> ""
         is TranscriptRow.Single -> previewText(last.message)
         is TranscriptRow.ActivityRun ->
@@ -136,6 +136,13 @@ fun rosterPreview(messages: List<Message>, detail: ActivityDetail): String =
         is TranscriptRow.Plan -> "Plan · ${last.label}"
         is TranscriptRow.AssistantTurn -> last.label
     }
+
+/**
+ * Routine and automation lines carry their own status card or result metadata.
+ * A bot row previews the person's conversation instead of adopting that status.
+ */
+internal fun Message.isAutomationPreview(): Boolean =
+    automated == true || automation != null || routineRun != null || goalRun != null
 
 /** What a single message reads as in a roster row. */
 internal fun previewText(message: Message): String = when (message.kind) {
