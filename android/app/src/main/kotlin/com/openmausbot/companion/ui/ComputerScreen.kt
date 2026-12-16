@@ -1,10 +1,7 @@
 package com.openmausbot.companion.ui
 
 import android.graphics.BitmapFactory
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,86 +9,99 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.openmausbot.companion.R
+import com.openmausbot.companion.core.Bot
+import com.openmausbot.companion.core.BrowserPreview
+import com.openmausbot.companion.core.ScreenFrame
 import com.openmausbot.companion.core.Session
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-/**
- * A bot's computer, live — the port of `ios/App/ComputerView.swift`.
- *
- * Watch-only: no clicking, no typing, no zoom. The frame is fit to the bounds and
- * lands as a letterbox, because the desktop is wider than the phone.
- *
- * Frames are expensive — hundreds of kilobytes of base64 each — so `Session` only
- * asks for them while this screen is on. [ScreenWatch] holds exactly one watcher
- * for the composable's lifetime.
- */
 @Composable
-fun ComputerScreen(botId: String, onBack: () -> Unit) {
-    val environment = LocalCompanion.current
-    val session = environment.session
-    val scope = rememberCoroutineScope()
-    val state by session.state.collectAsState()
-    val status by session.status.collectAsState()
-    val connection by session.connection.collectAsState()
-    val connectionId = connection?.id
-
-    val bot = remember(state, botId) { state.bot(botId) }
+fun ComputerScreen(botId: String, onBack: () -> Unit, threadId: String? = null) {
+    val session = LocalCompanion.current.session
+    val state by session.state.collectAsStateWithLifecycle()
+    val status by session.status.collectAsStateWithLifecycle()
+    val connection by session.connection.collectAsStateWithLifecycle()
+    val bot = state.bot(botId)
     if (bot == null) {
         LaunchedEffect(botId) { onBack() }
         return
     }
-
-    // Enter asks the stream for screens, leave asks it to stop and drops the
-    // frame. Backgrounding does not pass through here: the stream is torn down
-    // whole and resumes with screens still on, which is what iOS does.
-    DisposableEffect(botId) {
-        val watch = ScreenWatch(
-            start = session::watchScreen,
-            stop = session::stopWatchingScreen,
-        )
-        watch.watch(botId)
-        onDispose { watch.release() }
+    key(session, connection?.id, botId, threadId) {
+        ComputerContent(bot, threadId, status, state.screens[botId], onBack)
     }
+}
 
-    var confirming by remember(botId, connectionId) { mutableStateOf(false) }
-    var opening by remember(botId, connectionId) { mutableStateOf(false) }
-    var failure by remember(botId, connectionId) { mutableStateOf<ComputerFailure?>(null) }
+private class BrowserDisplay(val preview: BrowserPreview, val image: ImageBitmap? = null)
 
-    val frame = state.screens[botId]
-    val image: ImageBitmap? = remember(frame) {
-        frame?.data
-            ?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size) }.getOrNull() }
-            ?.asImageBitmap()
+@Composable
+private fun ComputerContent(
+    bot: Bot,
+    threadId: String?,
+    status: Session.Status,
+    frame: ScreenFrame?,
+    onBack: () -> Unit,
+) {
+    val environment = LocalCompanion.current
+    val session = environment.session
+    val scope = rememberCoroutineScope()
+
+    if (ComputerPolicy.watchesDesktop(bot)) {
+        LifecycleStartEffect(session, bot.id) {
+            val watch = ScreenWatch(start = session::watchScreen, stop = session::stopWatchingScreen)
+            watch.watch(bot.id)
+            onStopOrDispose { watch.release() }
+        }
     }
+    val browser = if (ComputerPolicy.isOff(bot)) null else browserDisplay(session, bot.id, threadId)
+    val desktopImage = remember(frame) { frame?.data?.decodePreview() }
+    val preview = ComputerPolicy.preview(
+        bot,
+        status,
+        hasImage = desktopImage != null,
+        invalidFrame = ComputerPolicy.watchesDesktop(bot) && frame != null && desktopImage == null,
+        browser = browser?.preview,
+        hasBrowserImage = browser?.image != null,
+    )
+    var confirming by remember { mutableStateOf(false) }
+    var opening by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<ComputerFailure?>(null) }
 
-    val preview = ComputerPolicy.preview(bot, status, hasImage = image != null, invalidFrame = frame != null && image == null)
     val errorColor = MaterialTheme.colorScheme.error
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
@@ -99,26 +109,33 @@ fun ComputerScreen(botId: String, onBack: () -> Unit) {
         HorizontalDivider()
 
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            if (image == null || preview == ComputerPreview.OFF || preview == ComputerPreview.BROWSER_ONLY) {
+            val image = when (preview) {
+                ComputerPreview.BROWSER_LIVE -> browser?.image
+                ComputerPreview.LIVE, ComputerPreview.LAST_FRAME -> desktopImage
+                else -> null
+            }
+            if (image == null) {
                 ComputerPlaceholder(preview = preview, status = status)
             } else {
+                val live = preview != ComputerPreview.LAST_FRAME
                 Column(Modifier.fillMaxSize()) {
                     Text(
                         when {
-                            preview == ComputerPreview.LIVE -> "Live preview"
+                            live -> "Live preview"
                             status != Session.Status.Live -> "Last preview · Connection unavailable"
                             else -> "Last preview"
                         },
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (preview == ComputerPreview.LIVE) successTint else secondaryTint,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                        color = if (live) successTint else secondaryTint,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                     )
-                    Image(
-                        bitmap = image,
-                        contentDescription = "${bot.name}'s computer",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.weight(1f).fillMaxWidth().background(Color.Black),
-                    )
+                    Box(
+                        Modifier.weight(1f).fillMaxWidth().clipToBounds().background(Color.Black),
+                    ) {
+                        key(preview == ComputerPreview.BROWSER_LIVE) {
+                            ZoomableImage(image, "${bot.name}'s computer", preserveZoom = true)
+                        }
+                    }
                 }
             }
         }
@@ -182,7 +199,7 @@ fun ComputerScreen(botId: String, onBack: () -> Unit) {
                     textAlign = TextAlign.Center,
                 )
             }
-        } else {
+        } else if (preview != ComputerPreview.BROWSER_LIVE) {
             ComputerPolicy.previewOnlyNote(bot)?.let { note ->
                 HorizontalDivider()
                 Text(
@@ -209,9 +226,6 @@ fun ComputerScreen(botId: String, onBack: () -> Unit) {
                         failure = null
                         scope.launch {
                             try {
-                                // Minted per join, handed straight to the browser
-                                // and kept nowhere: no field, no saved state, no
-                                // log. The next join asks the harness again.
                                 val reason = environment.openCloudDesktop(session.cloudDesktop(bot))
                                 failure = reason?.let { ComputerPolicy.desktopOpenFailure(it) }
                             } catch (error: Throwable) {
@@ -232,6 +246,29 @@ fun ComputerScreen(botId: String, onBack: () -> Unit) {
 }
 
 @Composable
+private fun browserDisplay(session: Session, botId: String, threadId: String?): BrowserDisplay {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val display by produceState(BrowserDisplay(BrowserPreview.Loading), lifecycle, session, botId, threadId) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            try {
+                session.browserPreview(botId, threadId).collect { preview ->
+                    val image = (preview as? BrowserPreview.Frame)?.let { frame ->
+                        withContext(Dispatchers.Default) { frame.bytes.decodePreview() }
+                    }
+                    value = BrowserDisplay(preview, image)
+                }
+            } finally {
+                value = BrowserDisplay(BrowserPreview.Loading)
+            }
+        }
+    }
+    return display
+}
+
+private fun ByteArray.decodePreview(): ImageBitmap? =
+    BitmapFactory.decodeByteArray(this, 0, size)?.asImageBitmap()
+
+@Composable
 private fun ComputerPlaceholder(preview: ComputerPreview, status: Session.Status) {
     val content = ComputerPolicy.placeholder(preview, status) ?: return
     Column(
@@ -239,7 +276,7 @@ private fun ComputerPlaceholder(preview: ComputerPreview, status: Session.Status
         verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        if (preview == ComputerPreview.CONNECTING || preview == ComputerPreview.WAITING) {
+        if (preview in setOf(ComputerPreview.CONNECTING, ComputerPreview.WAITING, ComputerPreview.BROWSER_LOADING)) {
             CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
         } else {
             Icon(
@@ -250,7 +287,9 @@ private fun ComputerPlaceholder(preview: ComputerPreview, status: Session.Status
             )
         }
         Text(content.title, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
-        Text(content.message, style = MaterialTheme.typography.bodyMedium, color = secondaryTint, textAlign = TextAlign.Center)
+        content.message?.let { message ->
+            Text(message, style = MaterialTheme.typography.bodyMedium, color = secondaryTint, textAlign = TextAlign.Center)
+        }
         content.nextStep?.let { step ->
             Text(step, style = MaterialTheme.typography.bodySmall, color = secondaryTint, textAlign = TextAlign.Center)
         }

@@ -554,12 +554,14 @@ private fun FullScreenImage(item: FilePreviewItem) {
 }
 
 @Composable
-private fun ZoomableImage(image: ImageBitmap, name: String) {
-    var scale by remember(image) { mutableFloatStateOf(1f) }
-    var offset by remember(image) { mutableStateOf(Offset.Zero) }
-    var viewport by remember(image) { mutableStateOf(IntSize.Zero) }
-    LaunchedEffect(viewport) {
-        offset = ImagePanRules.clamp(offset, scale, viewport, IntSize(image.width, image.height))
+internal fun ZoomableImage(image: ImageBitmap, name: String, preserveZoom: Boolean = false) {
+    val imageSize = IntSize(image.width, image.height)
+    val frameKey = image.takeUnless { preserveZoom }
+    var scale by remember(frameKey, imageSize) { mutableFloatStateOf(1f) }
+    var offset by remember(frameKey, imageSize) { mutableStateOf(Offset.Zero) }
+    var viewport by remember { mutableStateOf(IntSize.Zero) }
+    LaunchedEffect(viewport, imageSize) {
+        offset = ImagePanRules.clamp(offset, scale, viewport, imageSize)
     }
     val transform = rememberTransformableState { zoomChange, panChange, _ ->
         val next = (scale * zoomChange).coerceIn(1f, 5f)
@@ -567,7 +569,7 @@ private fun ZoomableImage(image: ImageBitmap, name: String) {
         offset = if (next == 1f) {
             Offset.Zero
         } else {
-            ImagePanRules.clamp(offset + panChange, next, viewport, IntSize(image.width, image.height))
+            ImagePanRules.clamp(offset + panChange, next, viewport, imageSize)
         }
     }
     Box(modifier = Modifier.fillMaxSize().onSizeChanged { viewport = it }) {
@@ -577,13 +579,13 @@ private fun ZoomableImage(image: ImageBitmap, name: String) {
             contentScale = ContentScale.Fit,
             modifier = Modifier
                 .fillMaxSize()
+                .transformable(transform)
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale
                     translationX = offset.x
                     translationY = offset.y
-                }
-                .transformable(transform),
+                },
         )
         if (scale > 1.01f) {
             TextButton(

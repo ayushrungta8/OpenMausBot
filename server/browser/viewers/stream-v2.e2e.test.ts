@@ -62,6 +62,7 @@ suite("the v2 stream on real Chrome", () => {
     const upgrades = createUpgrades();
     const route = createBrowserViewerRoutes({
       upgrades,
+      preview: async () => null,
       dataDir: real.dataDir,
       person: () => "local-owner",
       viewers: {

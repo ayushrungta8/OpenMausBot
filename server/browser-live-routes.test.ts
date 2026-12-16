@@ -14,7 +14,7 @@ async function call(method: string, path: string, body?: unknown, headers: Recor
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     signal: AbortSignal.timeout(10_000),
   });
-  return { status: response.status, body: await response.json() as any, headers: response.headers };
+  return { status: response.status, body: response.status === 204 ? null : await response.json() as any, headers: response.headers };
 }
 
 beforeAll(async () => {
@@ -39,6 +39,15 @@ beforeAll(async () => {
 afterAll(async () => { await fixture?.close(); });
 
 describe("live browser route authorization", () => {
+  it("lets a paired viewer check for an open page without installing or starting a browser", async () => {
+    const path = `/api/bots/${botId}/browser/preview`;
+    expect((await call("GET", path, undefined, remote)).status).toBe(403);
+    expect((await call("PATCH", "/api/config", { features: { browser: true } })).status).toBe(200);
+    const response = await call("GET", path, undefined, { ...remote, authorization: `Bearer ${clientToken}` });
+    expect(response.status).toBe(204);
+    expect(response.headers.get("cache-control")).toContain("no-store");
+    expect((await call("GET", path, undefined, { ...remote, cookie: ownerCookie, origin: "https://attacker.invalid" })).status).toBe(403);
+  });
   it.each([["GET", "live"], ["POST", "action"]])("opens %s %s to the bot's people, never to strangers or another origin", async (method, suffix) => {
     const path = `/api/bots/${botId}/browser/${suffix}`;
     const body = method === "POST" ? { viewerId: "forged", type: "take" } : undefined;
