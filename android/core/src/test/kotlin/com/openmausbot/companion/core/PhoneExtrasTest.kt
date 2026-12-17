@@ -50,7 +50,7 @@ class PhoneExtrasTest {
         val list = CompanionJson.decodeFromString<HomeWidgetList>(
             """{"widgets":[{"id":"hwabcdef12","botId":"b1","threadId":"t1","title":"Score","size":"small","root":{"type":"Card","children":[]},"createdAt":1,"updatedAt":2}]}""",
         )
-        assertEquals("hwabcdef12", list.newest?.id)
+        assertEquals("hwabcdef12", list.widgets.newest?.id)
     }
 
     @Test
