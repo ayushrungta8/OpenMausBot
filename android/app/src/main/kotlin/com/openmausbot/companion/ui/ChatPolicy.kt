@@ -736,6 +736,58 @@ object SlashCommands {
     fun draftAfterClose(draft: String): String = if (draft == "/") "" else draft
 }
 
+internal data class SuggestedExchange(val askId: String, val replyId: String)
+
+internal object SuggestedReplies {
+    private val quietKinds = setOf(Message.Kind.ACTIVITY, Message.Kind.SCREEN, Message.Kind.DIGEST)
+    private val whitespace = Regex("\\s+")
+    private val none = Regex("^none\\.?$", RegexOption.IGNORE_CASE)
+
+    fun lastExchange(messages: List<Message>): SuggestedExchange? {
+        val askAt = messages.indexOfLast { it.role == Message.Role.USER && it.kind == Message.Kind.TEXT && it.aside != true }
+        if (askAt < 0) return null
+        val ask = messages[askAt]
+        if (ask.automated == true || ask.peerAsk != null || ask.from != null || ask.text.isNullOrBlank()) return null
+        val after = messages.subList(askAt + 1, messages.size)
+        if (after.isEmpty() || after.any { it.role != Message.Role.BOT || interactive(it) }) return null
+        val reply = after.lastOrNull { it.kind == Message.Kind.TEXT }
+        val text = reply?.text?.trim()
+        if (reply == null || reply.stoppedBy != null || text.isNullOrEmpty()) return null
+        if (!text.endsWith("?") && (text.length < 20 || words(text) < 4)) return null
+        return SuggestedExchange(ask.id, reply.id)
+    }
+
+    fun visible(
+        enabled: Boolean,
+        botChat: Boolean,
+        exchange: SuggestedExchange?,
+        draft: String,
+        hasAttachments: Boolean,
+        busy: Boolean,
+        pendingApproval: Boolean,
+    ): Boolean = enabled && botChat && exchange != null && draft.isEmpty() && !hasAttachments && !busy && !pendingApproval
+
+    fun clean(values: List<String>): List<String> {
+        val kept = LinkedHashMap<String, String>()
+        for (raw in values) {
+            val text = raw.replace(whitespace, " ").trim()
+            if (text.isEmpty() || text.length > 120 || words(text) > 14 || none.matches(text) || text.endsWith(":")) continue
+            val key = text.lowercase()
+            if (key !in kept) kept[key] = text
+            if (kept.size >= 3) break
+        }
+        return kept.values.toList()
+    }
+
+    private fun interactive(message: Message): Boolean {
+        if (message.kind != Message.Kind.TEXT && message.kind !in quietKinds) return true
+        return message.card != null || message.widget != null || message.routineRun != null ||
+            message.goalRun != null || message.peerAsk != null || message.from != null
+    }
+
+    private fun words(text: String): Int = text.trim().split(whitespace).count { it.isNotEmpty() }
+}
+
 /** One of the four standing prompts under an empty composer. */
 data class PredictiveChip(val title: String, val prompt: String, val icon: String? = null)
 

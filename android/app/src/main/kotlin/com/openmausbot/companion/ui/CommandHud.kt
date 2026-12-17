@@ -1,6 +1,7 @@
 package com.openmausbot.companion.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -205,6 +206,48 @@ fun PredictiveChipsRow(
                         color = palette.ink,
                     )
                 }
+            }
+        }
+        Spacer(Modifier.width(4.dp))
+    }
+}
+
+/** Up to three next-message suggestions under an empty composer; a tap fills the field. */
+@Composable
+fun SuggestedRepliesRow(
+    suggestions: List<String>,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = studioPalette()
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        suggestions.forEach { suggestion ->
+            Box(
+                modifier = Modifier
+                    .heightIn(min = MIN_TOUCH_TARGET)
+                    .clickable(role = Role.Button) { onSelect(suggestion) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = suggestion,
+                    fontSize = 13.sp,
+                    lineHeight = 17.sp,
+                    color = palette.ink,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .border(1.dp, palette.violet, RoundedCornerShape(999.dp))
+                        .background(palette.wash, RoundedCornerShape(999.dp))
+                        .padding(horizontal = 13.dp, vertical = 8.dp),
+                )
             }
         }
         Spacer(Modifier.width(4.dp))
