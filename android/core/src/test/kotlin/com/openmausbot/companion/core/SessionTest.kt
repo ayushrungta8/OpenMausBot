@@ -1927,6 +1927,7 @@ class SessionTest {
             root = kotlinx.serialization.json.Json.parseToJsonElement("""{"type":"Card","children":[]}"""),
             updatedAt = 7,
         )
+        val hang = MutableSharedFlow<StreamFrame>(extraBufferCapacity = 1)
         var calls = 0
         val session = Session(
             scope = backgroundScope,
@@ -1937,7 +1938,7 @@ class SessionTest {
             notificationSink = RecordingNotifications(),
             clientFactory = { connection, token -> CompanionClient(connection, token) },
             pairFn = { _, _, _, _ -> error("pair not expected") },
-            eventsFn = { _, _, _ -> flow { emit(StreamFrame(Frame.Hello("x:1", false), null)) } },
+            eventsFn = { _, _, _ -> hang },
             hydrateFn = { _, _ -> Fleet(emptyList(), emptyList()) },
             homeWidgetsFn = { HomeWidgetList(listOf(widget)) },
             suggestedSettingFn = { SuggestedReplySetting(on = true) },
@@ -1949,7 +1950,11 @@ class SessionTest {
         )
         session.awaitRestored()
         session.connect()
-        advanceUntilIdle()
+        runCurrent()
+        hang.tryEmit(StreamFrame(Frame.Hello("x:1", false), 0))
+        runCurrent()
+        yield()
+        runCurrent()
 
         assertEquals("hwabcdef12", session.state.value.latestHomeWidget?.id)
         assertTrue(session.suggestedRepliesEnabled.value)
@@ -1959,6 +1964,7 @@ class SessionTest {
 
     @Test
     fun anOffSuggestionAnswerTurnsSuggestionsOffForTheSession() = runTest {
+        val hang = MutableSharedFlow<StreamFrame>(extraBufferCapacity = 1)
         val session = Session(
             scope = backgroundScope,
             connectionStore = FakeConnectionStore(Connection(id = "c1", name = "Mac", host = "127.0.0.1", port = 8810)),
@@ -1968,16 +1974,20 @@ class SessionTest {
             notificationSink = RecordingNotifications(),
             clientFactory = { connection, token -> CompanionClient(connection, token) },
             pairFn = { _, _, _, _ -> error("pair not expected") },
-            eventsFn = { _, _, _ -> flow { emit(StreamFrame(Frame.Hello("x:1", false), null)) } },
+            eventsFn = { _, _, _ -> hang },
             hydrateFn = { _, _ -> Fleet(emptyList(), emptyList()) },
             suggestedSettingFn = { SuggestedReplySetting(on = true) },
             suggestedReplyFn = { _, _, _, _, _ -> SuggestedReplyAnswer(off = true) },
         )
         session.awaitRestored()
         session.connect()
-        advanceUntilIdle()
+        runCurrent()
+        hang.tryEmit(StreamFrame(Frame.Hello("x:1", false), 0))
+        runCurrent()
+        yield()
+        runCurrent()
         assertTrue(session.suggestedRepliesEnabled.value)
-        assertEquals(emptyList(), session.suggestedReplies("b1", "t1", "m1"))
+        assertEquals(emptyList<String>(), session.suggestedReplies("b1", "t1", "m1"))
         assertFalse(session.suggestedRepliesEnabled.value)
         assertEquals(emptyList(), session.suggestedReplies("b1", "t1", "m1"))
     }
