@@ -117,6 +117,9 @@ open class OpenMausApp : Application() {
                     ?: android.os.Build.MODEL
             },
             notificationSink = notifications,
+            homeWidgetsFn = { client -> client.homeWidgets() },
+            suggestedSettingFn = { client -> client.suggestedReplySetting() },
+            suggestedReplyFn = { client, botId, threadId, after, count -> client.suggestedReplies(botId, threadId, after, count) },
         )
         phoneLocation = PhoneLocation(this, session, appScope)
         avatars = AvatarImageStore(fetch = session::avatarData)
@@ -148,6 +151,7 @@ open class OpenMausApp : Application() {
 
         alwaysOn = AlwaysOnPreferences(this)
         appScope.launch { NeedsYouWidgetProvider.observe(this@OpenMausApp, session) }
+        appScope.launch { PinnedWidgetProvider.observe(this@OpenMausApp, session) }
         // Covers the case where the process was relaunched (not booted) while
         // the setting was on — e.g. the OS killed the whole app under memory
         // pressure and the user (or a notification tap) reopened it. A device

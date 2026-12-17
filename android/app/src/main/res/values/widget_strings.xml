@@ -3,6 +3,9 @@
     <string name="widget_needs_you">Needs you</string>
     <string name="widget_open_to_update">Open MausBot to update</string>
     <string name="widget_nothing_needs_you">You’re all caught up</string>
+    <string name="widget_pinned">Pinned widget</string>
+    <string name="widget_no_pinned">No pinned widget yet</string>
+    <string name="widget_empty">Nothing to show</string>
     <plurals name="widget_needs_you_count">
         <item quantity="one">%d conversation needs you</item>
         <item quantity="other">%d conversations need you</item>

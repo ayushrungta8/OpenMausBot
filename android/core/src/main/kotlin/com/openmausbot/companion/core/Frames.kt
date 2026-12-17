@@ -58,6 +58,8 @@ sealed interface Frame {
     data class Computer(val botId: String, val state: String) : Frame
     data object Config : Frame
     data class Runtime(val event: RuntimeEvent) : Frame
+    data class HomeWidgetChanged(val widget: HomeWidget) : Frame
+    data class HomeWidgetDeleted(val id: String) : Frame
     data class Unknown(val kind: String) : Frame
 
 }
@@ -133,6 +135,11 @@ object FrameSerializer : KSerializer<Frame> {
                 RuntimeEvent.serializer(),
                 objectValue.required("event"),
             ))
+            "home-widget" -> Frame.HomeWidgetChanged(input.json.decodeFromJsonElement(
+                HomeWidget.serializer(),
+                objectValue.required("widget"),
+            ))
+            "home-widget.deleted" -> Frame.HomeWidgetDeleted(objectValue.requiredString("id"))
             else -> Frame.Unknown(kind)
         }
     }
@@ -261,6 +268,14 @@ private fun Frame.toJsonObject(output: JsonEncoder): JsonObject = buildJsonObjec
         is Frame.Runtime -> {
             put("kind", "runtime")
             put("event", output.json.encodeToJsonElement(RuntimeEvent.serializer(), event))
+        }
+        is Frame.HomeWidgetChanged -> {
+            put("kind", "home-widget")
+            put("widget", output.json.encodeToJsonElement(HomeWidget.serializer(), widget))
+        }
+        is Frame.HomeWidgetDeleted -> {
+            put("kind", "home-widget.deleted")
+            put("id", id)
         }
         is Frame.Unknown -> put("kind", kind)
     }

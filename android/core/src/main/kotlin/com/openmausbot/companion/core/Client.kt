@@ -413,6 +413,24 @@ class CompanionClient(
 
     suspend fun routines(): RoutinesResponse = send(makeRequest("GET", "/api/routines"))
 
+    suspend fun homeWidgets(): HomeWidgetList = send(makeRequest("GET", "/api/home-widgets"))
+
+    suspend fun suggestedReplySetting(): SuggestedReplySetting = send(makeRequest("GET", "/api/suggested-reply"))
+
+    suspend fun suggestedReplies(botId: String, threadId: String, after: String, count: Int = SuggestedReplyAnswer.SUGGESTION_LIMIT): SuggestedReplyAnswer {
+        if (!isSafeRouteId(botId) || !isSafeRouteId(threadId) || after.isBlank() || after.length > 200) throw APIError.BadUrl
+        return send(makeRequest(
+            "POST",
+            "/api/suggested-reply",
+            body = buildJsonObject {
+                put("botId", botId)
+                put("threadId", threadId)
+                put("after", after)
+                put("count", count.coerceIn(1, SuggestedReplyAnswer.SUGGESTION_LIMIT))
+            },
+        ))
+    }
+
     suspend fun overview(botId: String): BotOverview =
         send(makeRequest("GET", "/api/bots/${segment(botId)}/overview"))
 

@@ -25,7 +25,11 @@ class CompanionServerIntegrationTest {
         val pairing = CompanionClient.pair(connection, credential, "Android integration test")
         val client = CompanionClient(connection, pairing.token)
 
-        assertTrue(client.fleet(messages = 1).bots.any { it.id == botId })
+        val fleet = client.fleet(messages = 1)
+        val bot = assertNotNull(fleet.bots.firstOrNull { it.id == botId })
+        assertTrue(client.homeWidgets().widgets.isEmpty())
+        assertTrue(client.suggestedReplySetting().on)
+        assertTrue(client.suggestedReplies(botId, bot.threadId, "missing-reply").texts.isEmpty())
         val hello = withTimeout(10_000) { client.events(since = null).first().frame }
         assertIs<Frame.Hello>(hello)
         try {
