@@ -59,6 +59,8 @@ data class CompanionState(
     val drainedQueueIds: List<String> = emptyList(),
     /** Edits in flight, by thread. A hydrate keeps them: the request is still running. */
     val pendingEdits: Map<String, PendingEdit> = emptyMap(),
+    /** Widgets bots pinned for the phone's home screen, newest updates first. */
+    val homeWidgets: List<HomeWidget> = emptyList(),
 ) {
     /** Threads holding at least one queued send. The row label, the Updates
      * pill, and the closed-thread fold all read this, never task activity. */
@@ -200,6 +202,9 @@ data class CompanionState(
             }
             .sortedByDescending { it.message.at }
 
+    val latestHomeWidget: HomeWidget?
+        get() = homeWidgets.newest
+
     val unreadCount: Int
         get() = bots.filter { it.hidden != true }.sumOf { bot ->
             if (bot.tasks.orEmpty().any { it.unread != null }) bot.visibleTasks.count { it.unread == true }
@@ -319,6 +324,11 @@ data class CompanionState(
         is Frame.Notify -> copy(notifications = (notifications + frame.notification).takeLast(100))
         is Frame.Runtime -> applyRuntime(frame.event)
         is Frame.Screen -> copy(screens = screens + (frame.botId to ScreenFrame(frame.png, frame.mime)))
+        is Frame.HomeWidgetChanged -> copy(
+            homeWidgets = (listOf(frame.widget) + homeWidgets.filterNot { it.id == frame.widget.id })
+                .sortedWith(compareByDescending<HomeWidget> { it.updatedAt }.thenByDescending { it.createdAt }),
+        )
+        is Frame.HomeWidgetDeleted -> copy(homeWidgets = homeWidgets.filterNot { it.id == frame.id })
 
         is Frame.Computer, Frame.Config, is Frame.Unknown -> this
     }

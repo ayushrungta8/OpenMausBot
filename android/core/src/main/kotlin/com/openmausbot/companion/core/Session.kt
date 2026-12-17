@@ -81,6 +81,9 @@ class Session(
     /** Test seam for the handoff between a completed transfer and its caller. */
     private val afterAttachmentDownload: suspend () -> Unit = {},
     private val snapshotStore: SnapshotStore? = null,
+    private val homeWidgetsFn: (suspend (CompanionClient) -> HomeWidgetList)? = null,
+    private val suggestedSettingFn: (suspend (CompanionClient) -> SuggestedReplySetting)? = null,
+    private val suggestedReplyFn: (suspend (CompanionClient, String, String, String, Int) -> SuggestedReplyAnswer)? = null,
 ) {
     sealed interface Status {
         data object Unpaired : Status
@@ -144,6 +147,9 @@ class Session(
     private val _pairingRequested = MutableStateFlow(false)
     /** Pairing may be opened while the current computer stays live. */
     val pairingRequested: StateFlow<Boolean> = _pairingRequested.asStateFlow()
+
+    private val _suggestedRepliesEnabled = MutableStateFlow(false)
+    val suggestedRepliesEnabled: StateFlow<Boolean> = _suggestedRepliesEnabled.asStateFlow()
 
     private var registry = ConnectionRegistry()
     private val activeClients = MutableStateFlow<CompanionClient?>(null)
@@ -870,6 +876,7 @@ class Session(
         val id = _connection.value?.id
         detachSnapshots()
         _state.value = CompanionState()
+        _suggestedRepliesEnabled.value = false
         _status.value = Status.Unauthorized
         if (id != null) eraseSnapshots(id)
     }
@@ -904,6 +911,7 @@ class Session(
                                 _status.value = Status.Live
                                 promoteWorkingRoute()
                                 refreshConnectionMetadata(activeClient)
+                                scope.launch { refreshPhoneExtras(activeClient) }
                             }
                             else -> {
                                 _state.update { it.apply(frame) }
@@ -935,6 +943,50 @@ class Session(
             if (!currentCoroutineContext().isActive) return
             reconnectDelaySeconds = if (reconnectDelaySeconds == 0L) 1L else minOf(reconnectDelaySeconds * 2, 15L)
             delay(reconnectDelaySeconds * 1_000)
+        }
+    }
+
+    private suspend fun refreshPhoneExtras(source: CompanionClient) {
+        homeWidgetsFn?.let { fetch ->
+            val widgets = try {
+                fetch(source).widgets
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Exception) {
+                null
+            }
+            if (widgets != null && client === source) {
+                _state.update { it.copy(homeWidgets = widgets.sortedWith(compareByDescending<HomeWidget> { widget -> widget.updatedAt }.thenByDescending { widget -> widget.createdAt })) }
+            }
+        }
+        suggestedSettingFn?.let { fetch ->
+            val enabled = try {
+                fetch(source).on
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Exception) {
+                false
+            }
+            if (client === source) _suggestedRepliesEnabled.value = enabled
+        }
+    }
+
+    suspend fun suggestedReplies(botId: String, threadId: String, afterReplyId: String): List<String> {
+        if (!_suggestedRepliesEnabled.value) return emptyList()
+        val source = client ?: return emptyList()
+        val fetch = suggestedReplyFn ?: return emptyList()
+        return try {
+            val answer = fetch(source, botId, threadId, afterReplyId, SuggestedReplyAnswer.SUGGESTION_LIMIT)
+            if (client === source) {
+                if (answer.off) _suggestedRepliesEnabled.value = false
+                answer.suggestions
+            } else {
+                emptyList()
+            }
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Exception) {
+            emptyList()
         }
     }
 

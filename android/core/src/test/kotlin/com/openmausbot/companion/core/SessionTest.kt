@@ -1918,6 +1918,71 @@ class SessionTest {
     }
 
     @Test
+    fun phoneExtrasLoadOnHelloAndSuggestedRepliesUseTheSetting() = runTest {
+        val widget = HomeWidget(
+            id = "hwabcdef12",
+            botId = "b1",
+            threadId = "t1",
+            title = "Score",
+            root = kotlinx.serialization.json.Json.parseToJsonElement("""{"type":"Card","children":[]}"""),
+            updatedAt = 7,
+        )
+        var calls = 0
+        val session = Session(
+            scope = backgroundScope,
+            connectionStore = FakeConnectionStore(Connection(id = "c1", name = "Mac", host = "127.0.0.1", port = 8810)),
+            tokenStore = FakeTokenStore().apply { saved["c1"] = "tok" },
+            onboardingStore = InMemoryOnboardingStore(),
+            deviceNameProvider = { "Pixel" },
+            notificationSink = RecordingNotifications(),
+            clientFactory = { connection, token -> CompanionClient(connection, token) },
+            pairFn = { _, _, _, _ -> error("pair not expected") },
+            eventsFn = { _, _, _ -> flow { emit(StreamFrame(Frame.Hello("x:1", false), null)) } },
+            hydrateFn = { _, _ -> Fleet(emptyList(), emptyList()) },
+            homeWidgetsFn = { HomeWidgetList(listOf(widget)) },
+            suggestedSettingFn = { SuggestedReplySetting(on = true) },
+            suggestedReplyFn = { _, _, _, _, count ->
+                calls++
+                assertEquals(3, count)
+                SuggestedReplyAnswer(text = "Next", texts = listOf("Next", "Later", "Third", "Fourth"))
+            },
+        )
+        session.awaitRestored()
+        session.connect()
+        advanceUntilIdle()
+
+        assertEquals("hwabcdef12", session.state.value.latestHomeWidget?.id)
+        assertTrue(session.suggestedRepliesEnabled.value)
+        assertEquals(listOf("Next", "Later", "Third"), session.suggestedReplies("b1", "t1", "m1"))
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun anOffSuggestionAnswerTurnsSuggestionsOffForTheSession() = runTest {
+        val session = Session(
+            scope = backgroundScope,
+            connectionStore = FakeConnectionStore(Connection(id = "c1", name = "Mac", host = "127.0.0.1", port = 8810)),
+            tokenStore = FakeTokenStore().apply { saved["c1"] = "tok" },
+            onboardingStore = InMemoryOnboardingStore(),
+            deviceNameProvider = { "Pixel" },
+            notificationSink = RecordingNotifications(),
+            clientFactory = { connection, token -> CompanionClient(connection, token) },
+            pairFn = { _, _, _, _ -> error("pair not expected") },
+            eventsFn = { _, _, _ -> flow { emit(StreamFrame(Frame.Hello("x:1", false), null)) } },
+            hydrateFn = { _, _ -> Fleet(emptyList(), emptyList()) },
+            suggestedSettingFn = { SuggestedReplySetting(on = true) },
+            suggestedReplyFn = { _, _, _, _, _ -> SuggestedReplyAnswer(off = true) },
+        )
+        session.awaitRestored()
+        session.connect()
+        advanceUntilIdle()
+        assertTrue(session.suggestedRepliesEnabled.value)
+        assertEquals(emptyList(), session.suggestedReplies("b1", "t1", "m1"))
+        assertFalse(session.suggestedRepliesEnabled.value)
+        assertEquals(emptyList(), session.suggestedReplies("b1", "t1", "m1"))
+    }
+
+    @Test
     fun aClientThatCannotBeRebuiltStaysPairedAndOffline() = runTest {
         val connection = Connection(id = "c1", name = "Mac", host = "192.168.1.2", port = 8810)
         val session = session(

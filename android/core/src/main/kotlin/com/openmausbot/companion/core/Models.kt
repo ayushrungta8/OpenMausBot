@@ -384,6 +384,8 @@ data class Message(
     val peerAsk: JsonElement? = null,
     val relayed: Boolean? = null,
     val via: String? = null,
+    val stoppedBy: String? = null,
+    val aside: Boolean? = null,
 ) {
     @Serializable(with = MessageKindSerializer::class)
     enum class Kind { TEXT, OPTIONS, ACTIVITY, SCREEN, DIGEST, COMPACTION, WIDGET, UNKNOWN }

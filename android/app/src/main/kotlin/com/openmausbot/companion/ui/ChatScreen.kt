@@ -259,6 +259,7 @@ private fun LoadedChat(
     val environment = LocalCompanion.current
     val session = environment.session
     val savedChat by session.showingSavedChats.collectAsState()
+    val suggestionsEnabled by session.suggestedRepliesEnabled.collectAsState()
     val connection by session.connection.collectAsState()
     val chatModeFlow = remember(environment.chatPreferences, connection?.id, chatId) {
         environment.chatPreferences.chatModeFlow(connection?.id, chatId)
@@ -568,6 +569,43 @@ private fun LoadedChat(
         )
     }
     val draft = composer.text
+    val suggestionExchange = remember(rawTranscript) { SuggestedReplies.lastExchange(rawTranscript) }
+    var suggestedReplies by remember(threadId) { mutableStateOf<List<String>>(emptyList()) }
+    var suggestionAskedFor by remember(threadId) { mutableStateOf<String?>(null) }
+    var suggestionArmed by remember(threadId) { mutableStateOf(false) }
+    LaunchedEffect(chat.busy) {
+        if (chat.busy == true) suggestionArmed = true
+    }
+    LaunchedEffect(suggestionExchange?.replyId) {
+        suggestedReplies = emptyList()
+    }
+    val suggestedReplyChips = if (SuggestedReplies.visible(
+            enabled = suggestionsEnabled,
+            botChat = chat is Chat.BotChat,
+            exchange = suggestionExchange,
+            draft = draft,
+            hasAttachments = attachments.isNotEmpty(),
+            busy = chat.busy == true,
+            pendingApproval = pendingApproval,
+        )
+    ) {
+        suggestedReplies
+    } else {
+        emptyList()
+    }
+    LaunchedEffect(threadId, suggestionExchange?.replyId, suggestionsEnabled, suggestionArmed, chat.busy, pendingApproval, draft.isEmpty(), attachments.size) {
+        val exchange = suggestionExchange ?: return@LaunchedEffect
+        if (!suggestionsEnabled || chat !is Chat.BotChat || !suggestionArmed) return@LaunchedEffect
+        if (suggestionAskedFor == exchange.replyId) return@LaunchedEffect
+        if (draft.isNotEmpty() || attachments.isNotEmpty() || chat.busy == true || pendingApproval) return@LaunchedEffect
+        delay(400)
+        if (draft.isNotEmpty() || attachments.isNotEmpty() || chat.busy == true || pendingApproval) return@LaunchedEffect
+        suggestionAskedFor = exchange.replyId
+        suggestionArmed = false
+        val fetched = session.suggestedReplies(chat.bot.id, threadId, exchange.replyId)
+        val current = SuggestedReplies.lastExchange(session.state.value.visibleTranscript(threadId))
+        if (current?.replyId == exchange.replyId) suggestedReplies = SuggestedReplies.clean(fetched)
+    }
     // The command HUD opens from the button *or* from a draft that starts with a
     // slash — and typing anything else closes it again. iOS drives that from
     // `onChange(of: draft)`, which fires however the draft moved, so the rule
@@ -869,6 +907,7 @@ private fun LoadedChat(
         sendError = null
         attachmentError = null
         showingPlus = false
+        if (chat is Chat.BotChat) suggestionArmed = true
         scope.launch {
             val sent = try {
                 // The draft-aware route reuses its send ID on an explicit retry,
@@ -878,6 +917,7 @@ private fun LoadedChat(
                 sendingMessage = false
             }
             if (!sent) {
+                suggestionArmed = false
                 sendError = session.actionError ?: "Try sending the message again."
                 session.actionError = null
                 return@launch
@@ -1228,11 +1268,19 @@ private fun LoadedChat(
                         draft = draft,
                         busy = chat.busy,
                         pendingApproval = pendingApproval,
-                        hasQuickReplies = predictiveChips.isNotEmpty(),
+                        hasQuickReplies = predictiveChips.isNotEmpty() && suggestedReplyChips.isEmpty(),
                         hasAttachments = attachments.isNotEmpty(),
                     ),
                     commands = commands,
                     chips = predictiveChips,
+                    suggestions = suggestedReplyChips,
+                    onSelectSuggestion = { suggestion ->
+                        suggestedReplies = emptyList()
+                        composer.onTypedChange(suggestion)
+                        publishFrom(composer)
+                        composerFocus.requestFocus()
+                        keyboard?.show()
+                    },
                     plusOpen = showingPlus,
                     dictationListening = dictationListening,
                     dictationLocked = dictationLocked,
@@ -1286,6 +1334,7 @@ private fun LoadedChat(
                     },
                     onDraftChange = { next ->
                         if (dictationLocked) return@Composer
+                        if (suggestedReplies.isNotEmpty() && next != draft) suggestedReplies = emptyList()
                         composer.onTypedChange(next)
                         publishFrom(composer)
                     },
@@ -1996,6 +2045,8 @@ private fun Composer(
     onSelectCommand: (SlashCommand) -> Unit,
     chips: List<PredictiveChip>,
     onSelectChip: (PredictiveChip) -> Unit,
+    suggestions: List<String>,
+    onSelectSuggestion: (String) -> Unit,
     attachments: List<PendingMessageAttachment>,
     sending: Boolean,
     savedChat: Boolean,
@@ -2113,7 +2164,9 @@ private fun Composer(
         // One or the other, never both: the HUD is what the composer is doing
         // right now, and a row of send-immediately chips under it would be a
         // second thing to tap by accident.
-        when (accessory) {
+        if (suggestions.isNotEmpty()) {
+            SuggestedRepliesRow(suggestions = suggestions, onSelect = onSelectSuggestion)
+        } else when (accessory) {
             ComposerAccessory.HUD -> CommandSkillHud(
                 commands = commands,
                 draft = draft,
