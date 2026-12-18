@@ -73,7 +73,7 @@ class CheckWorkParityTest {
     }
 
     @Test
-    fun `decodes the v0.1.210 phone fields`() {
+    fun `decodes the new phone fields`() {
         val steered = CompanionJson.decodeFromString<Message>(
             """{"id":"m1","role":"user","kind":"text","at":1,"text":"stop","steered":true,"steerUnconfirmed":true}""",
         )
