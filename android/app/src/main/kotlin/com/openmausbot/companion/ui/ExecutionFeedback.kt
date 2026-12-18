@@ -1,6 +1,7 @@
 package com.openmausbot.companion.ui
 
 import com.openmausbot.companion.core.ActivityDetail
+import com.openmausbot.companion.core.Message
 import kotlin.math.PI
 import kotlin.math.cos
 
@@ -159,4 +160,15 @@ object ActivityReceipt {
     /** The whole row, as one sentence, for a reader who cannot see the dot. */
     fun announcement(name: String, status: ActivityStatus): String =
         "$name, ${label(status).lowercase()}"
+}
+
+object SteerNotice {
+    const val UNCONFIRMED = "Delivery unconfirmed. Check the result before sending this again."
+    const val SENT_MID_TURN = "sent mid-turn"
+
+    fun text(message: Message): String? = when {
+        message.role != Message.Role.USER || message.steered != true -> null
+        message.steerUnconfirmed == true -> UNCONFIRMED
+        else -> SENT_MID_TURN
+    }
 }

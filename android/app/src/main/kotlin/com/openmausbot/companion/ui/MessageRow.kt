@@ -495,6 +495,9 @@ private fun MessageContent(
         }
         Message.Kind.ACTIVITY -> {
             ActivityChip(message.tool, message.threadRef, openThread)
+            message.checkChanges?.takeIf { it.isNotEmpty() }?.let { changes ->
+                ReceiptChip(label = "What changed", detail = changes)
+            }
             // Claude Code too old for the model: offer the update on the
             // engine this bot's thread runs on. Rooms have no single engine.
             val claudeInstance = (chat as? Chat.BotChat)?.bot
@@ -655,6 +658,16 @@ private fun TextBubble(
                                     openLink = openLink?.let { open -> { url -> open(url, message) } },
                                 )
                             }
+                        }
+                    }
+                    if (mine) {
+                        SteerNotice.text(message)?.let { notice ->
+                            Text(
+                                text = notice,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                                color = foreground.copy(alpha = 0.78f),
+                            )
                         }
                     }
                 }
