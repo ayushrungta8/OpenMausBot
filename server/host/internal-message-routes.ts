@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import type { MessageQuote } from "../../shared/wire.ts";
+import { claimRecallCrossings, recallCrossingLabel } from "../recall-disclosure.ts";
 import type { PersonName } from "../replies.ts";
 import type { BotRecord, Message, Store } from "../store.ts";
 import { TURN_ENDED_REFUSAL } from "../turn-dispatch-guard.ts";
@@ -43,6 +44,23 @@ export function handleSessionMessageRead(res: ServerResponse, json: Json, url: U
     crossed: readCrossed,
     text: message.text.length > SESSION_READ_MAX_CHARS ? `${message.text.slice(0, SESSION_READ_MAX_CHARS)}…` : message.text,
     task: input.store.taskByThread(from.id, threadId)?.title,
+  });
+}
+
+export function discloseRecallActivity(
+  store: Pick<Store, "appendMessage">,
+  bot: Pick<BotRecord, "id" | "name" | "color">,
+  roomThreadId: string,
+  sourceThreadIds: readonly string[],
+  language?: string,
+): void {
+  const crossing = claimRecallCrossings(roomThreadId, sourceThreadIds);
+  if (!crossing.count) return;
+  store.appendMessage(roomThreadId, {
+    role: "bot",
+    kind: "activity",
+    from: { botId: bot.id, name: bot.name, color: bot.color },
+    tool: { name: recallCrossingLabel(bot.name, crossing.count, language), ok: true },
   });
 }
 

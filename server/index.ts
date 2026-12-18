@@ -89,7 +89,7 @@ import { createTurnOrder } from "./host/turn-order.ts";
 import { createQueuedNotes, createWaitWords } from "./host/wait-words.ts";
 import { applyToolItemUpdate, createToolTurnMessages, startToolActivity } from "./host/tool-turn-messages.ts";
 import { landTurnFiles, parkedFilesKey, settleParkedFiles, takeParkedFiles, type ParkedTurnAttachment } from "./host/turn-attachments.ts";
-import { forgetThreadQuotes, forgetTurnQuotes, landTurnQuote, takeTurnQuote } from "./host/turn-quotes.ts"; import { handleTurnQuoteRoute } from "./host/internal-message-routes.ts";
+import { forgetThreadQuotes, forgetTurnQuotes, landTurnQuote, takeTurnQuote } from "./host/turn-quotes.ts"; import { discloseRecallActivity, handleTurnQuoteRoute } from "./host/internal-message-routes.ts";
 import { createReplyVoiceNotes } from "./host/reply-voice-notes.ts";
 import { runtimeRequestCardFields } from "./request-card.ts";
 import { priorDirectSend, recordDirectSteer, sendDirectSteer, settleRecordedSteers, type DirectApp, type DirectSendInput, type DirectSendReceipt } from "./direct-send.ts";
@@ -238,7 +238,7 @@ import { createOneOnOneGoals } from "./host/one-on-one-goals.ts";
 import { BUILT_IN_DRIVERS } from "./drivers/builtIn.ts";
 import { openCodeProviderKeysAllowed, setOpenCodeProviderKeyPolicy } from "./drivers/acp/opencode-go.ts";
 import { attachmentNamesReady, forgetNotificationReader, liveAppRows, openCardRows, readMessage, closeMessageSearch, closeMessageDb, chatFollowups, settleChatFollowups, threadsReferencing, logNotification, threadsWithCardsSince } from "./message-db.ts"; import { closeThreadRows, startThreadRows } from "./registry-dual.ts";
-import { briefCrossingLabel, claimRecallCrossings, recallCrossingLabel } from "./recall-disclosure.ts";
+import { briefCrossingLabel, claimRecallCrossings } from "./recall-disclosure.ts";
 import { recentWork, recentWorkPrompt, turnOutcomeLine } from "./recent-work.ts";
 import { createChiefNotices, failedRequester, retriedMessage } from "./host/chief-notices.ts"; import { sessionHolds } from "./routine-recovery.ts"; import { dismissLeftoverPeerCards } from "./host/leftover-peer-cards.ts";
 import { createHandoffTicks } from "./handoff-ticks.ts"; import { IDLE_HTTP_SERVER } from "./due-timer.ts";
@@ -13289,22 +13289,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         threadLanguage: (threadId) => threadLanguage(threadId),
         appendRecallActivity: (roomThreadId, bot, label) => store.appendMessage(roomThreadId, { role: "bot", kind: "activity", from: { botId: bot.id, name: bot.name, color: bot.color }, tool: { name: label, ok: true } }),
       })], { req, res, url, path, method, auth, json, readBody })) return;
-      const discloseRecall = (bot: BotRecord, roomThreadId: string, sourceThreadIds: readonly string[]): void => {
-        const crossing = claimRecallCrossings(roomThreadId, sourceThreadIds);
-        if (!crossing.count) return;
-        store.appendMessage(roomThreadId, {
-          role: "bot",
-          kind: "activity",
-          from: { botId: bot.id, name: bot.name, color: bot.color },
-          tool: { name: recallCrossingLabel(bot.name, crossing.count, threadLanguage(roomThreadId)), ok: true },
-        });
-      };
       if (method === "POST" && path === "/api/internal/quote-message") return handleTurnQuoteRoute(req, res, json, readBody, {
-        active: () => internalCapabilityIsActive(internalCapability), senderId: internalSender.id, threadId: internalCapability.threadId,
-        owned: () => connectorThread(internalSender.id, internalCapability.threadId) !== null,
-        inRoom: () => Boolean(store.groupByThread(internalCapability.threadId)), liveTurnId: () => liveTurnByThread.get(internalCapability.threadId),
-        recall: () => recallThreads(internalSender, internalCapability), store, read: readMessage, userNameFor, parked: turnQuotesByTurn,
-        disclose: (threadId) => discloseRecall(internalSender, internalCapability.threadId, [threadId]),
+        active: () => internalCapabilityIsActive(internalCapability), senderId: internalSender.id, threadId: internalCapability.threadId, owned: () => connectorThread(internalSender.id, internalCapability.threadId) !== null, inRoom: () => Boolean(store.groupByThread(internalCapability.threadId)), liveTurnId: () => liveTurnByThread.get(internalCapability.threadId),
+        recall: () => recallThreads(internalSender, internalCapability), store, read: readMessage, userNameFor, parked: turnQuotesByTurn, disclose: (threadId) => discloseRecallActivity(store, internalSender, internalCapability.threadId, [threadId], threadLanguage(internalCapability.threadId)),
       });
       if (method === "GET" && path === "/api/internal/skills") {
         if (!skillAuthoringEnabled(cfg)) return json(res, 403, { error: "skill authoring is not enabled in Settings" });
