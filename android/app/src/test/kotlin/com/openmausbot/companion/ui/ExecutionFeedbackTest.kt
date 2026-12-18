@@ -3,6 +3,7 @@ package com.openmausbot.companion.ui
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import com.openmausbot.companion.core.ActivityDetail
+import com.openmausbot.companion.core.Message
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
@@ -160,6 +161,31 @@ class WorkingDotsTest {
 
     private companion object {
         const val TOLERANCE = 1e-4f
+    }
+}
+
+class SteerNoticeTest {
+    private fun message(role: Message.Role, steered: Boolean?, unconfirmed: Boolean?) = Message(
+        id = "m", role = role, kind = Message.Kind.TEXT, at = 1.0, text = "stop",
+        steered = steered, steerUnconfirmed = unconfirmed,
+    )
+
+    @Test
+    fun `unconfirmed steer keeps the delivery warning`() {
+        assertEquals(
+            SteerNotice.UNCONFIRMED,
+            SteerNotice.text(message(Message.Role.USER, steered = true, unconfirmed = true)),
+        )
+    }
+
+    @Test
+    fun `confirmed steer and other lines have the normal note`() {
+        assertEquals(
+            SteerNotice.SENT_MID_TURN,
+            SteerNotice.text(message(Message.Role.USER, steered = true, unconfirmed = null)),
+        )
+        assertNull(SteerNotice.text(message(Message.Role.USER, steered = null, unconfirmed = true)))
+        assertNull(SteerNotice.text(message(Message.Role.BOT, steered = true, unconfirmed = true)))
     }
 }
 

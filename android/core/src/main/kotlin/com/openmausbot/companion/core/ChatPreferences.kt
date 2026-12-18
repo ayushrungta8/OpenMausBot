@@ -180,6 +180,7 @@ fun isActivityReceipt(message: Message): Boolean = when (message.kind) {
  * mode; hidden mode intentionally removes all activity, including failures.
  */
 fun transcriptRows(messages: List<Message>, detail: ActivityDetail): List<TranscriptRow> {
+    val display = hideCheckChangeLists(messages)
     // Only a server completion marker makes narration foldable. Legacy and
     // unfinished turns stay visible, matching desktop and iOS.
     val narration = mutableMapOf<String, MutableList<Message>>()
@@ -187,7 +188,7 @@ fun transcriptRows(messages: List<Message>, detail: ActivityDetail): List<Transc
     var lastUserAt: Double? = null
     val folds = mutableMapOf<String, TranscriptRow.AssistantTurn>()
     val hiddenIds = mutableSetOf<String>()
-    for (message in messages) {
+    for (message in display) {
         if (message.role == Message.Role.USER) lastUserAt = message.at
         val turnId = message.turnId?.takeIf { it.isNotEmpty() } ?: continue
         if (message.role != Message.Role.BOT || message.kind != Message.Kind.TEXT) continue
@@ -202,7 +203,7 @@ fun transcriptRows(messages: List<Message>, detail: ActivityDetail): List<Transc
             narration.getOrPut(turnId) { mutableListOf() }.add(message)
         }
     }
-    val plans = if (detail == ActivityDetail.HIDDEN) emptyList() else transcriptPlans(messages)
+    val plans = if (detail == ActivityDetail.HIDDEN) emptyList() else transcriptPlans(display)
     val plansByAnchor = plans.associateBy { it.head.id }
     plans.forEach { plan -> hiddenIds.addAll(plan.updates.map { it.id }) }
     return buildList {
@@ -216,7 +217,7 @@ fun transcriptRows(messages: List<Message>, detail: ActivityDetail): List<Transc
             run.clear()
         }
 
-        messages.forEach { message ->
+        display.forEach { message ->
             if (message.kind == Message.Kind.DIGEST) return@forEach
             val plan = plansByAnchor[message.id]
             val turn = folds[message.id]

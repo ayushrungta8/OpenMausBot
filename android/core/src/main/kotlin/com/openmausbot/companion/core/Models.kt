@@ -366,6 +366,11 @@ data class Message(
      * rather than one that started a turn of its own.
      */
     val steered: Boolean? = null,
+    val steerUnconfirmed: Boolean? = null,
+    /** On a Check before done line that sent the answer back for fixing. */
+    val checkRound: Int? = null,
+    /** What the fixes changed, shown under the closing Check before done line. */
+    val checkChanges: String? = null,
     /**
      * The steer-queue entry this user line drained from. It is how a client
      * showing the held message knows which row to retire when the real line
@@ -1344,6 +1349,7 @@ data class RoutineRun(
     /** Optional execution-guard snapshot. */
     val timeoutMinutes: Int? = null,
     val botId: String,
+    val laneId: String? = null,
     val runOn: String,
     val scheduledFor: Double,
     val status: String,
